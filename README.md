@@ -8,6 +8,8 @@
 
 Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/X-xiaoNian/FloatIsle/releases/latest) 下载 `floatisle-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 FloatIsle，实时字幕的语音模型在首次使用时下载。
 
+自己打包见 [docs/packaging.md](docs/packaging.md)（需要 Inno Setup 6 和 uv，一条命令出安装包）。
+
 卸载时先从托盘右键菜单退出 FloatIsle，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 FloatIsle，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\FloatIsle`。
 
 ### 从源码运行
