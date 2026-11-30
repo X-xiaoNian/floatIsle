@@ -28,7 +28,8 @@
 - **开机自启自愈**：`island.autostart` 成为单一事实来源，启动时按它补写
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\floatisle`；写入后读回校验，
   失败则回退开关并提示。自启命令优先用 PE 子系统为 GUI 的 `pythonw.exe` 直连，不再依赖 WSH。
-- **GitHub Actions**：推 `v*` 标签自动跑测试、打包并挂到 Release（`.github/workflows/build.yml`）。
+- **GitHub Actions**：推 `v*` 标签自动跑测试、打包，产物留在 workflow 的 artifact 里
+  （`.github/workflows/build.yml`）。本仓库不分发构建产物。
 
 ### 变更
 
@@ -36,12 +37,17 @@
   日志名（`data/floatisle.log`）、锁文件（`data/floatisle.lock`）全部随之更新。
 - README 按当前代码重写：功能、操作、配置、常见问题、效果图、隐私、开发七节，
   其中「隐私」逐条列出外发端点与本机读取的数据。
+- `docs/` 下的截图全部重拍：导航栏九项、含设置页与深色主题，补股票 / 天气 / 消息 /
+  剪贴板 / 翻译 / 用量 / 设置七张页面图，`expressions.png` 改为深浅两套 12 种表情。
+- 新增 [docs/PROJECT.md](docs/PROJECT.md)：文档地图、项目边界、版本规则、提交约定、
+  发版清单、代码地图（含 9 个页面的 key / 标题 / 高度）、配置与数据契约、质量门、
+  截图维护方法、技术债、依赖升级、故障速查。
 - 右键菜单最上方新增「设置…」，不需要再去点导航栏的齿轮。
 - 打包脚本支持 `--version` 注入版本号（写入副本的 `floatisle/__init__.py`），
   安装包与运行时报告的版本从此一致。
 - 新增 [docs/packaging.md](docs/packaging.md)：一次性准备、打包命令、八步流程拆解、
-  安装包行为、每次发版都要跑的真机验证脚本、Releases 发布与已知限制。
-- `dist/`、`build/` 加入 `.gitignore`，145 MB 的安装包只走 Releases，不进仓库。
+  安装包行为、每次发版都要跑的真机验证脚本、产物去向与已知限制。
+- `dist/`、`build/` 加入 `.gitignore`，146 MB 的安装包不进仓库。
 
 ### 修复
 

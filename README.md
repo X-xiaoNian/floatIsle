@@ -10,16 +10,16 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 ## 装
 
-**安装包（推荐）**：[Releases](https://github.com/X-xiaoNian/FloatIsle/releases/latest) 下载 `floatisle-<版本号>-windows-x64-setup.exe`，自带 Python 运行时，装到 `%LOCALAPPDATA%\Programs\FloatIsle`，不需要管理员。安装包没签名，首次运行会弹 SmartScreen，点「更多信息 → 仍要运行」。
-
-**源码**：
+**源码运行**（仓库分发的方式就在这里）：
 
 1. 装 [Python 3.10+](https://www.python.org/downloads/windows/)，勾选 **Add python.exe to PATH**
 2. `git clone https://github.com/X-xiaoNian/FloatIsle.git`
 3. 双击 **`setup.bat`**：建 `.venv`、装依赖（PyPI 不通时自动走清华镜像），三到五分钟
 4. 双击 **`floatisle.vbs`** 启动
 
-自己出安装包见 [docs/packaging.md](docs/packaging.md)：Inno Setup 6 + uv，一条命令，22 秒。
+**想做成安装包**：见 [docs/packaging.md](docs/packaging.md)。Inno Setup 6 + uv，一条命令 22 秒出 `floatisle-<版本号>-windows-x64-setup.exe`（约 146 MB，自带 Python 运行时，装到 `%LOCALAPPDATA%\Programs\FloatIsle`，不需要管理员）。这个仓库不发布构建产物，安装包自己打。
+
+安装包没签名，首次运行会弹 SmartScreen，点「更多信息 → 仍要运行」。
 
 **卸载**：先退出（托盘右键 → 退出浮屿），再从「设置 → 应用」卸载。`config.json`、`data`、`models` 会保留，重装后接着用。
 
@@ -166,20 +166,50 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 ## 效果图
 
+收起态三种：时钟 / 形象 / 正在播放。
+
 <p align="center">
-<img src="docs/compact_clock.png" height="56">&nbsp;
-<img src="docs/compact_music.png" height="56">&nbsp;
-<img src="docs/compact_pet.png" height="56">
+<img src="docs/compact_clock.png" width="260">&nbsp;
+<img src="docs/compact_pet.png" width="200">&nbsp;
+<img src="docs/compact_music.png" width="260">
 </p>
 
-<p align="center"><img src="docs/expressions.png" width="860"></p>
-
-<p align="center"><img src="docs/subtitles.png" width="600"></p>
+展开后的四套配色：
 
 <p align="center">
-<img src="docs/theme_light.png" width="280">
-<img src="docs/theme_rouge.png" width="280">
-<img src="docs/theme_sky.png" width="280">
+<img src="docs/theme_sky.png" width="420">
+<img src="docs/theme_light.png" width="420">
+</p>
+<p align="center">
+<img src="docs/theme_dark.png" width="420">
+<img src="docs/theme_rouge.png" width="420">
+</p>
+
+小形象的十二种表情（上排深色主题、下排浅色主题）：
+
+<p align="center"><img src="docs/expressions.png" width="900"></p>
+
+实时字幕：日语一行、中文一行，滚轮上翻看之前说过的句子。
+
+<p align="center"><img src="docs/subtitles.png" width="620"></p>
+
+其余页面：
+
+<p align="center">
+<img src="docs/stocks.png" width="440">
+<img src="docs/weather.png" width="440">
+</p>
+<p align="center">
+<img src="docs/messages.png" width="440">
+<img src="docs/clipboard.png" width="440">
+</p>
+<p align="center">
+<img src="docs/translate.png" width="440">
+<img src="docs/usage.png" width="440">
+</p>
+<p align="center">
+<img src="docs/settings.png" width="400">
+<img src="docs/settings_dark.png" width="400">
 </p>
 
 ---

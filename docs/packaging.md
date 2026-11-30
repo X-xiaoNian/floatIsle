@@ -81,28 +81,16 @@ Start-Process D:\_fi_test\unins000.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSG
 Remove-Item D:\_fi_test -Recurse -Force
 ```
 
-## 发布到 GitHub Releases
+## 产物去哪
 
-推 tag 就够了——`.github/workflows/build.yml` 会自动跑测试、打包、建 Release 并挂上产物：
+**这个仓库不分发构建产物**——仓库是私有的，`dist/` 也不进版本库。安装包只在两个地方短暂存在：
 
-```powershell
-cd D:\wisland-src
-git tag v1.0.0
-git -c http.proxy=http://127.0.0.1:7897 push origin main --tags
-```
+- 自己的 `dist/` 目录，用完想留就留、想删就删；
+- CI 的 workflow artifact（推 `v*` 标签时由 `.github/workflows/build.yml` 产出，默认保留 90 天，
+  在 Actions 运行页面的 Artifacts 区下载）。`.gitignore` 已挡掉 `dist/` 与 `build/`，不会误传。
 
-Release 说明由 `gh release create --generate-notes` 从提交记录生成；要写正式的发版说明，
-就先把说明写进 `CHANGELOG.md` 对应那一节，再在网页上编辑 Release 正文。
-
-手动发（CI 不可用时）：
-
-```powershell
-gh release create v1.0.0 .\dist\floatisle-1.0.0-windows-x64-setup.exe `
-  --title "浮屿 FloatIsle 1.0.0" --generate-notes
-```
-
-README 里的下载链接已经指向 `releases/latest`，发完即生效。版本号规则与发版清单见
-[PROJECT.md](PROJECT.md#4-发版流程)。
+如果哪天要把包给某个人，直接把这一个 exe 发过去即可；不需要、也不要把它提交进仓库。
+真要走 Release，务必先确认仓库可见性——当前是私有仓库，Release 也只有自己能看见。
 
 ## 已知限制
 
