@@ -1,0 +1,478 @@
+# -*- coding: utf-8 -*-
+"""设置页：把 config.json 里常用的项做成可视化控件。
+
+改动立刻写回 config.json，并尽量当场生效（调用对应服务的 setter）；
+需要重建定时器的那几项会标注「重启后生效」。
+"""
+from __future__ import annotations
+
+import os
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from ...core.bg import run_bg
+from ...core.config import CONFIG_PATH, cfg
+from ..anim import Spring, clamp
+from ..theme import G, THEME_NAMES, W, theme, ui_font
+from ..widgets import (Card, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented, Themed,
+                       hbox, painter, vbox)
+from .base import Page
+
+Qt = QtCore.Qt
+
+SHORT_THEME = {"auto": "跟随", "light": "浅色", "dark": "深色", "rouge": "胭脂", "sky": "晴空"}
+
+# 状态栏提示用，键 → 中文名（不在这里的键退回键名末段）
+KEY_NAMES = {
+    "island.theme": "配色",
+    "island.expand_mode": "展开方式",
+    "island.compact_view": "收起态",
+    "island.auto_cycle_s": "自动轮换",
+    "island.hide_fullscreen": "全屏时隐藏",
+    "island.exclude_from_capture": "出现在截图里",
+    "island.passthrough": "鼠标穿透",
+    "island.edge_strip": "收起时留细边",
+    "island.hover_expand_ms": "悬停延迟",
+    "island.collapse_delay_ms": "收起延迟",
+    "island.blur_fps": "模糊刷新率",
+    "translate.provider": "翻译服务",
+    "translate.api_key": "DeepSeek Key",
+    "translate.model": "DeepSeek 模型",
+    "translate.youdao.app_key": "有道 app_key",
+    "translate.youdao.app_secret": "有道 app_secret",
+    "translate.youdao.mode": "有道模式",
+    "translate.youdao.llm_option": "子曰模型",
+    "weather.city": "城市",
+    "weather.api_key": "OpenWeather Key",
+    "weather.interval_min": "刷新间隔",
+    "learn.deck": "牌组",
+    "learn.ankiconnect_url": "AnkiConnect",
+    "learn.auto_sync": "加词后自动同步",
+    "clipboard.max": "剪贴板上限",
+    "hotkeys.toggle": "开关热键",
+    "hotkeys.translate": "翻译热键",
+    "hotkeys.clipboard": "剪贴板热键",
+    "hotkeys.snip": "截图热键",
+}
+
+
+class Switch(QtWidgets.QWidget, Themed):
+    """自绘开关：胶囊轨道 + 弹性滑块，配色跟随主题强调色。"""
+
+    toggled = QtCore.Signal(bool)
+
+    def __init__(self, on: bool = False, parent=None, width: int = 44, height: int = 24):
+        super().__init__(parent)
+        self.on = bool(on)
+        self.knob = Spring(1.0 if self.on else 0.0, 460, 0.70, 0.01)
+        self.setFixedSize(width, height)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._hook_theme()
+
+    def set_on(self, on: bool, emit: bool = False):
+        on = bool(on)
+        if on == self.on:
+            return
+        self.on = on
+        self.knob.to(1.0 if on else 0.0)
+        self._t.start()
+        if emit:
+            self.toggled.emit(on)
+
+    def _tick(self):
+        self.knob.step(0.016)
+        self.update()
+        if self.knob.rest:
+            self._t.stop()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.set_on(not self.on, emit=True)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        t = clamp(self.knob.x, 0.0, 1.0)
+        off, on = theme.track(), theme.on_color()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(round(off.red() + (on.red() - off.red()) * t),
+                                round(off.green() + (on.green() - off.green()) * t),
+                                round(off.blue() + (on.blue() - off.blue()) * t),
+                                round(off.alpha() + (255 - off.alpha()) * t)))
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        d = r.height() - 6
+        x = r.x() + 3 + (r.width() - 6 - d) * t
+        p.setBrush(QtGui.QColor(255, 255, 255, 242))
+        p.drawEllipse(QtCore.QRectF(x, r.y() + 3, d, d))
+
+
+CTRL_W = 240      # 右列统一宽度：所有控件右边缘对齐
+
+
+class Row(QtWidgets.QWidget):
+    """一行设置：左侧标题（可带说明），右侧控件（统一宽度、右对齐）。"""
+
+    def __init__(self, title: str, control: QtWidgets.QWidget, note="", parent=None):
+        super().__init__(parent)
+        box = QtWidgets.QWidget()
+        box.setFixedWidth(CTRL_W)
+        box.setLayout(hbox(None, control))
+        head = hbox(Label(title, 12.5, W.Medium) if title else None, None, box, spacing=10)
+        if note:
+            sub = note if isinstance(note, QtWidgets.QWidget) else Label(note, 10.5, level=3, wrap=True)
+            self.setLayout(vbox(head, sub, spacing=1))
+        else:
+            self.setLayout(head)
+
+
+def _autostart_api():
+    try:
+        from ...app import autostart_enabled, set_autostart
+        return autostart_enabled, set_autostart
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+class SettingsPage(Page):
+    key, glyph, title, height = "cfg", G.GEAR, "设置", 360
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self._building = True
+        self.state = Label("", 10.5, level=3)
+        self._flash = QtCore.QTimer(self, singleShot=True, interval=2600,
+                                    timeout=lambda: self.state.setText(""))
+
+        self.tabs = Segmented(["外观", "服务", "高级"])
+        self.tabs.setFixedWidth(210)
+        self.stack = QtWidgets.QStackedWidget()
+        self.stack.addWidget(self._appearance())
+        self.stack.addWidget(self._services())
+        self.stack.addWidget(self._advanced())
+        self.tabs.changed.connect(lambda i: self.stack.setCurrentIndex(i))
+
+        open_cfg = IconButton(G.OPEN, 28, 12, "打开 config.json")
+        open_cfg.clicked.connect(self._open_file)
+        self.setLayout(vbox(hbox(self.tabs, None, self.state, open_cfg, spacing=8),
+                            (self.stack, 1), spacing=8))
+        self._building = False
+
+    # ---------------------------------------------------------------- 工具
+    def _open_file(self):
+        try:
+            os.startfile(str(CONFIG_PATH))  # noqa: S606
+        except OSError as e:
+            self.state.setText(str(e))
+
+    def _scroll(self, *cards) -> ScrollArea:
+        sc = ScrollArea()
+        inner = QtWidgets.QVBoxLayout(sc.inner)
+        inner.setContentsMargins(0, 0, 6, 0)
+        inner.setSpacing(8)
+        for c in cards:
+            inner.addWidget(c)
+        inner.addStretch(1)
+        return sc
+
+    def _card(self, heading: str, *rows) -> Card:
+        card = Card(radius=14)
+        lay = QtWidgets.QVBoxLayout(card)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(9)
+        lay.addWidget(Label(heading, 11, W.DemiBold, level=2))
+        for r in rows:
+            if r is not None:
+                lay.addWidget(r)
+        return card
+
+    def _applied(self, text: str):
+        if self._building:
+            return
+        self.state.setText(text)
+        self._flash.start()
+
+    def _name(self, key: str) -> str:
+        """状态栏里显示中文名，而不是 config.json 里的键路径。"""
+        return KEY_NAMES.get(key, key.split(".")[-1])
+
+    def _choice(self, key: str, options: list, apply=None, width: int = CTRL_W) -> Segmented:
+        values = [v for _, v in options]
+        cur = cfg.get(key)
+        seg = Segmented([t for t, _ in options])
+        seg.setFixedWidth(width)
+        seg.set_index(values.index(cur) if cur in values else 0)
+
+        def on_changed(i: int):
+            value = values[i]
+            cfg.set(key, value)
+            if apply:
+                apply(value)
+            self._applied(f"{self._name(key)} → {options[i][0]}")
+        seg.changed.connect(on_changed)
+        return seg
+
+    def _switch(self, key: str, apply=None, invert: bool = False) -> Switch:
+        sw = Switch(bool(cfg.get(key)) != invert)
+
+        def on_toggled(on: bool):
+            cfg.set(key, (not on) if invert else on)
+            if apply:
+                apply((not on) if invert else on)
+            self._applied(f"{self._name(key)}已{'开启' if on else '关闭'}")
+        sw.toggled.connect(on_toggled)
+        return sw
+
+    def _text(self, key: str, placeholder: str = "", width: int = CTRL_W, secret: bool = False,
+              apply=None) -> LineEdit:
+        ed = LineEdit(placeholder)
+        ed.setFixedWidth(width)
+        ed.setText(str(cfg.get(key) or ""))
+        if secret:
+            ed.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
+        ed.focus_wanted.connect(self.want_focus)
+
+        def commit():
+            value = ed.text().strip()
+            if value == str(cfg.get(key) or ""):
+                return
+            cfg.set(key, value)
+            if apply:
+                apply(value)
+            self._applied(f"{self._name(key)}已保存")
+        ed.editingFinished.connect(commit)
+        return ed
+
+    def _num(self, key: str, lo: int, hi: int, width: int = 72, apply=None) -> LineEdit:
+        ed = LineEdit("")
+        ed.setFixedWidth(width)
+        ed.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        cur = cfg.get(key)
+        ed.setText(str(lo if cur is None else cur))
+        ed.focus_wanted.connect(self.want_focus)
+
+        def commit():
+            try:
+                v = int(round(float(ed.text().strip())))
+            except ValueError:
+                v = int(cfg.get(key, lo))
+            v = int(clamp(v, lo, hi))
+            ed.setText(str(v))
+            if v != cfg.get(key):
+                cfg.set(key, v)
+                if apply:
+                    apply(v)
+                self._applied(f"{self._name(key)} → {v}")
+        ed.editingFinished.connect(commit)
+        return ed
+
+    # ---------------------------------------------------------------- 外观
+    def _appearance(self) -> QtWidgets.QWidget:
+        themes = [(SHORT_THEME.get(k, k), k) for k, _ in THEME_NAMES]
+
+        t = self._card(
+            "主题",
+            Row("配色", self._choice("island.theme", themes, theme.set_mode),
+                "跟随 = 按身后画面亮度自动换深浅"),
+            Row("展开方式", self._choice(
+                "island.expand_mode",
+                [("悬停", "hover"), ("常驻", "always"), ("长关", "never")],
+                lambda v: self.island and self.island.set_expand_mode(v)),
+                "长关 = 悬停与单击都不展开"),
+            Row("收起态", self._choice(
+                "island.compact_view",
+                [("时钟", "clock"), ("形象", "pet"), ("音乐", "music")],
+                lambda v: self.island and self.island.compact.set_view(v))),
+            Row("自动轮换", self._choice(
+                "island.auto_cycle_s",
+                [("不轮换", 0), ("30 秒", 30), ("60 秒", 60), ("2 分钟", 120)]),
+                "时钟与形象交替；改完需重启生效"))
+
+        b = self._card(
+            "行为",
+            Row("全屏时隐藏", self._switch("island.hide_fullscreen"),
+                "游戏 / 视频全屏时把它藏起来"),
+            Row("出现在截图里", self._switch("island.exclude_from_capture", invert=True),
+                "关掉则截图、录屏中都看不到它"),
+            Row("鼠标穿透", self._switch("island.passthrough",
+                                     lambda v: self.island and self.island.set_passthrough(v)),
+                "开启后只有右键能点中它"),
+            Row("收起时留细边", self._switch("island.edge_strip",
+                                      lambda v: self.island and self.island.set_edge_strip(v)),
+                "在屏幕边缘留 4 像素的窄条，方便找回"))
+        return self._scroll(t, b)
+
+    # ---------------------------------------------------------------- 服务
+    def _services(self) -> QtWidgets.QWidget:
+        from ...services.translate import provider as current_provider
+
+        def label_of(key: str) -> str:
+            return {"deepseek": "DeepSeek", "youdao": "有道智云"}.get(key, key)
+
+        def sync_provider(_=None):
+            page = (getattr(self.ctx, "pages", None) or {}).get("trans")
+            if page is not None and hasattr(page, "_sync_provider"):
+                page._sync_provider()
+            self._prov_note.setText(f"当前：{label_of(current_provider())}")
+
+        test = PillButton("测试连接", G.BOLT, height=26)
+        test.clicked.connect(self._test)
+        self._prov_note = Label(f"当前：{label_of(current_provider())}", 10.5, level=3)
+
+        tr = self._card(
+            "翻译",
+            Row("服务", self._choice(
+                "translate.provider", [("DeepSeek", "deepseek"), ("有道智云", "youdao")],
+                sync_provider), self._prov_note),
+            Row("DeepSeek Key", self._text("translate.api_key", "sk-…", secret=True)),
+            Row("DeepSeek 模型", self._text("translate.model", "deepseek-flash")),
+            Row("有道 app_key", self._text("translate.youdao.app_key", "应用 ID", secret=True),
+                "在 ai.youdao.com 建「API」类型应用后获得"),
+            Row("有道 app_secret", self._text("translate.youdao.app_secret", "应用密钥", secret=True)),
+            Row("有道模式", self._choice(
+                "translate.youdao.mode", [("文本翻译", "nmt"), ("大模型", "llm")]),
+                "nmt 按字符计费、更快；llm 流式、更通顺"),
+            Row("子曰模型", self._choice(
+                "translate.youdao.llm_option", [("pro 14B", 0), ("lite 1.5B", 3)])),
+            Row("", test))
+
+        w = self._card(
+            "天气",
+            Row("城市", self._text("weather.city", "上海",
+                                 apply=lambda v: self.ctx.weather.refresh())),
+            Row("OpenWeather Key", self._text("weather.api_key", "留空 = 用免费源", secret=True),
+                "留空走 Open-Meteo，填了才用 OpenWeather"),
+            Row("刷新间隔", self._num("weather.interval_min", 5, 180), "分钟"))
+
+        a = self._card(
+            "Anki",
+            Row("牌组", self._text("learn.deck", "日语::生词")),
+            Row("AnkiConnect", self._text("learn.ankiconnect_url", "留空 = 127.0.0.1:8765")),
+            Row("加词后自动同步", self._switch("learn.auto_sync")))
+        return self._scroll(tr, w, a)
+
+    def _test(self):
+        self._flash.stop()
+        self.state.setText("正在测试…")
+
+        def done(text):
+            self.state.setText(str(text))
+            self._flash.start()
+
+        def fail(exc):
+            self.state.setText(str(exc))
+            self._flash.start()
+        run_bg(self.ctx.translate.balance, on_done=done, on_error=fail)
+
+    # ---------------------------------------------------------------- 高级
+    def _advanced(self) -> QtWidgets.QWidget:
+        def rehotkey(_=None):
+            if self.island is not None:
+                self.island.register_hotkeys()
+                self._applied("热键已重新注册")
+
+        hk = self._card(
+            "热键",
+            Row("展开 / 收起", self._text("hotkeys.toggle", "Ctrl+Alt+I", apply=rehotkey)),
+            Row("翻译剪贴板", self._text("hotkeys.translate", "Ctrl+Alt+J", apply=rehotkey)),
+            Row("剪贴板历史", self._text("hotkeys.clipboard", "Ctrl+Alt+V", apply=rehotkey)),
+            Row("截图", self._text("hotkeys.snip", "F1", apply=rehotkey), "留空则关闭截图快捷键"),
+            Label("写法如 Ctrl+Alt+I；留空则不注册", 10.5, level=3))
+
+        n = self._card(
+            "手感",
+            Row("悬停展开延迟", self._num("island.hover_expand_ms", 0, 2000), "毫秒"),
+            Row("收起延迟", self._num("island.collapse_delay_ms", 0, 3000), "毫秒"),
+            Row("毛玻璃帧率", self._num("island.blur_fps", 2, 30), "越高越顺滑，也越费电"),
+            Row("剪贴板保留条数", self._num("clipboard.max", 1, 200)))
+
+        sn = self._card(
+            "截图",
+            Row("保存目录", self._text("snip.save_dir", "留空 = data/snips")),
+            Row("同时贴图上限", self._num("snip.max_pins", 1, 10), "超出关最旧的"),
+            Row("Enter 完成时复制", self._switch("snip.auto_copy"), "关掉则 Enter 直接贴图到屏幕"),
+            Row("截完释放内存", self._switch("snip.trim_after_close"), "把工作集还给系统"),
+            Label("截图快捷键在上面的「热键」里改", 10.5, level=3))
+
+        enabled_fn, set_fn = _autostart_api()
+        auto = self._autostart_switch(enabled_fn, set_fn) if set_fn else Label("不可用", 12, level=3)
+        reload_btn = PillButton("重新加载配置", G.REFRESH, height=28)
+        reload_btn.clicked.connect(self._reload)
+        other = self._card(
+            "其他",
+            Row("开机自启", auto, "写入 HKCU\\…\\Run，立即生效"),
+            Row("", reload_btn),
+            Label("「重新加载配置」会重读 config.json、重建导航与热键", 10.5, level=3))
+
+        self._crash_note = Label("", 10.5, level=3, wrap=True)
+        self._sync_crash_note()
+
+        mk = PillButton("打标记", G.PIN, height=26)
+        mk.clicked.connect(self._mark)
+        open_log = PillButton("打开日志目录", G.OPEN, height=26)
+        open_log.clicked.connect(self._open_crash_dir)
+        dbg = self._card(
+            "崩溃记录",
+            Row("", hbox(mk, open_log, spacing=6)),
+            self._crash_note,
+            Label("每次启动单独一个日志。闪退后看最新那个：末尾时间就是掉线时刻；"
+                  "「####」开头的段是 Python 异常栈；"
+                  "「Windows fatal exception」是原生崩溃的全线程栈。", 10.5, level=3, wrap=True))
+        return self._scroll(hk, n, sn, other, dbg)
+
+    # ---------------------------------------------------------------- 崩溃记录
+    def _sync_crash_note(self):
+        from ...core import crash as _crash
+        p = _crash.path()
+        if p is None:
+            self._crash_note.setText("崩溃记录未启用")
+        else:
+            self._crash_note.setText(f"本次会话：{p.name}（已运行 {_crash.uptime_text()}）")
+
+    def _mark(self):
+        from ...core import crash as _crash
+        _crash.note("★ 手动标记：用户此刻看到异常（设置页按钮）")
+        self._sync_crash_note()
+        self._applied("已写入标记")
+
+    def _open_crash_dir(self):
+        import os as _os
+        from ...core import crash as _crash
+        p = _crash.path()
+        target = p.parent if p is not None else (CONFIG_PATH.parent / "data" / "crash")
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            _os.startfile(str(target))  # noqa: S606
+        except OSError as e:
+            self.state.setText(str(e))
+
+    def _autostart_switch(self, enabled_fn, set_fn) -> Switch:
+        """config 是唯一事实来源：开关读 cfg，点一下写 cfg + 注册表，失败就回弹。"""
+        from ...core.config import cfg
+        sw = Switch(bool(cfg.get("island.autostart", False)))
+
+        def on_toggled(on: bool):
+            ok = False
+            try:
+                ok = bool(set_fn(on))
+            except OSError as e:
+                self.state.setText(str(e))
+            if not ok:
+                # 注册表没写成：把开关拨回去，config 也不留脏值
+                cfg.set("island.autostart", False)
+                sw.set_on(False)
+                self.state.setText("开机自启没写进注册表，已关闭")
+                return
+            cfg.set("island.autostart", on)
+            self._applied("开机自启" + ("已开启" if on else "已关闭"))
+        sw.toggled.connect(on_toggled)
+        return sw
+
+    def _reload(self):
+        fn = getattr(self.ctx, "reload_cfg", None)
+        if callable(fn):
+            fn()
+            self._applied("配置已重新加载")
+        else:
+            cfg.load()
+            self._applied("配置已读回（部分项需重启）")

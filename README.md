@@ -1,24 +1,24 @@
-# Wisland · Windows 液态灵动岛
+# 浮屿 FloatIsle · Windows 液态灵动岛
 
-贴在屏幕边缘的液态毛玻璃胶囊，悬停弹性展开。Windows 10 / 11，Python + PySide6。
+一个贴在屏幕边缘的液态毛玻璃胶囊（浮屿 / floating isle），悬停弹性展开。Windows 10 / 11，Python + PySide6。
 
 <p align="center"><img src="docs/home.png" width="720"></p>
 
 ## Windows 安装与卸载
 
-Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito/wisland/releases/latest) 下载 `wisland-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 Wisland，实时字幕的语音模型在首次使用时下载。
+Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/X-xiaoNian/FloatIsle/releases/latest) 下载 `floatisle-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 FloatIsle，实时字幕的语音模型在首次使用时下载。
 
-卸载时先从托盘右键菜单退出 Wisland，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 Wisland，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\Wisland`。
+卸载时先从托盘右键菜单退出 FloatIsle，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 FloatIsle，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\FloatIsle`。
 
 ### 从源码运行
 
 1. 安装 **Python 3.10 或更新版本**：<https://www.python.org/downloads/windows/>
    （安装时勾选 **Add python.exe to PATH**）
-2. 下载本项目：右侧 **Releases** 里下载 `wisland-x.y.z.zip` 并解压
-   （或 `git clone https://github.com/AsamiAkito/wisland.git`）。
+2. 下载本项目：右侧 **Releases** 里下载 `floatisle-x.y.z.zip` 并解压
+   （或 `git clone https://github.com/X-xiaoNian/FloatIsle.git`）。
    路径里最好不要有特殊字符。
 3. 双击 **`setup.bat`**：自动创建 `.venv`、补齐 pip、安装依赖（PyPI 连不上时自动改用清华镜像），需要几分钟。
-4. 双击 **`wisland.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
+4. 双击 **`floatisle.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
 
 开机自启：右键灵动岛 → 开机自启。
 
@@ -37,8 +37,9 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 - **天气**：多城市，逐小时与 5 天预报（默认 Open-Meteo，无需 Key）
 - **控制**：音量、亮度、WLAN、蓝牙（不读取 Wi-Fi 名称，因此不会触发 Windows 的位置访问）；检测到 Clash Verge 时显示代理控制
 - **剪贴板**：最近 10 条文字 / 图片，点击复制
+- **截图 / 贴图**：`F1` 冻结屏幕框选，可直接矩形、椭圆、箭头、画笔、马赛克、文字标注；`Enter` 复制、`Ctrl+S` 保存、`Ctrl+T` 贴图（贴图可拖动、滚轮缩放、调透明度，中键或右键菜单关闭）。快捷键在右键菜单「设置截图快捷键」里改，详见 [docs/snip.md](docs/snip.md)
 - **翻译**：日译中；实时字幕（系统声音 → 日语识别 → 翻译），滚轮上翻查看历史，点词查词，加入单词本并同步到 Anki
-- **用量**：查看 DeepSeek API 账户余额、Wisland 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
+- **用量**：查看 DeepSeek API 账户余额、FloatIsle 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
 - **主题**：深色 / 浅色 / 胭脂撞色 / 晴空渐变
 
 操作：悬停展开（停在上次看的页面），鼠标离开收起；**双击**灵动岛切换「长关」（不再自动展开）；右键打开菜单（主题、展开方式、可穿透、编辑配置等）。
@@ -53,24 +54,26 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/AsamiAkito
 
 | 功能 | 需要什么 |
 | --- | --- |
-| 翻译、实时字幕的中文翻译 | DeepSeek API Key → `translate.api_key` |
+| 翻译、实时字幕的中文翻译 | DeepSeek API Key → `translate.api_key`；或用有道智云：`translate.provider` 设为 `youdao`，填 `translate.youdao.app_key` / `app_secret`（翻译页右上角的按钮也能一键切换） |
 | Codex 额度 | 登录本机 Codex 桌面应用或 CLI，选择要查询的工作区账户，打开「用量」或点刷新 |
 | 实时字幕的日语识别 | 无需设置：第一次点「开始聆听」会自动下载识别模型（约 630 MB，可断点续传，连不上 Hugging Face 时自动改用 hf-mirror 镜像） |
 | 点词查词的词典 | 在安装目录运行 `.\runtime\python.exe scripts\download_models.py --dict`；源码版使用 `.\.venv\Scripts\python.exe scripts\download_models.py --dict` |
 | 天气用 OpenWeather | `weather.api_key`（留空则使用 Open-Meteo） |
 | 自选股 | 股票页点 **+** 搜索添加，或编辑 `stocks.watchlist` |
+| 截图热键 / 保存目录 / 贴图数量 | `hotkeys.snip`（默认 `F1`，留空关闭）、`snip.save_dir`（留空为 `data/snips`）、`snip.max_pins`（默认 3）；右键菜单「设置截图快捷键」可直接录制 |
 | 邮件未读提醒（不开 Thunderbird） | `mail.imap` 里填 IMAP 授权码 |
 | 同步到 Anki | 安装 Anki 插件 AnkiConnect |
 
 ## 常见问题
 
-- **双击 vbs 报错 80070002 / 没反应 / No module named 'PySide6'**：依赖没装进 `.venv`，运行 `setup.bat`（不要用全局的 `pip install`）；还不行就删掉 `.venv` 文件夹再运行一次。日志在 `data\wisland.log`。
-- **实时字幕没反应**：第一次使用要先下载模型，按钮旁会显示下载进度；下载失败时检查网络 / 代理后再点一次，会接着下载。没有填 DeepSeek Key 时只显示日语、不翻译。
+- **双击 vbs 报错 80070002 / 没反应 / No module named 'PySide6'**：依赖没装进 `.venv`，运行 `setup.bat`（不要用全局的 `pip install`）；还不行就删掉 `.venv` 文件夹再运行一次。日志在 `data\floatisle.log`。
+- **实时字幕没反应**：第一次使用要先下载模型，按钮旁会显示下载进度；下载失败时检查网络 / 代理后再点一次，会接着下载。没有任何翻译密钥时只显示日语、不翻译。
+- **有道报 205 / 110**：在 ai.youdao.com 建应用时必须选「API」平台类型（Android / iOS 的 AppKey 用不了 API 接口），并在控制台给这个应用开通「文本翻译」或「大模型翻译」服务。报 202 是签名失败——检查 `app_secret`，别把 AppKey 里的字母抄到密钥里。
 - **setup.bat 提示找不到 Python**：装 Python 时没勾选 Add to PATH；重新运行安装程序选 Modify 勾上即可。
 - **没显示正在播放 / 没有歌词**：网易云无需设置（读取它的本地日志）；QQ 音乐需在 设置 → 常规设置 中勾选「显示系统媒体传输控制(SMTC)」。没有接入系统媒体控件的播放器，播放按钮会改发键盘媒体键。同步歌词取决于网易云和 LRCLIB 是否收录了匹配版本。
 - **不想自动切到音乐 / 不要歌词**：`config.json → media.auto_show` / `media.lyrics` 改为 false。
 - **蓝牙磁贴是灰色**：电脑没有蓝牙适配器或驱动不支持系统开关，点击会打开系统蓝牙设置。
-- **热键无效**：可能被其他软件占用，在 `config.json → hotkeys` 里改。
+- **热键无效**：可能被其他软件占用，在 `config.json → hotkeys` 里改。截图默认用 `F1`，和其它软件冲突时先在右键菜单「设置截图快捷键」换一个。
 
 ## 效果图
 

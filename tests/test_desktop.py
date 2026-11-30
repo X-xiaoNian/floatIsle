@@ -3,9 +3,9 @@ from unittest.mock import Mock, patch
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from wisland.core.config import cfg
-from wisland.ui.island import Island
-from wisland.ui.pages.base import Page
+from floatisle.core.config import cfg
+from floatisle.ui.island import Island
+from floatisle.ui.pages.base import Page
 
 
 class DesktopTests(unittest.TestCase):

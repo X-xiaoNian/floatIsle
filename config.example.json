@@ -110,10 +110,17 @@
     "app": ""
   },
   "translate": {
+    "provider": "deepseek",
     "api_key": "",
     "base_url": "https://api.deepseek.com",
     "model": "deepseek-flash",
-    "import_from": ""
+    "import_from": "",
+    "youdao": {
+      "app_key": "",
+      "app_secret": "",
+      "mode": "nmt",
+      "llm_option": 0
+    }
   },
   "apps": {
     "restore_hotkey": {
