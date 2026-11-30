@@ -41,7 +41,7 @@ def prepare_runtime(runtime, embed_zip):
     (runtime / "python312._pth").write_text("python312.zip\n.\nLib/site-packages\n..\n", encoding="ascii")
 
 
-def copy_application(payload):
+def copy_application(payload, version):
     sources = [ROOT / file for file in ("run.pyw", "LICENSE", "README.md", "config.example.json",
                                          "scripts/download_models.py", "floatisle/live/LICENSE-YishengTranslator.txt")]
     sources.extend((ROOT / "floatisle").rglob("*.py"))
@@ -49,6 +49,13 @@ def copy_application(payload):
         dest = payload / source.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
+    # 源码树记的是基线版本，安装版必须报告真正打包的那个版本（崩溃日志抬头会用到）。
+    init = payload / "floatisle" / "__init__.py"
+    text = init.read_text(encoding="utf-8")
+    stamped = re.sub(r'(?m)^__version__ = ".*"$', f'__version__ = "{version}"', text)
+    if stamped.count(f'__version__ = "{version}"') != 1:
+        raise ValueError("floatisle/__init__.py 里找不到 __version__ 定义")
+    init.write_text(stamped, encoding="utf-8")
 
 
 def check_payload(payload):
@@ -96,7 +103,7 @@ def main():
             embed_zip = work / "python.zip"
             urllib.request.urlretrieve(EMBED_URL, embed_zip)
         prepare_runtime(payload / "runtime", embed_zip)
-        copy_application(payload)
+        copy_application(payload, args.version)
         check_payload(payload)
         cleanup = work / "cleanup.iss"
         write_cache_cleanup(payload, cleanup)
