@@ -485,6 +485,14 @@ def main():
     ctx.reload_cfg = reload_cfg
 
     def build_menu(menu: QtWidgets.QMenu):
+        def open_settings():
+            """从菜单进设置页：展开并临时按住，免得鼠标还在菜单上就收起。"""
+            island.expand("cfg")
+            island.locks.add("pin")
+            QtCore.QTimer.singleShot(600, lambda: island.locks.discard("pin"))
+
+        menu.addAction("设置…").triggered.connect(open_settings)
+        menu.addSeparator()
         pm = menu.addMenu("显示页面")
         for page in pages:
             if page.key != "home":

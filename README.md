@@ -1,84 +1,168 @@
-# 浮屿 FloatIsle · Windows 液态灵动岛
+# 浮屿 FloatIsle
 
-一个贴在屏幕边缘的液态毛玻璃胶囊（浮屿 / floating isle），悬停弹性展开。Windows 10 / 11，Python + PySide6。
+贴在屏幕边缘的液态毛玻璃胶囊。悬停弹性展开，鼠标移开自动收起；按住拖到别的显示器、别的边，它会记住位置。
+
+Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 <p align="center"><img src="docs/home.png" width="720"></p>
 
-## Windows 安装与卸载
+---
 
-Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/X-xiaoNian/FloatIsle/releases/latest) 下载 `floatisle-版本号-windows-x64-setup.exe`。安装包自带 Python 和运行依赖。安装完成后从开始菜单启动 FloatIsle，实时字幕的语音模型在首次使用时下载。
+## 装
 
-自己打包见 [docs/packaging.md](docs/packaging.md)（需要 Inno Setup 6 和 uv，一条命令出安装包）。
+**安装包（推荐）**：[Releases](https://github.com/X-xiaoNian/FloatIsle/releases/latest) 下载 `floatisle-<版本号>-windows-x64-setup.exe`，自带 Python 运行时，装到 `%LOCALAPPDATA%\Programs\FloatIsle`，不需要管理员。安装包没签名，首次运行会弹 SmartScreen，点「更多信息 → 仍要运行」。
 
-卸载时先从托盘右键菜单退出 FloatIsle，再打开 Windows「设置 → 应用 → 已安装的应用」（Windows 10 为「应用和功能」），找到 FloatIsle，选择「卸载」。安装目录内的 `config.json`、`data` 和 `models` 会保留，方便重装后继续使用。默认目录是 `%LOCALAPPDATA%\Programs\FloatIsle`。
+**源码**：
 
-### 从源码运行
+1. 装 [Python 3.10+](https://www.python.org/downloads/windows/)，勾选 **Add python.exe to PATH**
+2. `git clone https://github.com/X-xiaoNian/FloatIsle.git`
+3. 双击 **`setup.bat`**：建 `.venv`、装依赖（PyPI 不通时自动走清华镜像），三到五分钟
+4. 双击 **`floatisle.vbs`** 启动
 
-1. 安装 **Python 3.10 或更新版本**：<https://www.python.org/downloads/windows/>
-   （安装时勾选 **Add python.exe to PATH**）
-2. 下载本项目：右侧 **Releases** 里下载 `floatisle-x.y.z.zip` 并解压
-   （或 `git clone https://github.com/X-xiaoNian/FloatIsle.git`）。
-   路径里最好不要有特殊字符。
-3. 双击 **`setup.bat`**：自动创建 `.venv`、补齐 pip、安装依赖（PyPI 连不上时自动改用清华镜像），需要几分钟。
-4. 双击 **`floatisle.vbs`** 启动。还没运行过 `setup.bat` 时，它会提示并帮你运行。
+自己出安装包见 [docs/packaging.md](docs/packaging.md)：Inno Setup 6 + uv，一条命令，22 秒。
 
-开机自启：右键灵动岛 → 开机自启。
+**卸载**：先退出（托盘右键 → 退出浮屿），再从「设置 → 应用」卸载。`config.json`、`data`、`models` 会保留，重装后接着用。
 
-卸载源码版时，先取消「开机自启」并从托盘退出。如果要保留设置、单词本或模型，先备份 `config.json`、`data` 和 `models`，然后删除解压出的项目文件夹。
+---
 
-## 功能
+## 有什么
 
-- **液态外形**：与屏幕边缘以表面张力相连；按住拖动会拉丝、断开，松手吸附到最近的边缘
-- **收起态**：时间天气 / 小形象 / 正在播放，滚轮切换；开始播放音乐时自动显示**滚动歌词**（加宽显示完整一句，右侧可直接播放 / 暂停）；实时字幕时上日语、下中文两行显示；新消息、音量、股票提醒以动画浮现
-- **极简细边**：右键灵动岛或托盘图标，勾选「收起时显示极简细边」。收起后在吸附边只留 4 个逻辑像素；使用「悬停展开」时，移到细边展开，移开自动收回。
-- **小形象**：发光双眼，跟随鼠标，靠近时随机变换表情；按压会被挤歪
-- **音乐**：支持网易云音乐、QQ 音乐、Spotify 和浏览器。优先显示网易云带时间轴的歌词及翻译，未匹配到时从 LRCLIB 查找同步歌词。
-- **主页**：播放控制、展开方式、可穿透、静音、实时字幕、应用启动器
-- **消息**：QQ / 微信 / 邮件 提醒（读取 Windows 通知与任务栏闪烁，不读消息内容）
-- **股票**：A 股 / 港股 / 美股行情与分时（腾讯财经公开接口），点 + 搜索添加，右键删除
-- **天气**：多城市，逐小时与 5 天预报（默认 Open-Meteo，无需 Key）
-- **控制**：音量、亮度、WLAN、蓝牙（不读取 Wi-Fi 名称，因此不会触发 Windows 的位置访问）；检测到 Clash Verge 时显示代理控制
-- **剪贴板**：最近 10 条文字 / 图片，点击复制
-- **截图 / 贴图**：`F1` 冻结屏幕框选，可直接矩形、椭圆、箭头、画笔、马赛克、文字标注；`Enter` 复制、`Ctrl+S` 保存、`Ctrl+T` 贴图（贴图可拖动、滚轮缩放、调透明度，中键或右键菜单关闭）。快捷键在右键菜单「设置截图快捷键」里改，详见 [docs/snip.md](docs/snip.md)
-- **翻译**：日译中；实时字幕（系统声音 → 日语识别 → 翻译），滚轮上翻查看历史，点词查词，加入单词本并同步到 Anki
-- **用量**：查看 DeepSeek API 账户余额、FloatIsle 文本翻译和实时字幕累计收到的输入与输出 token。计数从启用此版本起累积，只计入官方接口返回用量的请求。Codex 显示最近本机会话的 token，以及当前登录账户的剩余额度、重置时间和接口提供的点数。
-- **设置**：导航栏最右的齿轮，或右键菜单进「设置」页。外观（主题、展开方式、收起态、自动轮换、全屏隐藏、鼠标穿透、细边）、服务（翻译服务商与密钥、天气、Anki）、高级（热键、截图、手感、开机自启、重新加载配置）三组；改完立即生效的项不用重启，需要重启的会标出来
-- **崩溃记录**：每次启动在 `data/crash/` 开一个会话日志，Python 异常、线程异常、Qt 消息、原生崩溃（faulthandler 全线程栈）、心跳和退出码都落盘；下次闪退直接翻最新的日志就能知道死在哪
-- **主题**：深色 / 浅色 / 胭脂撞色 / 晴空渐变
+### 岛本身
 
-操作：悬停展开（停在上次看的页面），鼠标离开收起；**双击**灵动岛切换「长关」（不再自动展开）；右键打开菜单（主题、展开方式、可穿透、编辑配置等）。
+- **液态外形**：与屏幕边缘以表面张力相连；按住拖动会拉丝、断开，松手吸附最近的边
+- **跨屏拖动**：从收起的胶囊或展开后的导航栏空白处拖，在目标屏松手
+- **收起态**：时钟 / 小形象 / 正在播放，滚轮切换
+- **小形象**：发光双眼跟着鼠标看，靠近时随机换表情，按压会被挤歪
+- **极简细边**：收起后只在吸附边留 4 个逻辑像素、96 长，悬停即展开
+- **配色**：深色 / 浅色 / 胭脂撞色 / 晴空渐变，另有一档「跟随背景自动」按身后画面亮度自动换深浅
 
-- **跨屏拖动**：从收起的胶囊或展开后的导航栏空白处按住拖动，在目标显示器上松手。灵动岛记住显示器、吸附边和位置。
-- **显示页面**：右键灵动岛或托盘图标，打开「显示页面」勾选要保留的标签。取消股票页也会停止行情刷新和涨跌提醒。
-- **唤醒窗口**：右键托盘图标，选择「唤醒灵动岛」或在「唤醒应用窗口」里选择任务栏窗口。已缩到托盘的应用可在 `apps.restore_hotkey` 配置进程名和该应用的显示窗口热键。
+### 页面（导航栏九个）
 
-## 可选设置
-
-配置文件是 `config.json`（首次启动自动生成；右键灵动岛 → 编辑配置，改完后右键 → 重新加载配置）。
-
-| 功能 | 需要什么 |
+| 页面 | 内容 |
 | --- | --- |
-| 翻译、实时字幕的中文翻译 | DeepSeek API Key → `translate.api_key`；或用有道智云：`translate.provider` 设为 `youdao`，填 `translate.youdao.app_key` / `app_secret`（翻译页右上角的按钮也能一键切换） |
-| Codex 额度 | 登录本机 Codex 桌面应用或 CLI，选择要查询的工作区账户，打开「用量」或点刷新 |
-| 实时字幕的日语识别 | 无需设置：第一次点「开始聆听」会自动下载识别模型（约 630 MB，可断点续传，连不上 Hugging Face 时自动改用 hf-mirror 镜像） |
-| 点词查词的词典 | 在安装目录运行 `.\runtime\python.exe scripts\download_models.py --dict`；源码版使用 `.\.venv\Scripts\python.exe scripts\download_models.py --dict` |
-| 天气用 OpenWeather | `weather.api_key`（留空则使用 Open-Meteo） |
-| 自选股 | 股票页点 **+** 搜索添加，或编辑 `stocks.watchlist` |
-| 截图热键 / 保存目录 / 贴图数量 | `hotkeys.snip`（默认 `F1`，留空关闭）、`snip.save_dir`（留空为 `data/snips`）、`snip.max_pins`（默认 3）；右键菜单「设置截图快捷键」可直接录制 |
-| 邮件未读提醒（不开 Thunderbird） | `mail.imap` 里填 IMAP 授权码 |
-| 同步到 Anki | 安装 Anki 插件 AnkiConnect |
+| 主页 | 播放控制、展开方式、可穿透、静音、实时字幕、应用启动器 |
+| 消息 | QQ / 微信 / 邮件提醒。读 Windows 通知库与任务栏闪烁，只取通知标题（发送者 / 群名），不读正文 |
+| 股票 | A 股 / 港股 / 美股行情与分时，点 + 搜索添加 |
+| 天气 | 多城市，接下来 8 个 3 小时步长 + 最多 5 天预报 |
+| 控制 | 音量、亮度、WLAN、蓝牙；检测到 Clash Verge 时多出代理控制 |
+| 剪贴板 | 最近 10 条文字 / 图片，点击复制 |
+| 翻译 | 日译中，右上角一键切 DeepSeek / 有道；「实时字幕」里滚轮上翻看之前说过的句子，点词查词，加单词本同步 Anki |
+| 用量 | DeepSeek 余额、翻译与字幕累计 token；Codex 会话 token 与账户额度 |
+| 设置 | 见下 |
+
+### 截图 / 贴图
+
+`F1` 冻结全屏框选，工具条上有选择、矩形、椭圆、箭头、画笔、马赛克、文字，`Ctrl+Z` 撤销；`Enter` 复制、`Ctrl+S` 保存、`Ctrl+T` 贴到屏幕上、`Esc` 关闭。贴图可拖动、滚轮缩放、双击在 1× / 2× 之间跳，右键菜单调不透明度，中键关闭。快捷键在右键菜单「设置截图快捷键」里录。详见 [docs/snip.md](docs/snip.md)。
+
+### 实时字幕
+
+系统声音 → 日语识别（sherpa-onnx，模型约 630 MB 首次自动下载）→ 翻译成中文，收起态上日语一行、中文一行。翻译页的「实时字幕」里滚轮可上翻之前的句子。
+
+### 设置页
+
+导航栏最右边那个齿轮，或右键菜单最上面的「设置…」。三组：
+
+- **外观**：主题、展开方式、收起态、自动轮换、全屏时隐藏、出现在截图里、鼠标穿透、收起时留细边
+- **服务**：翻译服务商与密钥、天气（城市 / OpenWeather Key / 刷新间隔）、Anki
+- **高级**：热键、截图（保存目录 / 贴图上限 / Enter 复制 / 截完释放内存）、手感（悬停延迟 / 收起延迟 / 毛玻璃帧率 / 剪贴板上限）、开机自启、重新加载配置、崩溃记录（打标记 / 打开日志目录）
+
+改完立即生效的不用重启（主题、展开方式、收起态、开关、密钥、热键都是即时生效的）；只有「自动轮换」需要重启，那一行下面有标注。
+
+### 崩溃记录
+
+每次启动在 `data/crash/` 开一个会话日志：Python 异常、线程异常、Qt 消息、原生崩溃（faulthandler 全线程栈）、心跳、退出码全部落盘。闪退以后翻最新的那个就能知道死在哪。
+
+---
+
+## 操作
+
+| 动作 | 结果 |
+| --- | --- |
+| 悬停 | 展开，停在上次看的页面 |
+| 移开 | 收起 |
+| 双击 | 切换「长关」（不再自动展开） |
+| 右键 | 菜单：主题、展开方式、可穿透、显示页面、编辑配置、开机自启… |
+| `Ctrl+Alt+I` | 展开 / 收起 |
+| `Ctrl+Alt+J` | 翻译剪贴板 |
+| `Ctrl+Alt+V` | 剪贴板历史 |
+| `F1` | 截图 |
+
+滚轮在收起态上循环切换时钟 / 小形象 / 正在播放；字幕页里滚轮上翻看之前的句子，右下角「回到最新」跳回。
+
+---
+
+## 配置
+
+`config.json` 在程序目录，首次启动自动生成，改完右键 → 重新加载配置。设置页能改绝大部分，剩下的手改：
+
+```jsonc
+{
+  "translate": {
+    "provider": "youdao",              // deepseek | youdao
+    "api_key": "",                     // DeepSeek
+    "youdao": {
+      "app_key": "",
+      "app_secret": "",
+      "mode": "nmt",                   // nmt 文本翻译 | llm 大模型翻译
+      "llm_option": 0                  // 0 子曰 pro 14B | 3 子曰 lite 1.5B
+    }
+  },
+  "hotkeys": { "toggle": "Ctrl+Alt+I", "translate": "Ctrl+Alt+J",
+               "clipboard": "Ctrl+Alt+V", "snip": "F1" },
+  "snip": { "save_dir": "", "max_pins": 3, "auto_copy": true, "trim_after_close": true },
+  "island": { "theme": "auto", "expand_mode": "hover", "compact_view": "clock", "autostart": false }
+}
+```
+
+### 需要额外配的
+
+| 功能 | 怎么弄 |
+| --- | --- |
+| 翻译 / 字幕的中文翻译 | **DeepSeek**：`translate.api_key`。**有道智云**：`translate.provider` 设为 `youdao`，填 `youdao.app_key` / `app_secret`——翻译页右上角按钮可一键切换 |
+| 实时字幕的日语识别 | 不用配。第一次点「开始聆听」自动下载模型（约 630 MB，断点续传，连不上 Hugging Face 自动转 hf-mirror） |
+| 点词查词的词典 | `.\runtime\python.exe scripts\download_models.py --dict`（源码版用 `.\.venv\Scripts\python.exe`） |
+| 天气用 OpenWeather | `weather.api_key`，留空走 Open-Meteo（免费、无需 Key） |
+| Codex 额度 | 登录本机 Codex 桌面端或 CLI，在「用量」页选工作区账户 |
+| 邮件未读 | `mail.imap` 填 IMAP 授权码 |
+| 同步到 Anki | 装 Anki 插件 AnkiConnect |
+
+---
 
 ## 常见问题
 
-- **双击 vbs 报错 80070002 / 没反应 / No module named 'PySide6'**：依赖没装进 `.venv`，运行 `setup.bat`（不要用全局的 `pip install`）；还不行就删掉 `.venv` 文件夹再运行一次。日志在 `data\floatisle.log`。
-- **实时字幕没反应**：第一次使用要先下载模型，按钮旁会显示下载进度；下载失败时检查网络 / 代理后再点一次，会接着下载。没有任何翻译密钥时只显示日语、不翻译。
-- **有道报 205 / 110**：在 ai.youdao.com 建应用时必须选「API」平台类型（Android / iOS 的 AppKey 用不了 API 接口），并在控制台给这个应用开通「文本翻译」或「大模型翻译」服务。报 202 是签名失败——检查 `app_secret`，别把 AppKey 里的字母抄到密钥里。
-- **setup.bat 提示找不到 Python**：装 Python 时没勾选 Add to PATH；重新运行安装程序选 Modify 勾上即可。
-- **没显示正在播放 / 没有歌词**：网易云无需设置（读取它的本地日志）；QQ 音乐需在 设置 → 常规设置 中勾选「显示系统媒体传输控制(SMTC)」。没有接入系统媒体控件的播放器，播放按钮会改发键盘媒体键。同步歌词取决于网易云和 LRCLIB 是否收录了匹配版本。
-- **不想自动切到音乐 / 不要歌词**：`config.json → media.auto_show` / `media.lyrics` 改为 false。
-- **蓝牙磁贴是灰色**：电脑没有蓝牙适配器或驱动不支持系统开关，点击会打开系统蓝牙设置。
-- **热键无效**：可能被其他软件占用，在 `config.json → hotkeys` 里改。截图默认用 `F1`，和其它软件冲突时先在右键菜单「设置截图快捷键」换一个。
-- **程序突然消失（闪退）**：打开 `data\crash\` 里最新的 `<时间>-<pid>.log`。最后一条心跳的时间≈掉线时刻；有 `#### ` 开头的段是 Python 未捕获异常（下面就是完整栈）；有 `Windows fatal exception` 是原生崩溃（访问冲突 / abort，下面带所有线程栈）；日志突然断掉而 `alive.txt` 比它新，说明是主循环卡死而不是进程退出。
+**双击 vbs 报 80070002 / 没反应 / No module named 'PySide6'**
+依赖没装进 `.venv`。运行 `setup.bat`，别用全局 `pip install`。还不行就删掉 `.venv` 重跑。日志在 `data\floatisle.log`。
+
+**实时字幕没反应**
+第一次要下载模型，按钮旁有进度。下载失败就查网络 / 代理后再点一次，会接着下。没有任何翻译密钥时只显示日语、不翻译。
+
+**有道报 205 / 110**
+在 ai.youdao.com 建应用时必须选 **「API」** 平台类型（Android / iOS 的 AppKey 用不了），并给这个应用开通「文本翻译」或「大模型翻译」服务。报 202 是签名失败，检查 `app_secret`。
+
+**程序突然消失（闪退）**
+打开 `data\crash\` 最新的 `<时间>-<pid>.log`：
+
+- 最后一条心跳的时间 ≈ 掉线时刻
+- `#### ` 开头的段 = Python 未捕获异常，下面就是完整栈
+- `Windows fatal exception` = 原生崩溃，下面带所有线程的栈
+- 日志突然断掉、而 `alive.txt` 比它新 → 是主循环卡死，不是进程退出
+
+**没显示正在播放 / 没歌词**
+网易云不用配（读它的本地日志）；QQ 音乐要在 设置 → 常规设置 勾选「显示系统媒体传输控制(SMTC)」。没接系统媒体控件的播放器，播放按钮会改发键盘媒体键。
+
+**不想自动切到音乐 / 不要歌词**
+`config.json → media.auto_show` / `media.lyrics` 改 false。
+
+**蓝牙磁贴是灰的**
+没有蓝牙适配器，或驱动不支持系统开关。点它会打开系统蓝牙设置。
+
+**热键无效**
+可能被别的软件占了。设置页 → 高级 → 热键 里改。截图默认 `F1`，和 IDE 的帮助键冲突很常见，先在右键菜单「设置截图快捷键」换一个。
+
+**setup.bat 提示找不到 Python**
+装的时候没勾 Add to PATH。重跑安装程序选 Modify 勾上。
+
+---
 
 ## 效果图
 
@@ -100,4 +184,48 @@ Windows 10 / 11 x64 用户可在 [GitHub Releases](https://github.com/X-xiaoNian
 
 ---
 
-实时字幕与单词本流水线移植自 [YishengTranslator-White](https://github.com/kayson-39/YishengTranslator-White)（MIT）。MIT License.
+## 隐私
+
+所有数据都在本机：`config.json`（含你的 API Key）、`data/`（剪贴板历史、截图、单词本、崩溃日志）。没有遥测，没有账号，不上传任何东西。
+
+外发请求只有这些，且都在你显式使用对应功能时发生：
+
+| 去向 | 什么时候 |
+| --- | --- |
+| `api.deepseek.com` | 用 DeepSeek 翻译时，只发待译文本 + 你的 Key |
+| `openapi.youdao.com` | 用有道翻译时，同上 |
+| `qt.gtimg.cn` 等腾讯财经 | 打开股票页 / 有自选股时 |
+| `api.open-meteo.com` 或 `api.openweathermap.org` | 天气刷新 |
+| `music.163.com`、`lrclib.net` | 查歌词 |
+| `huggingface.co` / `hf-mirror.com` | 首次下载语音模型 |
+| `gstatic.com/generate_204` | 网络连通性探测 |
+
+会读本机的东西：Windows 通知库（只取通知标题）、剪贴板、网易云日志、Thunderbird 的 IMAP 配置（只取 host / 账号）、`~/.codex/sessions` 的 token 计数。
+
+---
+
+## 开发
+
+```
+floatisle/
+  app.py            入口、页面装配、右键菜单、热键分发
+  core/             配置、后台线程、崩溃记录
+  services/         天气、股票、媒体、剪贴板、翻译、有道、邮件、用量、Clash…
+  live/             实时字幕流水线（音频 → 识别 → 分段 → 翻译）
+  learn/            词典、分词、单词本、Anki
+  ui/               island.py 主窗口、widgets.py 自绘控件、theme.py 配色、pages/
+  snip/             截图与贴图（懒加载）
+tests/              38 个单元测试
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+```
+
+打包 → [docs/packaging.md](docs/packaging.md)。截图模块 → [docs/snip.md](docs/snip.md)。
+
+---
+
+实时字幕与单词本流水线移植自 [YishengTranslator-White](https://github.com/kayson-39/YishengTranslator-White)（MIT）。
+
+MIT License © 2026 FloatIsle contributors
