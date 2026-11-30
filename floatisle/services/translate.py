@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
-"""日译中：DeepSeek（OpenAI 兼容流式）或有道智云（NMT / 大模型流式）。
+"""文本翻译：DeepSeek（OpenAI 兼容流式）或有道智云（NMT / 大模型流式）。
 
-provider 由 config.json 的 translate.provider 决定：
+源语言 / 目标语言由 config.json 的 translate.from / translate.to 决定，
+实时字幕也复用这一对设置。provider 由 translate.provider 决定：
   deepseek  读 translate.api_key / base_url / model
   youdao    读 translate.youdao.{app_key, app_secret, mode, llm_option}
 
@@ -22,6 +23,7 @@ import time
 import httpx
 from PySide6 import QtCore
 
+from floatisle.core import langs
 from floatisle.core.bg import launch, run_bg, ui
 from floatisle.core.config import DATA_DIR, cfg, expand
 from floatisle.services import youdao
@@ -33,17 +35,45 @@ DEFAULT_BASE_URL = "https://api.deepseek.com"
 TOTAL_DEADLINE_S = 60.0
 PROVIDERS = ("deepseek", "youdao")
 
-SYSTEM_PROMPT = (
-    "你是专业的日译中翻译。把用户给出的文本翻译成简体中文。\n"
-    "要求：\n"
-    "1. 只输出译文，不加解释、原文、引号或任何前后缀。\n"
-    "2. 译文自然、简洁，符合中文表达习惯；保留原文的语气、情绪、敬语层次、时态、否定和疑问。\n"
-    "3. 保留原文的段落与换行结构；专有名词、作品名、人名使用中文圈通行译法，没有通行译法时音译或保留原文。\n"
-    "4. 网络用语与俚语按语境意译（如 草→笑死，エモい→戳心，推し→本命，やばい 按褒贬译为「绝了/不妙」）。\n"
-    "5. 原文省略主语时不擅自补出；句子没说完时保留未完成的语气。\n"
-    "6. 如果输入不是日语，也照样翻译成简体中文。\n"
-    "7. 如果输入只是一个日语单词或短词组：第一行给出中文释义；第二行写「读音：假名」并附一句简短的补充释义（词性或用法）。"
-)
+
+def pair() -> tuple[str, str]:
+    """当前生效的语言对；源和目标是同一种语言时按自动检测处理。"""
+    src = langs.normalize(cfg.get("translate.from"), "ja")
+    dst = langs.normalize(cfg.get("translate.to"), "zh")
+    if dst == langs.AUTO:
+        dst = "zh"
+    if src == dst:
+        src = langs.AUTO
+    return src, dst
+
+
+def system_prompt(src: str = "ja", dst: str = "zh") -> str:
+    """文本翻译的 system prompt：日语→中文保留原来的专门规则，其他语言走通用规则。"""
+    s = langs.prompt_name(src)
+    d = langs.name(dst)
+    lines = [
+        f"你是专业的翻译。把用户给出的{s}文本翻译成{d}。",
+        "要求：",
+        "1. 只输出译文，不加解释、原文、引号或任何前后缀。",
+        f"2. 译文自然、简洁，符合{d}表达习惯；保留原文的语气、情绪、敬语层次、时态、否定和疑问。",
+        f"3. 保留原文的段落与换行结构；专有名词、作品名、人名使用{d}通行译法，没有通行译法时音译或保留原文。",
+        "4. 网络用语与俚语按语境意译，不要逐字硬译。",
+        "5. 原文省略主语时不擅自补出；句子没说完时保留未完成的语气。",
+    ]
+    if langs.normalize(src, langs.AUTO) == "ja" and langs.normalize(dst, langs.AUTO) == "zh":
+        lines.append("6. 网络用语参考：草→笑死，エモい→戳心，推し→本命，やばい 按褒贬译为「绝了/不妙」。")
+        lines.append("7. 如果输入只是一个日语单词或短词组：第一行给出中文释义；第二行写「读音：假名」并附一句简短的补充释义（词性或用法）。")
+        lines.append("8. 如果输入不是日语，也照样翻译成简体中文。")
+    elif langs.normalize(dst, langs.AUTO) == "zh":
+        lines.append("6. 如果输入只是一个单词或短词组：第一行给出中文释义；第二行附一句简短的词性或用法说明，不要编造读音。")
+        lines.append(f"7. 如果输入语言与设定的源语言（{s}）不一致，也照样翻译成{d}。")
+    else:
+        lines.append(f"6. 如果输入只是一个单词或短词组：第一行给出{d}释义；第二行附一句简短的词性或用法说明，不要编造读音。")
+        lines.append(f"7. 如果输入语言与设定的源语言（{s}）不一致，也照样翻译成{d}。")
+    return "\n".join(lines)
+
+
+SYSTEM_PROMPT = system_prompt("ja", "zh")
 
 
 class _Cancelled(Exception):
@@ -198,6 +228,8 @@ class TranslateService(QtCore.QObject):
             raise RuntimeError("未设置有道 app_key / app_secret（config.json → translate.youdao）")
         mode = str(cfg.get("translate.youdao.mode") or "nmt").strip().lower()
         deadline = time.monotonic() + TOTAL_DEADLINE_S
+        src, dst = pair()
+        from_code, to_code = langs.youdao(src), langs.youdao(dst)
 
         def checkpoint():
             if not self._alive(rid):
@@ -206,13 +238,14 @@ class TranslateService(QtCore.QObject):
                 raise TimeoutError()
 
         if mode == "llm":
-            out = youdao.llm(text, creds, prompt=youdao.YD_PROMPT, from_="auto", to="zh-CHS",
+            out = youdao.llm(text, creds, prompt=youdao.prompt_for(src, dst),
+                             from_=from_code, to=to_code,
                              option=int(cfg.get("translate.youdao.llm_option") or 0),
                              on_delta=lambda piece: self.delta.emit(rid, piece),
                              checkpoint=checkpoint, client=self._http())
         else:
             # NMT 不支持流式：请求期间界面停在「翻译中…」，拿到结果一次给全
-            out = youdao.nmt(text, creds, from_="auto", to="zh-CHS", client=self._http())
+            out = youdao.nmt(text, creds, from_=from_code, to=to_code, client=self._http())
             checkpoint()
         if not out:
             raise RuntimeError("有道未返回译文")
@@ -225,9 +258,10 @@ class TranslateService(QtCore.QObject):
             key, base, model = self._settings()
             if not key:
                 raise RuntimeError("未设置 DeepSeek API Key（config.json → translate.api_key）")
+            src, dst = pair()
             payload = {
                 "model": model,
-                "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                "messages": [{"role": "system", "content": system_prompt(src, dst)},
                              {"role": "user", "content": text}],
                 "temperature": 1.0,
                 "thinking": {"type": "disabled"},

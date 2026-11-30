@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""查词弹窗：点字幕里的日语单词弹出；显示读音与词典释义，可加入单词本 / 同步到 Anki。"""
+"""查词弹窗：点字幕里的单词弹出；显示读音与词典释义，可加入单词本。"""
 from __future__ import annotations
 
 import html
@@ -28,6 +28,8 @@ class LookupPopup(QtWidgets.QWidget):
         self.resize(380, 340)
         self._ctx: dict = {}
         self._entries: list = []
+        self._error_kind = ""      # "" 正常；"no_dict" 词典没装；"none" 查不到；"other" 其它错误
+        self._fallback = ""        # 没词典时用这句译文当释义
         self.header = QtWidgets.QLabel()
         self.header.setTextFormat(Qt.TextFormat.RichText)
         self.edit = LineEdit("查词")
@@ -39,15 +41,13 @@ class LookupPopup(QtWidgets.QWidget):
         self.body.setOpenLinks(False)
         self.body.viewport().setAutoFillBackground(False)
         self.btn_add = PillButton("加入单词本", G.ADD, height=30, primary=True)
-        self.btn_push = PillButton("加入并同步 Anki", G.REFRESH, height=30)
-        self.btn_add.clicked.connect(lambda: self._add(False))
-        self.btn_push.clicked.connect(lambda: self._add(True))
+        self.btn_add.clicked.connect(self._add)
         close = IconButton(G.CLOSE, 28, 11, "关闭")
         close.clicked.connect(self.hide)
         self.status = QtWidgets.QLabel()
         self.status.setFont(ui_font(11))
         self.setLayout(vbox(hbox((self.header, 1), close), self.edit, (self.body, 1),
-                            hbox(self.btn_add, self.btn_push, None, self.status, spacing=6),
+                            hbox(self.btn_add, None, self.status, spacing=6),
                             spacing=8, margins=(16, 12, 12, 12)))
         self._watch = QtCore.QTimer(self, interval=25, timeout=self._outside_check)
         self._armed = False
@@ -135,8 +135,10 @@ class LookupPopup(QtWidgets.QWidget):
 
     def _lookup(self, word, surface="", reading="", pos=""):
         from ..learn.tokenizer import kata_to_hira
+        self._fallback = ""
         entries, err = self.learn.lookup(word, surface, reading)
         self._entries = entries
+        self._error_kind = "" if entries else ("no_dict" if "未安装" in (err or "") else "other" if err else "none")
         head = entries[0].term if entries else word
         head_r = entries[0].reading if entries else reading
         if head_r and kata_to_hira(head) == head_r:
@@ -171,23 +173,35 @@ class LookupPopup(QtWidgets.QWidget):
         self.btn_add.setEnabled(True)
         self.status.setText("已在单词本" if exists else "")
 
-    def _add(self, push: bool):
+    def set_fallback(self, meaning: str):
+        """没有词典释义时，把这句话的译文当释义显示出来，按钮照样能加。"""
+        self._fallback = meaning
+        mute = theme.qss_color(theme.text3())
+        self.body.setHtml(
+            f"<p style='color:{mute};font-size:11px;margin:0 0 6px'>没有词典释义，先用这句译文：</p>"
+            f"<p style='margin:2px 0'>{_esc(meaning)}</p>")
+        self.btn_add.set_text("加入单词本")
+        self.btn_add.setEnabled(True)
+        self.status.setText("")
+
+    def _add(self):
         from ..learn.service import meaning_for_card
         e0 = self._entries[0] if self._entries else None
         word = e0.term if e0 else (self._ctx.get("word") or self.edit.text().strip())
         reading = e0.reading if e0 else self._ctx.get("reading", "")
         if not word:
             return
+        meaning = meaning_for_card(self._entries) or self._fallback
         try:
-            self.learn.add_card(word=word, reading=reading, meaning=meaning_for_card(self._entries),
+            self.learn.add_card(word=word, reading=reading, meaning=meaning,
                                 sentence=self._ctx.get("sentence", ""), sentence_zh=self._ctx.get("sentence_zh", ""),
-                                audio=self._ctx.get("audio"), push=push)
+                                audio=self._ctx.get("audio"))
         except Exception as e:  # noqa: BLE001
             self.status.setText(f"保存失败：{e}")
             return
         self.btn_add.set_text("✓ 已加入")
         self.btn_add.setEnabled(False)
-        self.status.setText("同步中…" if push else "")
+        self.status.setText("")
         QtCore.QTimer.singleShot(700, self.hide)
 
 

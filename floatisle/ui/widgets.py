@@ -164,6 +164,8 @@ class PillButton(Hoverable):
 
     def paintEvent(self, e):
         p = painter(self)
+        if not self.isEnabled():
+            p.setOpacity(0.4)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         s = self.press_scale()
         p.translate(r.center())

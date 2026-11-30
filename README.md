@@ -46,7 +46,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 天气 | 多城市，接下来 8 个 3 小时步长 + 最多 5 天预报 |
 | 控制 | 音量、亮度、WLAN、蓝牙；检测到 Clash Verge 时多出代理控制 |
 | 剪贴板 | 最近 10 条文字 / 图片，点击复制 |
-| 翻译 | 日译中，右上角一键切 DeepSeek / 有道；「实时字幕」里滚轮上翻看之前说过的句子，点词查词，加单词本同步 Anki |
+| 翻译 | 任意语言互译，右上角一键切 DeepSeek / 有道；「实时字幕」里滚轮上翻看之前说过的句子，点词查词、加单词本 |
 | 用量 | DeepSeek 余额、翻译与字幕累计 token；Codex 会话 token 与账户额度 |
 | 设置 | 见下 |
 
@@ -56,14 +56,14 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 ### 实时字幕
 
-系统声音 → 日语识别（sherpa-onnx，模型约 630 MB 首次自动下载）→ 翻译成中文，收起态上日语一行、中文一行。翻译页的「实时字幕」里滚轮可上翻之前的句子。
+系统声音 → 语音识别（sherpa-onnx，首次在翻译页点「下载模型」）→ 翻译，收起态上源语言一行、译文一行。语言在「设置 → 服务 → 翻译方向」里选；识别模型可选日语、中文、中英日韩粤或全语言 Whisper。翻译页的「实时字幕」里滚轮可上翻之前的句子。
 
 ### 设置页
 
 导航栏最右边那个齿轮，或右键菜单最上面的「设置…」。三组：
 
 - **外观**：主题、展开方式、收起态、自动轮换、全屏时隐藏、出现在截图里、鼠标穿透、收起时留细边
-- **服务**：翻译服务商与密钥、天气（城市 / OpenWeather Key / 刷新间隔）、Anki
+- **服务**：翻译服务商与密钥、翻译方向与识别模型、天气（城市 / OpenWeather Key / 刷新间隔）
 - **高级**：热键、截图（保存目录 / 贴图上限 / Enter 复制 / 截完释放内存）、手感（悬停延迟 / 收起延迟 / 毛玻璃帧率 / 剪贴板上限）、开机自启、重新加载配置、崩溃记录（打标记 / 打开日志目录）
 
 改完立即生效的不用重启（主题、展开方式、收起态、开关、密钥、热键都是即时生效的）；只有「自动轮换」需要重启，那一行下面有标注。
@@ -119,12 +119,11 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 功能 | 怎么弄 |
 | --- | --- |
 | 翻译 / 字幕的中文翻译 | **DeepSeek**：`translate.api_key`。**有道智云**：`translate.provider` 设为 `youdao`，填 `youdao.app_key` / `app_secret`——翻译页右上角按钮可一键切换 |
-| 实时字幕的日语识别 | 不用配。第一次点「开始聆听」自动下载模型（约 630 MB，断点续传，连不上 Hugging Face 自动转 hf-mirror） |
+| 实时字幕的识别模型 | 不用配。翻译页点「下载模型」（默认 Whisper Base 161 MB，全语言；也有 73 MB 日语、82 MB 中文轻量版和各种 240~656 MB 的专用模型，断点续传，连不上 Hugging Face 自动转 hf-mirror）。设置 → 服务 → 识别模型 里换，或 `scripts\download_models.py --list` 看清单 |
 | 点词查词的词典 | `.\runtime\python.exe scripts\download_models.py --dict`（源码版用 `.\.venv\Scripts\python.exe`） |
 | 天气用 OpenWeather | `weather.api_key`，留空走 Open-Meteo（免费、无需 Key） |
 | Codex 额度 | 登录本机 Codex 桌面端或 CLI，在「用量」页选工作区账户 |
 | 邮件未读 | `mail.imap` 填 IMAP 授权码 |
-| 同步到 Anki | 装 Anki 插件 AnkiConnect |
 
 ---
 
@@ -134,7 +133,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 依赖没装进 `.venv`。运行 `setup.bat`，别用全局 `pip install`。还不行就删掉 `.venv` 重跑。日志在 `data\floatisle.log`。
 
 **实时字幕没反应**
-第一次要下载模型，按钮旁有进度。下载失败就查网络 / 代理后再点一次，会接着下。没有任何翻译密钥时只显示日语、不翻译。
+第一次要下载模型，按钮旁有进度。下载失败就查网络 / 代理后再点一次，会接着下。没有任何翻译密钥时只显示原文、不翻译。
 
 **有道报 205 / 110**
 在 ai.youdao.com 建应用时必须选 **「API」** 平台类型（Android / iOS 的 AppKey 用不了），并给这个应用开通「文本翻译」或「大模型翻译」服务。报 202 是签名失败，检查 `app_secret`。
@@ -189,7 +188,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 <p align="center"><img src="docs/expressions.png" width="900"></p>
 
-实时字幕：日语一行、中文一行，滚轮上翻看之前说过的句子。
+实时字幕：原文一行、译文一行，滚轮上翻看之前说过的句子。
 
 <p align="center"><img src="docs/subtitles.png" width="620"></p>
 
@@ -242,7 +241,7 @@ floatisle/
   core/             配置、后台线程、崩溃记录
   services/         天气、股票、媒体、剪贴板、翻译、有道、邮件、用量、Clash…
   live/             实时字幕流水线（音频 → 识别 → 分段 → 翻译）
-  learn/            词典、分词、单词本、Anki
+  learn/            词典、分词、单词本
   ui/               island.py 主窗口、widgets.py 自绘控件、theme.py 配色、pages/
   snip/             截图与贴图（懒加载）
 tests/              38 个单元测试

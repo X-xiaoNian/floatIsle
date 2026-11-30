@@ -72,7 +72,7 @@ if errorlevel 1 (
 
 echo.
 echo  Done! Double-click "floatisle.vbs" to start floatisle.
-echo  Live Japanese subtitles download their models (about 630 MB) the first time you use them.
+echo  Live subtitles download their speech model (104-656 MB, your choice) from the Translate page.
 echo.
 choice /c YN /m "Start floatisle now"
 if errorlevel 2 exit /b 0

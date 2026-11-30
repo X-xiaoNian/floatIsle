@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""剪贴板历史与日语翻译。"""
+"""剪贴板历史、文本翻译与实时字幕。"""
 from __future__ import annotations
 
+import re
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ...core import langs
 from ...core.config import cfg
+from ...live import models as live_models
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Segmented, Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, TextEdit, hbox, painter,
@@ -204,13 +207,13 @@ class ClipboardPage(Page):
 
 
 class LiveView(QtWidgets.QWidget):
-    """实时字幕：日语小字（可点词查词）+ 中文大字，最新的在最下面；正在说的一句（草稿）实时更新。"""
+    """实时字幕：源语言小字（可点词查词）+ 译文大字，最新的在最下面；正在说的一句（草稿）实时更新。"""
     MAX = 80
     word_clicked = QtCore.Signal(object, dict)      # (Token, 所在字幕行)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.rows: list[dict] = []          # {sid, jp, zh, final}
+        self.rows: list[dict] = []          # {sid, src, zh, final}
         self.partial = ""
         self.partial_zh = ""
         self.hint = ""
@@ -234,15 +237,15 @@ class LiveView(QtWidgets.QWidget):
         r = self._find(sid)
         if r is not None:
             return r
-        r = {"sid": sid, "jp": "", "zh": "", "final": False}
+        r = {"sid": sid, "src": "", "zh": "", "final": False}
         self.rows.append(r)
         del self.rows[:-self.MAX]
         return r
 
-    def on_segment(self, sid, jp):
+    def on_segment(self, sid, text):
         before = self._content_h
         r = self._row(sid)
-        r["jp"] = jp
+        r["src"] = text
         if not r["zh"] and self.partial_zh:
             r["zh"] = self.partial_zh          # 草稿译文先挂到这一句，等最终译文覆盖
         self.partial, self.partial_zh = "", ""
@@ -264,8 +267,8 @@ class LiveView(QtWidgets.QWidget):
         self._grow(before)
         self.update()
 
-    def on_partial(self, jp):
-        self.partial = jp
+    def on_partial(self, text):
+        self.partial = text
         self.update()
 
     def clear(self):
@@ -293,7 +296,7 @@ class LiveView(QtWidgets.QWidget):
             self._measure()
             self.scroll = clamp(self.scroll + (self._content_h - before), 0.0, self._max_scroll())
 
-    # ---------- 日语行：按词排版（可点击） ----------
+    # ---------- 源语言行：按词排版（可点击，仅日语有分词） ----------
     def _flow(self, text: str, w: float, fm: QtGui.QFontMetrics, clickable: bool):
         """返回 [(x, line_index, width, Token|None, piece)] 与行数（按文本 / 宽度缓存，分词只做一次）。"""
         key = (text, int(w), clickable)
@@ -330,7 +333,7 @@ class LiveView(QtWidgets.QWidget):
         flags = int(Qt.AlignmentFlag.AlignLeft) | int(Qt.TextFlag.TextWordWrap)
         items = list(self.rows)
         if self.partial or self.partial_zh:
-            items.append({"jp": self.partial, "zh": self.partial_zh, "final": False, "draft": True})
+            items.append({"src": self.partial, "zh": self.partial_zh, "final": False, "draft": True})
         self._hits = []
         if not items:
             p.setFont(ui_font(13))
@@ -341,7 +344,7 @@ class LiveView(QtWidgets.QWidget):
             zh = it.get("zh", "")
             hz = fmz.boundingRect(QtCore.QRect(0, 0, w, 10000), flags, zh).height() if zh else 0
             draft = bool(it.get("draft"))
-            flow, nlines = self._flow(it.get("jp", ""), w, fmj, not draft)
+            flow, nlines = self._flow(it.get("src", ""), w, fmj, not draft)
             hj = nlines * lh
             if y - hz - hj - 2 > self.height():          # 整条都在可见区下方（正在看历史）：跳过
                 y -= hz + hj + 2 + 12
@@ -392,12 +395,12 @@ class LiveView(QtWidgets.QWidget):
         flags = int(Qt.AlignmentFlag.AlignLeft) | int(Qt.TextFlag.TextWordWrap)
         items = list(self.rows)
         if self.partial or self.partial_zh:
-            items.append({"jp": self.partial, "zh": self.partial_zh, "draft": True})
+            items.append({"src": self.partial, "zh": self.partial_zh, "draft": True})
         total = 4.0
         for it in items:
             zh = it.get("zh", "")
             hz = fmz.boundingRect(QtCore.QRect(0, 0, w, 10000), flags, zh).height() if zh else 0
-            _, nlines = self._flow(it.get("jp", ""), w, fmj, not it.get("draft"))
+            _, nlines = self._flow(it.get("src", ""), w, fmj, not it.get("draft"))
             total += hz + nlines * lh + 2 + 12
         self._content_h = total
 
@@ -451,7 +454,7 @@ class LevelBar(QtWidgets.QWidget):
 
 
 class WordRow(Hoverable):
-    """单词本的一行：单词【读音】 释义；右侧同步状态与删除。"""
+    """单词本的一行：单词【读音】 释义；右侧删除。"""
     delete_clicked = QtCore.Signal()
 
     def __init__(self, card, parent=None):
@@ -495,19 +498,12 @@ class WordRow(Hoverable):
             rd = f"【{c.reading}】"
             p.drawText(QtCore.QRectF(x, r.y(), 200, r.height()), Qt.AlignmentFlag.AlignVCenter, rd)
             x += QtGui.QFontMetrics(p.font()).horizontalAdvance(rd) + 8
-        status = {2: "Anki ✓", 1: "已导出"}.get(c.exported, "待同步")
-        p.setFont(ui_font(11))
-        sw = QtGui.QFontMetrics(p.font()).horizontalAdvance(status) + 4
-        tw = r.right() - 44 - sw - x
+        tw = r.right() - 44 - x
         meaning = (c.meaning or "").splitlines()[0] if c.meaning else ""
         p.setFont(ui_font(12.5))
         p.setPen(theme.text2())
         p.drawText(QtCore.QRectF(x, r.y(), max(0, tw), r.height()), Qt.AlignmentFlag.AlignVCenter,
                    QtGui.QFontMetrics(p.font()).elidedText(meaning, Qt.TextElideMode.ElideRight, int(max(0, tw))))
-        p.setFont(ui_font(11))
-        p.setPen(theme.on_color() if c.exported >= 2 else theme.text3())
-        p.drawText(QtCore.QRectF(r.right() - 40 - sw, r.y(), sw, r.height()),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, status)
         if self._hover.x > 0.05:
             dr = self._del_rect()
             if self._hot:
@@ -520,7 +516,7 @@ class WordRow(Hoverable):
 
 
 class WordbookView(QtWidgets.QWidget):
-    """单词本：搜索 / 查新词、同步到 Anki、导出 .apkg、自动同步开关。"""
+    """单词本：搜索 / 查新词、删除；数据留在本机 SQLite。"""
     def __init__(self, ctx, lookup_cb, parent=None):
         super().__init__(parent)
         self.ctx = ctx
@@ -528,36 +524,18 @@ class WordbookView(QtWidgets.QWidget):
         self.search = LineEdit("搜索单词本 · 回车查词")
         self.search.textChanged.connect(lambda _: self.refresh())
         self.search.returnPressed.connect(lambda: self.lookup_cb(self.search.text().strip(), {}))
-        self.sync_btn = PillButton("同步到 Anki", G.REFRESH, height=30, primary=True)
-        self.sync_btn.clicked.connect(self._sync)
-        self.export_btn = PillButton("导出 .apkg", G.OPEN, height=30)
-        self.export_btn.clicked.connect(self._export)
-        self.auto_btn = PillButton("", G.CHECK, height=30)
-        self.auto_btn.clicked.connect(self._toggle_auto)
         self.count = Label("", 11.5, level=3)
         self.sc = ScrollArea()
         self.list = QtWidgets.QVBoxLayout(self.sc.inner)
         self.list.setContentsMargins(0, 0, 4, 0)
         self.list.setSpacing(6)
-        self.setLayout(vbox(hbox((self.search, 1), spacing=6),
-                            hbox(self.sync_btn, self.export_btn, self.auto_btn, None, self.count, spacing=6),
+        self.setLayout(vbox(self.search, hbox(None, self.count, spacing=6),
                             (self.sc, 1), spacing=8))
         ctx.learn.changed.connect(self._changed)
         self._dirty = True
-        self._auto_label()
 
     def want_focus(self, cb):
         self.search.focus_wanted.connect(cb)
-
-    def _auto_label(self):
-        on = bool(cfg.get("learn.auto_sync", False))
-        self.auto_btn.set_text("自动同步：开" if on else "自动同步：关")
-        self.auto_btn.glyph = G.CHECK if on else G.CLOSE
-
-    def _toggle_auto(self):
-        cfg.set("learn.auto_sync", not bool(cfg.get("learn.auto_sync", False)))
-        self._auto_label()
-        self.ctx.learn.auto_sync()
 
     def _changed(self):
         self._dirty = True
@@ -584,36 +562,7 @@ class WordbookView(QtWidgets.QWidget):
             self.list.addWidget(Label("空", 12.5, level=3,
                                       align=Qt.AlignmentFlag.AlignCenter))
         self.list.addStretch(1)
-        n_new = sum(1 for c in self.ctx.learn.cards() if c.exported < 2)
-        self.count.setText(f"{len(cards)} 个词 · 待同步 {n_new}")
-
-    def _sync(self):
-        ids = self.ctx.learn.unsynced_ids()
-        if not ids:
-            self.count.setText("没有待同步的词")
-            return
-        self.count.setText(f"同步中（{len(ids)}）…")
-        self.ctx.learn.push_cards(ids)
-
-    def _export(self):
-        import time as _t
-        from pathlib import Path
-        default = Path.home() / "Desktop" / f"浮屿单词本_{_t.strftime('%Y%m%d_%H%M')}.apkg"
-        isl = self.ctx.island
-        if isl:
-            isl.locks.add("dialog")
-        try:
-            path, _ = QtWidgets.QFileDialog.getSaveFileName(None, "导出 Anki 卡组", str(default), "Anki 卡组 (*.apkg)")
-        finally:
-            if isl:
-                isl.locks.discard("dialog")
-        if not path:
-            return
-        try:
-            n = self.ctx.learn.export_apkg(path)
-            self.count.setText(f"已导出 {n} 张")
-        except Exception as e:  # noqa: BLE001
-            self.count.setText(f"导出失败：{e}")
+        self.count.setText(f"{len(cards)} 个词")
 
 
 class TranslatePage(Page):
@@ -622,7 +571,7 @@ class TranslatePage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.req = -1
-        self.input = TextEdit("日语")
+        self.input = TextEdit("")
         self.input.setFixedHeight(86)
         self.input.focus_wanted.connect(self.want_focus)
         self.input.submit.connect(self.go)
@@ -644,36 +593,44 @@ class TranslatePage(Page):
         lay.addWidget(self.out)
         lay.addStretch(1)
         self.state = Label("", 11, level=3)
+        # 从输入框里的词查词加卡：选中哪个词就查哪个，没选就按源语言取第一个实词
+        self.add_btn = PillButton("加入单词本", G.ADD, height=30)
+        self.add_btn.clicked.connect(self._add_from_text)
+        self._auto_add = ""        # 先翻译、拿到译文后自动加词的那个词
+        self._auto_sentence = ""
         self.out_card.setLayout(vbox(hbox(self.state, None, self.copy),
                                      (sc, 1), spacing=2, margins=(14, 6, 8, 10)))
         text_w = QtWidgets.QWidget()
-        text_w.setLayout(vbox(self.input, hbox(go, clipb, None, spacing=6), (self.out_card, 1), spacing=8))
+        text_w.setLayout(vbox(self.input, hbox(go, clipb, self.add_btn, None, spacing=6),
+                              (self.out_card, 1), spacing=8))
 
-        # 实时字幕（移植自译声：系统声音 → 日语识别 → 翻译）
+        # 实时字幕（移植自译声：系统声音 → 语音识别 → 翻译）
         self.live_btn = PillButton("开始聆听", G.LIVE, height=30, primary=True)
         self.live_btn.clicked.connect(lambda: ctx.live.toggle())
+        self.dl_btn = PillButton("下载模型", G.DOWN, height=30)
+        self.dl_btn.clicked.connect(self._download_clicked)
         self.live_status = Label("", 11.5, level=3)
         self.level = LevelBar()
         clear = IconButton(G.TRASH, 30, 12, "清空")
         self.view = LiveView()
-        self.view.hint = "播放日语视频后点「开始聆听」" + (
-            "" if ctx.live.available()[0] else "\n（第一次使用会先自动下载约 630MB 的识别模型）")
+        self.view.hint = ""
         clear.clicked.connect(self.view.clear)
         live_card = Card(radius=16)
         live_card.setLayout(vbox((self.view, 1), margins=(10, 8, 10, 8)))
         live_w = QtWidgets.QWidget()
-        live_w.setLayout(vbox(hbox(self.live_btn, self.level, self.live_status, None, clear, spacing=8), (live_card, 1), spacing=8))
+        live_w.setLayout(vbox(hbox(self.live_btn, self.dl_btn, self.level, self.live_status, None, clear, spacing=8),
+                              (live_card, 1), spacing=8))
 
-        # 查词与单词本（Anki）
+        # 查词与单词本
         from ..lookup import LookupPopup
         self.popup = LookupPopup(ctx.learn)
-        self.view.tokens_fn = ctx.learn.tokens
-        self.view.word_clicked.connect(self._word_clicked)
+        self.view.word_clicked.connect(self._word_clicked)   # tokens_fn 由 _sync_langs 按源语言设置
         self.book = WordbookView(ctx, self.lookup)
         self.book.want_focus(self.want_focus)
 
         self.mode = Segmented(["文本", "实时字幕", "单词本"])
         self.mode.setFixedWidth(240)
+        self.pair_label = Label("", 11.5, level=3)
         # 翻译服务：点一下在 DeepSeek 与有道之间切换（写回 config.json → translate.provider）
         self.prov = PillButton("", height=24)
         self.prov.clicked.connect(self._toggle_provider)
@@ -683,7 +640,7 @@ class TranslatePage(Page):
         self.modes.addWidget(live_w)
         self.modes.addWidget(self.book)
         self.mode.changed.connect(self.modes.setCurrentIndex)
-        self.setLayout(vbox(hbox(self.mode, None, self.prov, spacing=8), (self.modes, 1), spacing=8))
+        self.setLayout(vbox(hbox(self.mode, None, self.pair_label, self.prov, spacing=8), (self.modes, 1), spacing=8))
 
         lv = ctx.live
         lv.segment.connect(self.view.on_segment)
@@ -695,7 +652,10 @@ class TranslatePage(Page):
         lv.error.connect(lambda m: self.live_status.setText(m))
         lv.running_changed.connect(self._live_state)
         lv.downloading_changed.connect(self._dl_state)
+        lv.models_changed.connect(self._models_state)
         theme.changed.connect(self._style)
+        self._sync_langs()
+        self._sync_models()
         self._style()
         ctx.translate.delta.connect(self._delta)
         ctx.translate.finished.connect(self._done)
@@ -714,11 +674,74 @@ class TranslatePage(Page):
         self.popup.island = self.island
         self.popup.show_for(word, sentence=ctx.get("sentence", ""), sentence_zh=ctx.get("sentence_zh", ""))
 
+    def _pick_word(self, src: str) -> str:
+        """取要查的词：输入框里选中的优先；没选就按源语言取句首第一个实词。"""
+        cur = self.input.textCursor()
+        if cur.hasSelection():
+            sel = cur.selectedText().replace("\u2029", " ").strip()
+            if sel:
+                return sel
+        text = self.input.toPlainText().strip()
+        if not text:
+            return ""
+        if src == langs.AUTO or src == "ja":
+            # 日语（自动检测也按日语试）走 fugashi 分词挑实词，比按空格切准
+            toks = [t for t in self.ctx.learn.tokens(text) if t.clickable]
+            if toks:
+                return toks[0].lemma or toks[0].surface
+        # 拉丁/西里尔等有空格的语言：取第一个词
+        m = re.search(r"[^\W\d_][\w'’-]*", text)
+        if m and not re.search(r"[\u4e00-\u9fff]", m.group(0)):
+            return m.group(0)
+        # 中文等无空格语言没法可靠自动切词，交给用户选
+        return ""
+
+    def _add_from_text(self):
+        """从输入框取词查词 → 弹出释义 → 加入单词本（句子自动带上译文）。
+
+        日语优先走本地词典；词典没装（或不是日语源）时用「这句的译文」当释义，
+        还没译文就先翻这一句，回来再补，不让加词这条路断在缺词典上。
+        """
+        src = langs.normalize(cfg.get("translate.from"), "ja")
+        word = self._pick_word(src)
+        if not word:
+            self.state.setText("先在输入框里选中要加入的那个词")
+            return
+        sentence = self.input.toPlainText().strip()
+        zh = self.out.text().strip()
+        self.popup.island = self.island
+        self.popup.show_for(word, sentence=sentence, sentence_zh=zh)
+        if self.popup._entries or self.popup._error_kind == "other":
+            return                       # 有词典释义：直接在弹窗里点「加入单词本」
+        if zh:
+            self._offer(zh)
+            return
+        # 还没译文：先翻这一句，拿到译文再补释义
+        self._auto_add = word
+        self._auto_sentence = sentence
+        self.state.setText("先翻这一句，拿到译文再加词…")
+        self.ctx.actions.translate_text(sentence, show_page=True)
+
+    def _offer(self, zh: str):
+        """没词典释义时，把译文当释义摆进弹窗；点按钮就按这个释义写进单词本。"""
+        meaning = self._fallback_meaning(zh)
+        if meaning:
+            self.popup.set_fallback(meaning)
+
+    @staticmethod
+    def _fallback_meaning(zh: str) -> str:
+        """没词典时能给出的释义：取译文第一句。"""
+        first = (zh or "").strip().splitlines()
+        return first[0].strip() if first else ""
+
     def _word_clicked(self, tok, row):
         self.popup.island = self.island
         self.popup.show_for(tok.lemma or tok.surface, surface=tok.surface, reading=tok.reading, pos=tok.pos,
-                            sentence=row.get("jp", ""), sentence_zh=row.get("zh", ""),
+                            sentence=row.get("src", ""), sentence_zh=row.get("zh", ""),
                             audio=self.ctx.live.clip(row.get("sid", "")))
+        # 词典没装时，字幕这行自带译文，直接拿来当释义，点词照样能加
+        if not self.popup._entries and self.popup._error_kind != "other":
+            self._offer(row.get("zh", ""))
 
     def _sync_clear(self):
         self.clear_btn.setVisible(bool(self.input.toPlainText().strip()))
@@ -768,10 +791,66 @@ class TranslatePage(Page):
                 and not str(cfg.get("translate.youdao.app_key") or "").strip()):
             self.state.setText("未填有道密钥：config.json → translate.youdao")
 
+    def showEvent(self, e):
+        self._sync_langs()
+        self._sync_models()
+        super().showEvent(e)
+
+    def _download_clicked(self):
+        if self.ctx.live.downloading:
+            self.ctx.live.cancel_download()
+        else:
+            self.ctx.live.download()
+
+    def _sync_langs(self):
+        src = langs.normalize(cfg.get("translate.from"), "ja")
+        dst = langs.normalize(cfg.get("translate.to"), "zh")
+        self.input.setPlaceholderText(f"输入{langs.prompt_name(src)}，回车翻译")
+        self.pair_label.setText(f"{langs.name(src)} → {langs.name(dst)}")
+        # 点词查词依赖 fugashi 分词 + Yomitan 日语词典，只有日语源能点；
+        # 其他语言照常显示字幕，只是不做可点击切词（不假装支持）。
+        self.view.tokens_fn = self.ctx.learn.tokens if src == "ja" else None
+        self._sync_hint()
+
+    def _sync_hint(self):
+        src = langs.normalize(cfg.get("translate.from"), "ja")
+        model = live_models.selected()
+        what = "视频" if src == langs.AUTO else f"{langs.prompt_name(src)}视频"
+        if self.ctx.live.downloading:
+            self.view.hint = f"正在下载{model.name}…"
+            return
+        ok, msg = self.ctx.live.available()
+        if not ok:
+            # 语言不匹配时先提示换模型，避免让人下完几百 MB 才发现开不起来
+            self.view.hint = msg if model.present() else (
+                msg if not live_models.supports(model, src)
+                else f"播放{what}后，先点「下载模型」（约 {model.size_mb}MB），再点「开始聆听」")
+            return
+        self.view.hint = f"播放{what}后点「开始聆听」"
+
+    def _sync_models(self):
+        present = self.ctx.live.models_present()
+        self.dl_btn.setVisible(not present)
+        ok, _ = self.ctx.live.available()
+        self.live_btn.setEnabled(ok or self.ctx.live.running)
+        self._sync_hint()
+        self.view.update()
+
+    def _models_state(self, ok: bool):
+        self._sync_models()
+
     def _dl_state(self, on: bool):
-        self.live_btn.set_text("取消下载" if on else "开始聆听")
-        self.live_btn.primary = not on
-        self.live_btn.update()
+        if on:
+            self.dl_btn.set_text("取消下载")
+            self.dl_btn.primary = False
+            self.live_btn.setEnabled(False)
+        else:
+            self.dl_btn.set_text("下载模型")
+            self.dl_btn.primary = True
+            self._sync_models()
+        self.dl_btn.update()
+        self._sync_hint()
+        self.view.update()
 
     def _live_state(self, on: bool):
         self.live_btn.set_text("停止聆听" if on else "开始聆听")
@@ -782,6 +861,7 @@ class TranslatePage(Page):
         else:
             self.level.set_level(0)
             self.live_status.setText("")
+        self._sync_models()
 
     def _style(self):
         self.out.setStyleSheet(f"color:{theme.qss_color(theme.text())};background:transparent")
@@ -808,11 +888,27 @@ class TranslatePage(Page):
         if rid == self.req:
             self.out.setText(text)
             self.state.setText("")
+            self._flush_auto_add(text)
 
     def _fail(self, rid, err):
         if rid == self.req:
             self.state.setText("")
             self.out.setText(f"翻译失败：{err}")
+            self._auto_add = ""
+
+    def _flush_auto_add(self, zh: str):
+        """「加入单词本」时还没译文 → 翻译回来之后补上释义，弹窗直接进入可加状态。"""
+        word, self._auto_add = self._auto_add, ""
+        if not word:
+            return
+        sentence = self._auto_sentence or self.input.toPlainText().strip()
+        self._auto_sentence = ""
+        if not (zh or "").strip():
+            return
+        self.popup.island = self.island
+        self.popup.show_for(word, sentence=sentence, sentence_zh=zh)
+        if not self.popup._entries:
+            self._offer(zh)
 
     def _copy(self):
         QtGui.QGuiApplication.clipboard().setText(self.out.text())

@@ -30,7 +30,6 @@ class Card:
     image: str
     source: str
     created: float
-    exported: int     # 0=未导出 1=已导出 .apkg 2=已推送 AnkiDroid
     note: str = ""
 
 
@@ -48,7 +47,7 @@ def save_wav(path: Path, audio: np.ndarray, rate: int = 16000) -> None:
 
 
 class Wordbook:
-    COLS = "id,word,reading,meaning,sentence,sentence_zh,audio,image,source,created,exported,note"
+    COLS = "id,word,reading,meaning,sentence,sentence_zh,audio,image,source,created,note"
 
     def __init__(self, path: Path = DB_PATH):
         self.path = Path(path)
@@ -59,7 +58,7 @@ class Wordbook:
             """CREATE TABLE IF NOT EXISTS cards(
                 id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT, reading TEXT, meaning TEXT,
                 sentence TEXT, sentence_zh TEXT, audio TEXT, image TEXT, source TEXT,
-                created REAL, exported INTEGER DEFAULT 0, note TEXT DEFAULT '')""")
+                created REAL, note TEXT DEFAULT '')""")
         self._conn.commit()
         self._listeners = []
 
@@ -102,14 +101,12 @@ class Wordbook:
         with self._lock:
             return self._conn.execute("SELECT 1 FROM cards WHERE word=? LIMIT 1", (word,)).fetchone() is not None
 
-    def all(self, search: str = "", only_new: bool = False) -> list[Card]:
+    def all(self, search: str = "") -> list[Card]:
         sql = f"SELECT {self.COLS} FROM cards"
         cond, args = [], []
         if search:
             cond.append("(word LIKE ? OR reading LIKE ? OR meaning LIKE ? OR sentence LIKE ?)")
             args += [f"%{search}%"] * 4
-        if only_new:
-            cond.append("exported=0")
         if cond:
             sql += " WHERE " + " AND ".join(cond)
         sql += " ORDER BY created DESC"
@@ -122,20 +119,13 @@ class Wordbook:
         return Card(*r) if r else None
 
     def update(self, card_id: int, **fields) -> None:
-        allowed = {"word", "reading", "meaning", "sentence", "sentence_zh", "source", "exported", "note"}
+        allowed = {"word", "reading", "meaning", "sentence", "sentence_zh", "source", "note"}
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
             return
         with self._lock:
             self._conn.execute(f"UPDATE cards SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                                (*fields.values(), card_id))
-            self._conn.commit()
-        self._changed()
-
-    def mark_exported(self, ids: list[int], level: int) -> None:
-        with self._lock:
-            self._conn.executemany("UPDATE cards SET exported=MAX(exported, ?) WHERE id=?",
-                                   [(level, i) for i in ids])
             self._conn.commit()
         self._changed()
 

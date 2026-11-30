@@ -8,6 +8,7 @@ from typing import Callable, Optional
 
 import httpx
 
+from floatisle.core import langs
 from .http_util import make_client
 from floatisle.services.usage import record_usage
 
@@ -75,28 +76,48 @@ def _timeout(callback, default):
 
 
 # 固定的系统提示放在最前面，DeepSeek 会命中前缀缓存（输入价格约为原价 2%）
-SYSTEM_PROMPT = (
-    "你是日本动画的日译中字幕翻译。把用户给出的一句日语台词译成简体中文字幕。\n"
-    "要求：\n"
-    "1. 只输出译文，不加解释、注音、原文、引号或说话人。\n"
-    "2. 口语化、简洁，符合中文字幕习惯；保留语气、情绪、时态、否定和疑问。\n"
-    "3. 保留角色口癖与人设语气（如「〜にゃ」→喵、「〜ですわ」大小姐腔、「〜のじゃ」老派口吻、「〜っス」后辈腔），用自然的中文表达，不要抹平。\n"
-    "4. 名台词、作品专有名词、招式名使用中文圈通行译法（如「全集中・水の呼吸」→全集中·水之呼吸，「知らない天井だ」→陌生的天花板）。\n"
-    "5. 网络用语与俚语按语境意译：草→笑死，エモい→戳心/好有感觉，推し→本命/推，尊い→太神了，ワンチャン→有戏，陰キャ→阴角，"
-    "やばい按褒贬选「绝了/不妙」。\n"
-    "6. 谐音梗、双关尽量用中文谐音或保留笑点，实在不行就意译。\n"
-    "7. 原文省略主语时不擅自补出，句子没说完时保留未完成的语气。\n"
-    "8. 上文仅用于理解指代和语气，不要翻译上文。"
-)
+def system_prompt(src: str = "ja", dst: str = "zh") -> str:
+    """字幕翻译的 system prompt；日语→中文保留原来的动画字幕规则。"""
+    s = langs.prompt_name(src)
+    d = langs.name(dst)
+    if langs.normalize(src, langs.AUTO) == "ja" and langs.normalize(dst, langs.AUTO) == "zh":
+        return (
+            "你是日本动画的日译中字幕翻译。把用户给出的一句日语台词译成简体中文字幕。\n"
+            "要求：\n"
+            "1. 只输出译文，不加解释、注音、原文、引号或说话人。\n"
+            "2. 口语化、简洁，符合中文字幕习惯；保留语气、情绪、时态、否定和疑问。\n"
+            "3. 保留角色口癖与人设语气（如「〜にゃ」→喵、「〜ですわ」大小姐腔、「〜のじゃ」老派口吻、「〜っス」后辈腔），用自然的中文表达，不要抹平。\n"
+            "4. 名台词、作品专有名词、招式名使用中文圈通行译法（如「全集中・水の呼吸」→全集中·水之呼吸，「知らない天井だ」→陌生的天花板）。\n"
+            "5. 网络用语与俚语按语境意译：草→笑死，エモい→戳心/好有感觉，推し→本命/推，尊い→太神了，ワンチャン→有戏，陰キャ→阴角，"
+            "やばい按褒贬选「绝了/不妙」。\n"
+            "6. 谐音梗、双关尽量用中文谐音或保留笑点，实在不行就意译。\n"
+            "7. 原文省略主语时不擅自补出，句子没说完时保留未完成的语气。\n"
+            "8. 上文仅用于理解指代和语气，不要翻译上文。"
+        )
+    return (
+        f"你是专业的字幕翻译。把用户给出的一句{s}台词译成{d}字幕。\n"
+        "要求：\n"
+        "1. 只输出译文，不加解释、注音、原文、引号或说话人。\n"
+        f"2. 口语化、简洁，符合{d}字幕习惯；保留语气、情绪、时态、否定和疑问。\n"
+        f"3. 保留角色口癖与人设语气，用自然的{d}表达，不要抹平。\n"
+        f"4. 名台词、作品专有名词、招式名使用{d}通行译法，没有通行译法时音译或保留原文。\n"
+        "5. 网络用语与俚语按语境意译，不要逐字硬译。\n"
+        "6. 谐音梗、双关尽量保留笑点，实在不行就意译。\n"
+        "7. 原文省略主语时不擅自补出，句子没说完时保留未完成的语气。\n"
+        "8. 上文仅用于理解指代和语气，不要翻译上文。"
+    )
 
 
-def build_messages(text: str, context: list[str]) -> list[dict]:
+SYSTEM_PROMPT = system_prompt("ja", "zh")
+
+
+def build_messages(text: str, context: list[str], src: str = "ja", dst: str = "zh") -> list[dict]:
     parts = []
     ctx = [c for c in context if c]
     if ctx:
         parts.append("【上文】\n" + "\n".join(ctx[-3:]))
     parts.append("【台词】\n" + text)
-    return [{"role": "system", "content": SYSTEM_PROMPT},
+    return [{"role": "system", "content": system_prompt(src, dst)},
             {"role": "user", "content": "\n\n".join(parts)}]
 
 
@@ -145,6 +166,15 @@ class Translator:
         name = str(self.config.get("translate.provider", "deepseek") or "deepseek").strip().lower()
         return name if name in ("deepseek", "youdao") else "deepseek"
 
+    @property
+    def src(self) -> str:
+        return langs.normalize(self.config.get("translate.from", "ja"), "ja")
+
+    @property
+    def dst(self) -> str:
+        dst = langs.normalize(self.config.get("translate.to", "zh"), "zh")
+        return "zh" if dst == langs.AUTO else dst
+
     def _youdao_creds(self):
         from floatisle.services import youdao
         return youdao.Credentials(
@@ -168,14 +198,17 @@ class Translator:
         if not creds.ok():
             raise RuntimeError("未设置有道 app_key / app_secret")
         mode = str(self.config.get("translate.youdao.mode", "nmt") or "nmt").strip().lower()
+        src, dst = self.src, self.dst
+        from_code, to_code = langs.youdao(src), langs.youdao(dst)
         try:
             if mode == "llm":
-                out = youdao.llm(text, creds, prompt=youdao.YD_PROMPT, from_="auto", to="zh-CHS",
+                out = youdao.llm(text, creds, prompt=youdao.prompt_for(src, dst),
+                                 from_=from_code, to=to_code,
                                  option=int(self.config.get("translate.youdao.llm_option", 0) or 0),
                                  on_delta=on_delta, checkpoint=_checkpoint_cb(on_delta),
                                  client=_client(youdao.LLM_URL))
             else:
-                out = youdao.nmt(text, creds, from_="auto", to="zh-CHS", client=_client(youdao.NMT_URL))
+                out = youdao.nmt(text, creds, from_=from_code, to=to_code, client=_client(youdao.NMT_URL))
         except youdao.YoudaoError as e:
             self.last_error = str(e)
             raise RuntimeError(self.last_error) from e
@@ -196,7 +229,7 @@ class Translator:
         base = str(self.config.get("translate.base_url", "") or DEFAULT_BASE_URL).rstrip("/")
         payload = {
             "model": self.model,
-            "messages": build_messages(text, context),
+            "messages": build_messages(text, context, self.src, self.dst),
             "temperature": 1.0,
             "thinking": {"type": "disabled"},   # 字幕翻译不需要推理：更快、更省
             "max_tokens": 200,

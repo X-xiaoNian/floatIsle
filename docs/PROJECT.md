@@ -165,12 +165,12 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 包 | 行 | 说明 |
 | --- | ---: | --- |
-| `ui/` | 7 270 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
-| `services/` | 5 012 | 15 个系统 / 网络服务 |
-| `live/` | 1 515 | 实时字幕流水线 |
+| `ui/` | 7 503 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
+| `services/` | 5 059 | 15 个系统 / 网络服务 |
+| `live/` | 1 880 | 实时字幕流水线 |
 | `snip/` | 1 474 | 截图与贴图（懒加载） |
-| `learn/` | 1 011 | 词典、分词、单词本、Anki |
-| `core/` | 834 | 配置、后台线程、崩溃记录 |
+| `learn/` | 728 | 词典、分词、单词本 |
+| `core/` | 967 | 配置、后台线程、崩溃记录 |
 | `app.py` | 697 | 入口与装配 |
 
 ### 入口与装配
@@ -206,12 +206,12 @@ app.py ──► ui/ ──► services/ ──► core/
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
 | `ui/island.py` | 1410 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
-| `ui/widgets.py` | 726 | 全部自绘控件（`Segmented` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
+| `ui/widgets.py` | 728 | 全部自绘控件（`Segmented` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
 | `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
-| `ui/pages/tools.py` | 819 | 剪贴板页 + 翻译页（含实时字幕视图，字幕区可滚轮上翻） |
+| `ui/pages/tools.py` | 915 | 剪贴板页 + 翻译页（含实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 681 | 股票页 + 天气页 |
 | `ui/pages/home.py` | 649 | 主页 + 消息页 |
-| `ui/pages/settings.py` | 478 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件 |
+| `ui/pages/settings.py` | 600 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
 | `ui/pages/usage.py` | 104 | 用量页 |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
@@ -229,15 +229,15 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/stocks.py` | 370 | 自选股行情与分时 | 腾讯财经公开接口 |
 | `services/notify.py` | 360 | QQ / 微信 / 邮件提醒 | `wpndatabase.db`、HSHELL_FLASH |
 | `services/clipboard.py` | 338 | 剪贴板历史（跳过密码管理器标记） | Win32 |
-| `services/translate.py` | 321 | 翻译服务：DeepSeek / 有道分流 | httpx |
-| `services/youdao.py` | 248 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
+| `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
+| `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
 | `services/usage.py` | 202 | 用量统计（DeepSeek 余额、Codex 会话） | `~/.codex/sessions` |
 | `services/netease.py` · `lyrics.py` · `mailcheck.py` | 197 / 172 / 127 | 网易云日志、歌词、IMAP 未读 | 本机日志 / LRCLIB / IMAP |
 
 ### 其它
 
-- `live/` 1 515：实时字幕流水线（WASAPI loopback → VAD 断句 → Parakeet INT8 → 翻译）。
-- `learn/` 1 011：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本、AnkiConnect、`.apkg` 导出。
+- `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
+- `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、快捷键录制。**懒加载**，不进启动路径。
 - `tests/` 38 个用例，见[第 7 节](#7-质量门)。
 
@@ -365,7 +365,7 @@ cd D:\wisland-src
 
 1. **安装包未签名**：SmartScreen 拦截。需要代码签名证书，成本问题不是技术问题。
 2. **只能单实例**：`QLockFile` 抢不到锁就打印「浮屿已在运行」并退出，不会把已有窗口拉出来。
-3. **实时字幕首次要下 630 MB 模型**：下载器是自研的（`live/download.py`），不走 HuggingFace 的断点续传协议，网络抖动时整个重下。
+3. **实时字幕的模型不在安装包里**：安装包只有 146 MB（不含任何 ASR 模型），模型在翻译页点「下载模型」按需下载（Whisper Tiny 104 MB 起）。下载器自研（`live/download.py`），走 `.part` 临时文件支持 HTTP Range 续传，下完按字节数校验，长度不符会删掉重下。
 4. **翻译历史只存不读**：`floatisle/services/translate.py:30-31` 定义路径与上限、`:283` 起写入、`:294` 有 `clear_history()`，但**没有任何 UI 读取或调用**。要么补一个「历史」弹层，要么把存储删掉——现在纯占磁盘。
 5. **`island.scale` 是死配置**：`floatisle/core/config.py:31` 有 `"scale": 1.0`，全项目无人读取。要么接上缩放，要么删。
 

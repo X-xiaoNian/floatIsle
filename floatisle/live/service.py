@@ -15,6 +15,7 @@ class _LiveConfig:
     翻译 Key 与 floatisle 翻译页共用（translate.*，含 provider 与 youdao 凭据）。"""
 
     _SHARED = ("translate.provider", "translate.base_url", "translate.model",
+               "translate.from", "translate.to",
                "translate.youdao.app_key", "translate.youdao.app_secret",
                "translate.youdao.mode", "translate.youdao.llm_option")
 
@@ -49,13 +50,14 @@ def _api_key() -> str:
 class LiveService(QtCore.QObject):
     status = QtCore.Signal(str)
     error = QtCore.Signal(str)
-    partial = QtCore.Signal(str)                 # 正在说的日语（流式草稿）
-    segment = QtCore.Signal(str, str)            # (sid, 日语整句)
+    partial = QtCore.Signal(str)                 # 正在说的源语言（流式草稿）
+    segment = QtCore.Signal(str, str)            # (sid, 源语言整句)
     live_zh = QtCore.Signal(str, str)            # (sid, 实时译文)
     final_zh = QtCore.Signal(str, str)           # (sid, 最终译文)
     level = QtCore.Signal(float)
     running_changed = QtCore.Signal(bool)
     downloading_changed = QtCore.Signal(bool)    # 正在下载识别模型
+    models_changed = QtCore.Signal(bool)         # 模型文件是否已就绪
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -66,10 +68,26 @@ class LiveService(QtCore.QObject):
         from ..core.bg import run_bg
         run_bg(lambda: __import__("floatisle.live.pipeline"))
 
-    def available(self) -> tuple[bool, str]:
+    def models_present(self) -> bool:
+        from .models import selected
         from .paths import MODELS
-        if not (MODELS / "parakeet-ja-0.6b-int8").exists() or not (MODELS / "silero_vad.onnx").exists():
-            return False, "缺少识别模型（约 630MB）"
+        return selected().present() and (MODELS / "silero_vad.onnx").is_file()
+
+    def available(self, model_id: str | None = None) -> tuple[bool, str]:
+        from .models import resolve, selected, supports
+        from .paths import MODELS
+        from floatisle.core import langs
+
+        model = resolve(model_id) if model_id else selected()
+        src = langs.normalize(cfg.get("translate.from"), "ja")
+        # 语言不匹配先说：这种情况下就算下完模型也开不起来，别让用户白下几百 MB
+        if not supports(model, src):
+            return False, (f"{model.name}不支持{langs.name(src)}；"
+                           "请在设置里改源语言，或换一个支持它的模型（全语言选 Whisper）")
+        if not model.present():
+            return False, f"缺少「{model.name}」识别模型（约 {model.size_mb}MB），请先点「下载模型」"
+        if not (MODELS / "silero_vad.onnx").is_file():
+            return False, "缺少 VAD 模型，请先点「下载模型」"
         return True, ""
 
     @property
@@ -77,19 +95,34 @@ class LiveService(QtCore.QObject):
         return bool(self._dl and self._dl.running)
 
     def toggle(self):
-        if self.downloading:
-            self._dl.cancel()
-        elif self.running:
+        if self.running:
             self.stop()
-        else:
+        elif not self.downloading:
             self.start_listen()
+
+    def download(self):
+        """下载当前模型；下载完不自动开始，由用户再点「开始聆听」。"""
+        if self.running or self.downloading:
+            return
+        from .download import ModelDownloader
+        if self._dl is None:
+            self._dl = ModelDownloader(self)
+            self._dl.progress.connect(lambda f, text: self.status.emit(text))
+            self._dl.finished.connect(self._downloaded)
+        self.status.emit("正在连接下载服务器…")
+        self._dl.start()
+        self.downloading_changed.emit(True)
+
+    def cancel_download(self):
+        if self._dl is not None:
+            self._dl.cancel()
 
     def start_listen(self):
         if self.running or self.downloading:
             return
         ok, msg = self.available()
         if not ok:
-            self._download()
+            self.error.emit(msg)
             return
         from .pipeline import Pipeline       # 重依赖（numpy / sherpa-onnx）用到时才导入
         p = Pipeline(_LiveConfig())
@@ -106,23 +139,12 @@ class LiveService(QtCore.QObject):
         p.start()
         self.running_changed.emit(True)
 
-    def _download(self):
-        """第一次使用：在后台下载模型，下完自动开始聆听。"""
-        from .download import ModelDownloader
-        if self._dl is None:
-            self._dl = ModelDownloader(self)
-            self._dl.progress.connect(lambda f, text: self.status.emit(text))
-            self._dl.finished.connect(self._downloaded)
-        self.status.emit("正在连接下载服务器…")
-        self._dl.start()
-        self.downloading_changed.emit(True)
-
     def _downloaded(self, ok: bool, msg: str):
         self.downloading_changed.emit(False)
+        self.models_changed.emit(bool(ok and self.models_present()))
         if ok:
-            self.status.emit("模型下载完成")
-            self.start_listen()
-        else:
+            self.status.emit("模型下载完成，点「开始聆听」")
+        elif msg != "已取消":
             self.error.emit(msg)
 
     def clip(self, sid: str):

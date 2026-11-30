@@ -410,18 +410,18 @@ def main():
     ctx.translate.failed.connect(ctx.actions.on_trans_failed)
 
     # ---------------- 实时字幕：收起态显示最新一句 ----------------
-    # 收起态两行显示：上面日语、下面中文；有人说话时优先显示，安静几秒后回到原视图（不打断音乐）
+    # 收起态两行显示：上面源语言、下面译文；有人说话时优先显示，安静几秒后回到原视图（不打断音乐）
     sub_st = {"sid": None}
 
-    def on_partial(jp):
-        if jp:
-            compact.set_sub(jp=jp)
+    def on_partial(text):
+        if text:
+            compact.set_sub(src=text)
             island._kick()
 
-    def on_segment(sid, jp):
+    def on_segment(sid, text):
         if sid != sub_st["sid"]:
             sub_st["sid"] = sid
-        compact.set_sub(jp=jp)
+        compact.set_sub(src=text)
         island._kick()
 
     def on_zh(sid, zh):

@@ -10,10 +10,12 @@ import os
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from ...core import langs
 from ...core.bg import run_bg
 from ...core.config import CONFIG_PATH, cfg
+from ...live import models as live_models
 from ..anim import Spring, clamp
-from ..theme import G, THEME_NAMES, W, theme, ui_font
+from ..theme import G, THEME_NAMES, W, icon_font, theme, ui_font
 from ..widgets import (Card, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented, Themed,
                        hbox, painter, vbox)
 from .base import Page
@@ -45,9 +47,6 @@ KEY_NAMES = {
     "weather.city": "城市",
     "weather.api_key": "OpenWeather Key",
     "weather.interval_min": "刷新间隔",
-    "learn.deck": "牌组",
-    "learn.ankiconnect_url": "AnkiConnect",
-    "learn.auto_sync": "加词后自动同步",
     "clipboard.max": "剪贴板上限",
     "hotkeys.toggle": "开关热键",
     "hotkeys.translate": "翻译热键",
@@ -108,6 +107,71 @@ class Switch(QtWidgets.QWidget, Themed):
 
 
 CTRL_W = 240      # 右列统一宽度：所有控件右边缘对齐
+
+
+class Combo(QtWidgets.QWidget, Themed):
+    """下拉选择：自绘圆角框，点开是主题化菜单（替代系统 QComboBox）。"""
+
+    changed = QtCore.Signal(int)
+
+    def __init__(self, items=(), parent=None, width: int = CTRL_W):
+        super().__init__(parent)
+        self.items = list(items)
+        self.index = 0
+        self.setFixedSize(width, 30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hook_theme()
+
+    def set_items(self, items, index: int = 0):
+        self.items = list(items)
+        self.index = int(clamp(index, 0, max(0, len(self.items) - 1)))
+        self.update()
+
+    def set_index(self, i: int, emit: bool = False):
+        i = int(clamp(i, 0, max(0, len(self.items) - 1)))
+        if i != self.index:
+            self.index = i
+            self.update()
+            if emit:
+                self.changed.emit(i)
+
+    def current(self) -> str:
+        return self.items[self.index] if self.items else ""
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton or not self.items:
+            return
+        menu = QtWidgets.QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+        bg, fg, sel = theme.menu_qss()
+        menu.setStyleSheet(
+            f"QMenu{{background:{bg};border-radius:12px;padding:6px;color:{fg};"
+            "font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}"
+            "QMenu::item{padding:6px 18px 6px 12px;border-radius:8px}"
+            f"QMenu::item:selected{{background:{sel}}}"
+            "QMenu::indicator{width:0}")
+        for i, text in enumerate(self.items):
+            act = menu.addAction(("✓ " if i == self.index else "    ") + text)
+            act.setData(i)
+        picked = menu.exec(self.mapToGlobal(QtCore.QPoint(0, self.height() + 4)))
+        if picked is not None:
+            self.set_index(int(picked.data()), emit=True)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QtGui.QPen(theme.outline(), 1))
+        p.setBrush(theme.card(0.9))
+        p.drawRoundedRect(r, 9, 9)
+        p.setFont(ui_font(12, W.Medium))
+        p.setPen(theme.text())
+        p.drawText(r.adjusted(10, 0, -24, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   self.current())
+        p.setFont(icon_font(11))
+        p.setPen(theme.text(0.55))
+        p.drawText(r.adjusted(0, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, G.DOWN)
 
 
 class Row(QtWidgets.QWidget):
@@ -211,6 +275,33 @@ class SettingsPage(Page):
             self._applied(f"{self._name(key)} → {options[i][0]}")
         seg.changed.connect(on_changed)
         return seg
+
+    def _combo(self, key: str, options: list, apply=None, width: int = CTRL_W,
+               normalize=None) -> Combo:
+        values = [v for _, v in options]
+        raw = cfg.get(key)
+        cur = normalize(raw) if normalize else raw
+        if normalize and cur != raw:
+            cfg.set(key, cur)       # 配置里写了别名/已废弃的值，顺手收敛成标准值
+        cb = Combo([t for t, _ in options], width=width)
+        cb.set_index(values.index(cur) if cur in values else 0)
+
+        def on_changed(i: int):
+            value = values[i]
+            cfg.set(key, value)
+            if apply:
+                apply(value)
+            self._applied(f"{self._name(key)} → {options[i][0]}")
+        cb.changed.connect(on_changed)
+        return cb
+
+    def _sync_trans(self, _=None):
+        page = (getattr(self.ctx, "pages", None) or {}).get("trans")
+        if page is not None:
+            if hasattr(page, "_sync_langs"):
+                page._sync_langs()
+            if hasattr(page, "_sync_models"):
+                page._sync_models()
 
     def _switch(self, key: str, apply=None, invert: bool = False) -> Switch:
         sw = Switch(bool(cfg.get(key)) != invert)
@@ -319,8 +410,43 @@ class SettingsPage(Page):
         test.clicked.connect(self._test)
         self._prov_note = Label(f"当前：{label_of(current_provider())}", 10.5, level=3)
 
+        # 语言方向：翻译与实时字幕共用。auto 只允许作为源语言。
+        auto = langs.AUTO
+        def as_code(v):
+            return langs.normalize(v, auto)
+
+        src_langs = [(l.name, l.code) for l in langs.LANGS]
+        dst_langs = [(l.name, l.code) for l in langs.LANGS if l.code != auto]
+        dir_w = QtWidgets.QWidget()
+        dir_w.setLayout(hbox(
+            self._combo("translate.from", src_langs, self._sync_trans, width=104,
+                        normalize=as_code),
+            Label("→", 12, level=3),
+            self._combo("translate.to", dst_langs, self._sync_trans, width=104,
+                        normalize=as_code),
+            spacing=4))
+
+        def sync_model(model_id):
+            model = live_models.resolve(model_id)
+            src = langs.normalize(cfg.get("translate.from"), auto)
+            cover = ("全语言" if "*" in model.languages
+                     else "、".join(langs.name(c) for c in model.languages))
+            if live_models.supports(model, src):
+                note = f"识别 {langs.name(src)}；{cover}，{model.size_mb}MB"
+            else:
+                note = (f"识别 {langs.name(src)}；但「{model.name}」只认 {cover}"
+                        f"——请换模型，或把源语言改成它支持的语言")
+            self._model_note.setText(note)
+            self._sync_trans()
+
+        self._model_note = Label("", 10.5, level=3, wrap=True)
+        model_opts = [(f"{m.name}（{m.size_mb}MB）", m.id) for m in live_models.MODELS.values()]
+
         tr = self._card(
             "翻译",
+            Row("翻译方向", dir_w, "文本翻译与实时字幕共用；源语言选「自动检测」时按文本判断"),
+            Row("识别模型", self._combo("live.asr.model", model_opts, sync_model,
+                                        normalize=lambda v: live_models.resolve(v).id), self._model_note),
             Row("服务", self._choice(
                 "translate.provider", [("DeepSeek", "deepseek"), ("有道智云", "youdao")],
                 sync_provider), self._prov_note),
@@ -335,6 +461,7 @@ class SettingsPage(Page):
             Row("子曰模型", self._choice(
                 "translate.youdao.llm_option", [("pro 14B", 0), ("lite 1.5B", 3)])),
             Row("", test))
+        sync_model(live_models.selected().id)
 
         w = self._card(
             "天气",
@@ -344,12 +471,7 @@ class SettingsPage(Page):
                 "留空走 Open-Meteo，填了才用 OpenWeather"),
             Row("刷新间隔", self._num("weather.interval_min", 5, 180), "分钟"))
 
-        a = self._card(
-            "Anki",
-            Row("牌组", self._text("learn.deck", "日语::生词")),
-            Row("AnkiConnect", self._text("learn.ankiconnect_url", "留空 = 127.0.0.1:8765")),
-            Row("加词后自动同步", self._switch("learn.auto_sync")))
-        return self._scroll(tr, w, a)
+        return self._scroll(tr, w)
 
     def _test(self):
         self._flash.stop()

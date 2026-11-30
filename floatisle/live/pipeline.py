@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """主流水线：音频采集 → 静音检测断句 → 流式出字 → 整句高精度校对 → 翻译。"""
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PySide6 import QtCore
 
+from floatisle.core import langs
 from .paths import MODELS
 from .asr import FinalASR
 from .audio import AudioCapture, normalize_gain
+from .models import selected, supports
 from .segment import Segment
 from .translate import Translator, TranslationCancelled, TranslationStream
 
@@ -30,8 +32,8 @@ class Pipeline(QtCore.QThread):
 
     sig_status = QtCore.Signal(str)
     sig_error = QtCore.Signal(str)
-    sig_partial = QtCore.Signal(str)             # 流式日语文本（空串=清空）
-    sig_segment = QtCore.Signal(object)          # Segment 最终日语
+    sig_partial = QtCore.Signal(str)             # 流式源语言文本（空串=清空）
+    sig_segment = QtCore.Signal(object)          # Segment 最终源语言整句
     sig_live_zh = QtCore.Signal(str, str)        # (sid, 实时译文增量后的全文)
     sig_final_zh = QtCore.Signal(str, str)       # (sid, 最终译文)
     sig_translate_queue = QtCore.Signal(dict)
@@ -69,7 +71,7 @@ class Pipeline(QtCore.QThread):
         self._utterance: list[np.ndarray] = []
         self._utterance_start = 0.0
         self._partial = ""
-        self._last_final_jp: list[str] = []
+        self._last_final_src: list[str] = []
         self._live = {"gen": 0, "sid": "", "busy": False, "last_req": 0.0, "text": "", "latency": 0.0}
         self._stream = None
         self._draft_engine: FinalASR | None = None
@@ -180,21 +182,26 @@ class Pipeline(QtCore.QThread):
     # ------------------------------------------------------------- 初始化
     def _setup(self) -> None:
         cfg = self.cfg
-        # 0) 先定下整句校对引擎：草稿要不要和它共用同一份模型实例，取决于这里
-        engine = "parakeet"
-        cloud = {}
-        if not FinalASR.available(engine):
-            raise FileNotFoundError("日语识别模型不完整，请重新安装软件")
+        # 0) 先定下识别模型和源语言：草稿与整句校对共用同一份模型实例
+        model = selected()
+        language = langs.normalize(cfg.get("translate.from", "ja"), "ja")
+        if not supports(model, language):
+            raise ValueError(
+                f"「{model.name}」不支持{langs.name(language)}，"
+                "请在设置里改识别模型或改源语言"
+            )
+        if not model.present():
+            raise FileNotFoundError(f"「{model.name}」识别模型不完整，请先在翻译页下载模型")
         final_threads = int(cfg.get("asr.final_threads", 6))
-        # 1) 实时出字：用唯一模型滚动识别
+        # 1) 实时出字：用同一个模型滚动识别
         want_mode = str(cfg.get("asr.draft_mode", "rolling"))
         if not bool(cfg.get("asr.partial", True)):
             want_mode = "off"
         self._draft_mode = "off"
         if want_mode != "off":
-            self.sig_status.emit("正在加载日语识别模型…")
+            self.sig_status.emit(f"正在加载{model.name}识别模型…")
             # 草稿和整句校对共用唯一模型和原生服务进程。
-            self._draft_engine = FinalASR("parakeet", num_threads=final_threads)
+            self._draft_engine = FinalASR(model.id, num_threads=final_threads, language=language)
             self._draft_engine.load()
             self._draft_mode = "rolling"
         # 2) 静音检测
@@ -202,7 +209,7 @@ class Pipeline(QtCore.QThread):
 
         vad_path = MODELS / "silero_vad.onnx"
         if not vad_path.exists():
-            raise FileNotFoundError("缺少 silero_vad.onnx，请先运行 scripts/download_models.py")
+            raise FileNotFoundError("缺少 silero_vad.onnx，请先在翻译页下载模型")
         vcfg = sherpa_onnx.VadModelConfig()
         vcfg.silero_vad.model = str(vad_path)
         vcfg.silero_vad.window_size = self._vad_window
@@ -215,11 +222,11 @@ class Pipeline(QtCore.QThread):
         self._vad = sherpa_onnx.VoiceActivityDetector(vcfg, buffer_size_in_seconds=60)
         # 3) 整句校对引擎（异步预加载）
         if (self._draft_mode == "rolling" and self._draft_engine is not None
-                and self._same_engine(self._draft_engine.engine, engine)):
+                and self._same_engine(self._draft_engine.engine, model.id)):
             # 共用上面已经加载好的那一份（草稿 ≠ 校对只是两个用途，模型是同一个）
             self._final = self._draft_engine
         else:
-            self._final = FinalASR(engine, num_threads=final_threads, cloud=cloud)
+            self._final = FinalASR(model.id, num_threads=final_threads, language=language)
         self._preload_final()
         if self._stop.is_set():
             return
@@ -242,7 +249,7 @@ class Pipeline(QtCore.QThread):
         """两个角色能不能共用同一份模型实例：同名、而且是 sherpa 系离线模型才行。"""
         if a != b:
             return False
-        # floatisle 只带 Parakeet（sherpa 离线模型），可以共用
+        # floatisle 当前用 sherpa 离线模型，可以共用
         return True
 
     def _preload_final(self) -> None:
@@ -338,7 +345,7 @@ class Pipeline(QtCore.QThread):
         self._final_busy += 1
         try:
             try:
-                context = ("\n".join(self._last_final_jp[-3:])
+                context = ("\n".join(self._last_final_src[-3:])
                            if self.cfg.get("asr.context_prompt", True) else "")
                 result = self._final.transcribe(audio, context)
             except Exception as e:  # noqa: BLE001
@@ -368,9 +375,9 @@ class Pipeline(QtCore.QThread):
                     self.clips.popitem(last=False)
         seg.rtf = result.rtf
         context = self._context_lines()
-        self._last_final_jp.append(text)
-        if len(self._last_final_jp) > 8:
-            self._last_final_jp = self._last_final_jp[-8:]
+        self._last_final_src.append(text)
+        if len(self._last_final_src) > 8:
+            self._last_final_src = self._last_final_src[-8:]
         self.sig_segment.emit(seg)
         self.sig_stats.emit({"rtf": round(result.rtf, 2), "asr_ms": int(result.seconds * 1000),
                              "audio_s": round(result.audio_seconds, 1)})
@@ -419,7 +426,7 @@ class Pipeline(QtCore.QThread):
     # ------------------------------------------------------------- 翻译
     def _context_lines(self) -> list[str]:
         n = int(self.cfg.get("translate.context_lines", 3))
-        return self._last_final_jp[-n:] if n > 0 else []
+        return self._last_final_src[-n:] if n > 0 else []
 
     def _report_translation_queue(self, force=False):
         now = time.monotonic()

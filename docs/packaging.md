@@ -96,7 +96,7 @@ Remove-Item D:\_fi_test -Recurse -Force
 
 - **未数字签名**：首次运行会弹 SmartScreen「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」。
   去掉它需要代码签名证书（OV 约 ¥2000/年，EV 更贵但立即通过）。自签证书对普通用户没意义。
-- 安装包 146 MB，其中 PySide6 占大头；`lzma2/fast` 是为了把编译时间压在 20 秒级，
-  换成 `lzma2/max` 能再小十几 MB，但要多花几分钟。
+- 安装包 146 MB，其中 PySide6 占大头；**不内置任何语音识别模型**，用户在翻译页按需下载（Whisper Tiny 104 MB 起）。
+  `lzma2/fast` 是为了把编译时间压在 20 秒级，换成 `lzma2/max` 能再小十几 MB，但要多花几分钟。
 - `requirements.txt` 里不锁版本，可重现性靠 `packaging/windows-x64-constraints.txt`。
   升级依赖时先 `uv pip compile` 重生成这个文件，再打包验证。

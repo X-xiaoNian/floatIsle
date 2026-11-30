@@ -95,6 +95,8 @@ DEFAULTS: dict = {
     },
     "translate": {
         "provider": "deepseek",      # deepseek / youdao
+        "from": "ja",                # 源语言：auto/zh/en/ja/ko/fr/de/es/ru/pt/it/vi/th/ar/yue 等，完整表见 core/langs.py
+        "to": "zh",                  # 目标语言：同上（实时字幕也用它）
         "api_key": "",
         "base_url": "https://api.deepseek.com",
         "model": "deepseek-flash",
@@ -120,18 +122,16 @@ DEFAULTS: dict = {
         "imap": [],
     },
     "live": {
-        "models_dir": "models",     # parakeet-ja-0.6b-int8/ 与 silero_vad.onnx 所在目录
+        "models_dir": "models",     # 识别模型与 silero_vad.onnx 所在目录
         "audio": {"source": "loopback", "device": "", "block_ms": 80},
         "vad": {"threshold": 0.4, "min_silence_ms": 350, "min_speech_ms": 200, "max_segment_s": 10},
         "asr": {"partial": True, "draft_mode": "rolling", "draft_interval_ms": 500, "draft_threads": 4,
-                "final_engine": "parakeet", "final_threads": 6, "max_segment_s": 10, "context_prompt": False},
+                "model": "whisper-base",  # reazonspeech-ja / paraformer-zh-small / whisper-tiny / whisper-base / paraformer-zh / sense-voice / parakeet-ja
+                "final_threads": 6, "max_segment_s": 10, "context_prompt": False},
         "translate": {"enabled": True, "live": True, "live_min_interval_ms": 900, "live_min_new_chars": 4,
                       "context_lines": 3},
     },
     "learn": {
-        "deck": "日语::生词",          # Anki 牌组
-        "ankiconnect_url": "",        # 留空 = 本机 127.0.0.1:8765；AnkiConnect Android 填 手机IP:8765
-        "auto_sync": False,           # 加词后 / 每 20 秒自动推送到 Anki（Anki 开着时）
         "screenshot": False,          # 加词时截取播放器画面作为卡片配图
         "player_title": "",           # 播放器窗口标题关键字（截图用），如 "Kazumi"
         "source": "",

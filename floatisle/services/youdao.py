@@ -22,18 +22,31 @@ from dataclasses import dataclass
 
 import httpx
 
+from floatisle.core import langs
+
 NMT_URL = "https://openapi.youdao.com/api"
 LLM_URL = "https://openapi.youdao.com/proxy/http/llm-trans"
 NMT_CHUNK = 4500          # 单次查询上限 5000 字符，留点余量
 
-# 大模型翻译的 prompt 上限 1200 字符 / 400 词，压到最短，只留风格约束
-YD_PROMPT = (
-    "你是日译中翻译。只输出简体中文译文，不加解释、原文、引号或前后缀。"
-    "译文自然简洁，符合中文表达习惯；保留原文的语气、情绪、敬语层次、时态、否定和疑问；"
-    "保留段落与换行；专有名词、作品名用人名中文圈通行译法，没有则音译或保留原文。"
-    "网络用语与俚语按语境意译：草→笑死，エモい→戳心，推し→本命，やばい 按褒贬译为「绝了/不妙」。"
-    "原文省略主语时不擅自补出，句子没说完时保留未完成的语气。输入不是日语也照样译成简体中文。"
-)
+
+def prompt_for(src: str = "ja", dst: str = "zh") -> str:
+    """按语言对拼一段短提示（有道上限 1200 字符）。"""
+    s = langs.prompt_name(src)
+    d = langs.name(dst)
+    text = (
+        f"你是专业的翻译。把用户给出的{s}文本翻译成{d}。"
+        f"只输出{d}译文，不加解释、原文、引号或前后缀。"
+        f"译文自然简洁，符合{d}表达习惯；保留原文的语气、情绪、敬语层次、时态、否定和疑问；"
+        f"保留段落与换行；专有名词、作品名使用{d}通行译法，没有则音译或保留原文。"
+        "网络用语与俚语按语境意译，不要逐字硬译。"
+        f"原文省略主语时不擅自补出，句子没说完时保留未完成的语气。输入不是{s}也照样译成{d}。"
+    )
+    if langs.normalize(src, langs.AUTO) == "ja" and langs.normalize(dst, langs.AUTO) == "zh":
+        text += "参考：草→笑死，エモい→戳心，推し→本命，やばい 按褒贬译为「绝了/不妙」。"
+    return text
+
+
+YD_PROMPT = prompt_for("ja", "zh")
 
 # 冷门错误码只给中文短句，能看懂就行
 _MESSAGES = {

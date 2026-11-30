@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""唯一的日语语音识别引擎：Parakeet 0.6B INT8。"""
+"""语音识别引擎：按 live.asr.model 选择 Parakeet / Paraformer / SenseVoice / Whisper。"""
 from __future__ import annotations
 
 import threading
@@ -10,11 +10,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .paths import MODELS
+from floatisle.core import langs
+from floatisle.core.config import cfg
 from .audio import normalize_gain
-
-
-MODEL_DIR = MODELS / "parakeet-ja-0.6b-int8"
+from .models import MODELS, AsrModel, resolve, selected
 
 
 @dataclass
@@ -28,23 +27,89 @@ class AsrResult:
         return self.seconds / self.audio_seconds if self.audio_seconds > 0 else 0.0
 
 
-class _Parakeet:
-    def __init__(self, num_threads: int):
+def _sense_language(model: AsrModel, language: str) -> str:
+    code = langs.normalize(language, langs.AUTO)
+    return code if code in model.languages else "auto"
+
+
+def _whisper_language(language: str) -> str:
+    # 空串交给 Whisper 自动检测
+    return langs.whisper(language)
+
+
+class _Offline:
+    """sherpa-onnx 离线识别器的统一包装。"""
+
+    def __init__(self, model: AsrModel, num_threads: int, language: str):
+        self.model = model
         self.num_threads = num_threads
+        self.language = language
         self._recognizer = None
 
     def load(self) -> None:
         if self._recognizer is not None:
             return
+        missing = self.model.missing()
+        if missing:
+            raise FileNotFoundError(
+                f"{self.model.name}识别模型不完整（缺 {', '.join(missing)}），请先在翻译页下载模型"
+            )
         import sherpa_onnx
 
-        model = MODEL_DIR / "model.int8.onnx"
-        tokens = MODEL_DIR / "tokens.txt"
-        if not (model.is_file() and tokens.is_file()):
-            raise FileNotFoundError("日语识别模型不完整，请重新安装软件")
-        self._recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
-            model=str(model), tokens=str(tokens), num_threads=self.num_threads,
-        )
+        folder = self.model.local_dir
+        if self.model.kind == "nemo_ctc":
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
+                model=str(folder / "model.int8.onnx"),
+                tokens=str(folder / "tokens.txt"),
+                num_threads=self.num_threads,
+            )
+        elif self.model.kind == "paraformer":
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_paraformer(
+                paraformer=str(folder / "model.int8.onnx"),
+                tokens=str(folder / "tokens.txt"),
+                num_threads=self.num_threads,
+            )
+        elif self.model.kind == "sense_voice":
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                model=str(folder / "model.int8.onnx"),
+                tokens=str(folder / "tokens.txt"),
+                num_threads=self.num_threads,
+                language=_sense_language(self.model, self.language),
+                use_itn=True,
+            )
+        elif self.model.kind == "transducer":
+            names = [name for _, name, _ in self.model.files]
+
+            def pick(*candidates):
+                for cand in candidates:
+                    if cand in names:
+                        return str(folder / cand)
+                raise FileNotFoundError(f"{self.model.name}缺少 {candidates[0]}，请重新下载模型")
+
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=pick("encoder.int8.onnx"),
+                decoder=pick("decoder.int8.onnx"),
+                joiner=pick("joiner.int8.onnx"),
+                tokens=pick("tokens.txt"),
+                num_threads=self.num_threads,
+            )
+        elif self.model.kind == "whisper":
+            # 文件名带模型后缀（base- / tiny-），从注册表里取，别写死
+            names = [name for _, name, _ in self.model.files]
+            enc = next(n for n in names if n.endswith("-encoder.int8.onnx"))
+            dec = next(n for n in names if n.endswith("-decoder.int8.onnx"))
+            tok = next(n for n in names if n.endswith("-tokens.txt"))
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_whisper(
+                encoder=str(folder / enc),
+                decoder=str(folder / dec),
+                tokens=str(folder / tok),
+                num_threads=self.num_threads,
+                language=_whisper_language(self.language),
+                task="transcribe",
+                tail_paddings=-1,
+            )
+        else:  # pragma: no cover - 注册表里不会出现
+            raise ValueError(f"不支持的识别模型类型：{self.model.kind}")
 
     def transcribe(self, samples: np.ndarray) -> AsrResult:
         self.load()
@@ -58,10 +123,14 @@ class _Parakeet:
 
 
 class FinalASR:
-    """保留原统一入口，内部固定使用 Parakeet，旧配置不会再切换模型。"""
+    """保留原统一入口；engine 现在是 live.asr.model 里的模型 id。"""
 
-    def __init__(self, engine: str = "parakeet", num_threads: int = 6, cloud=None):  # noqa: ARG002
-        self.engine = "parakeet"
+    def __init__(self, engine: str | None = None, num_threads: int = 6,
+                 language: str | None = None, cloud=None):  # noqa: ARG002
+        self.model = resolve(engine) if engine else selected()
+        self.engine = self.model.id
+        self.language = langs.normalize(
+            language if language else cfg.get("translate.from", "ja"), "ja")
         self.num_threads = num_threads
         self._impl = None
         self._lock = threading.RLock()
@@ -69,7 +138,7 @@ class FinalASR:
     def load(self) -> None:
         with self._lock:
             if self._impl is None:
-                impl = _Parakeet(self.num_threads)
+                impl = _Offline(self.model, self.num_threads, self.language)
                 impl.load()
                 self._impl = impl
 
@@ -79,11 +148,8 @@ class FinalASR:
             return self._impl.transcribe(samples)
 
     @staticmethod
-    def available(engine: str = "parakeet") -> bool:
-        return engine == "parakeet" and all(
-            (MODEL_DIR / filename).is_file()
-            for filename in ("model.int8.onnx", "tokens.txt")
-        )
+    def available(engine: str | None = None) -> bool:
+        return resolve(engine).present() if engine else selected().present()
 
 
 def decode_wav(path: str | Path) -> np.ndarray:

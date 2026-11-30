@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """收起状态的内容（直接画在灵动岛上，不用子控件）。
 
 三种内容，优先级：临时活动 > 正在播放 > 常态（时间 + 天气 + 未读小圆点）。
@@ -18,7 +18,7 @@ Qt = QtCore.Qt
 H_IDLE = 34
 H_MEDIA = 36
 H_ACT = 40
-H_SUB = 60          # 实时字幕：上日语、下中文两行
+H_SUB = 60          # 实时字幕：上源语言、下译文两行
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
 W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普通收起态的 3 倍）
 
@@ -302,9 +302,9 @@ class CompactView:
         self._lyr_prev = ""
         self._lyr_t = 0.0
         self._lyr_cur = ""
-        # 实时字幕（收起态两行：日语 / 中文）
+        # 实时字幕（收起态两行：源语言 / 译文）
         self.sub_on = False
-        self.sub_jp = ""
+        self.sub_src = ""
         self.sub_zh = ""
         self.sub_t = -100.0
         # 收起态音乐视图右侧的播放 / 暂停键（灵动岛坐标，绘制时更新）
@@ -344,18 +344,18 @@ class CompactView:
     def set_sub_running(self, on: bool):
         self.sub_on = bool(on)
         if not on:
-            self.sub_jp = self.sub_zh = ""
+            self.sub_src = self.sub_zh = ""
             self.sub_t = -100.0
 
-    def set_sub(self, jp: str | None = None, zh: str | None = None):
-        if jp is not None:
-            self.sub_jp = jp
+    def set_sub(self, src: str | None = None, zh: str | None = None):
+        if src is not None:
+            self.sub_src = src
         if zh is not None:
             self.sub_zh = zh
         self.sub_t = time.monotonic()
 
     def sub_active(self) -> bool:
-        return self.sub_on and bool(self.sub_jp or self.sub_zh) and time.monotonic() - self.sub_t < SUB_HOLD_S
+        return self.sub_on and bool(self.sub_src or self.sub_zh) and time.monotonic() - self.sub_t < SUB_HOLD_S
 
     def set_cover(self, img):
         self.cover = rounded_pixmap(img, 26, 7) if img is not None else None
@@ -474,28 +474,28 @@ class CompactView:
             p.drawRoundedRect(QtCore.QRectF(x - w / 2, y - 1.7, w, 3.4), 1.7, 1.7)
 
     def _paint_subtitle(self, p, r, a):
-        """两行字幕：上面日语（小字，较淡），下面中文（大字）；太长时保留结尾（最新的话）。"""
+        """两行字幕：上面源语言（小字，较淡），下面译文（大字）；太长时保留结尾（最新的话）。"""
         x = r.x() + 18
         w = r.width() - 36 - (self._badges_w() if any(self.badges.values()) else 0)
         if any(self.badges.values()):
             self._badges(p, r.right() - 14, r.y() + 16, a)
         cy = r.center().y()
-        fj, fz = ui_font(12), ui_font(15, W.DemiBold)
-        fmj, fmz = QtGui.QFontMetrics(fj), QtGui.QFontMetrics(fz)
+        f_src, f_zh = ui_font(12), ui_font(15, W.DemiBold)
+        fm_src, fm_zh = QtGui.QFontMetrics(f_src), QtGui.QFontMetrics(f_zh)
 
         def tail(fm, text):
             text = " ".join((text or "").split())
             if fm.horizontalAdvance(text) <= w:
                 return text
             return fm.elidedText(text, Qt.TextElideMode.ElideLeft, int(w))
-        jp = tail(fmj, self.sub_jp)
-        zh = tail(fmz, self.sub_zh) or "…"
+        src = tail(fm_src, self.sub_src)
+        zh = tail(fm_zh, self.sub_zh) or "…"
         top = QtCore.QRectF(x, cy - 22, w, 18)
         bot = QtCore.QRectF(x, cy - 3, w, 24)
-        p.setFont(fj)
+        p.setFont(f_src)
         p.setPen(theme.text(0.62 * a))
-        p.drawText(top, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter, jp)
-        p.setFont(fz)
+        p.drawText(top, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter, src)
+        p.setFont(f_zh)
         p.setPen(theme.text(a))
         p.drawText(bot, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter, zh)
 
