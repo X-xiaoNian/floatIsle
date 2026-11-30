@@ -18,12 +18,14 @@
     "compact_view": "clock",
     "edge_strip": false,
     "auto_cycle_s": 30,
-    "passthrough": false
+    "passthrough": false,
+    "autostart": true
   },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
     "translate": "Ctrl+Alt+J",
-    "clipboard": "Ctrl+Alt+V"
+    "clipboard": "Ctrl+Alt+V",
+    "snip": "F1"
   },
   "media": {
     "auto_show": true,
@@ -173,6 +175,12 @@
   },
   "clipboard": {
     "max": 10
+  },
+  "snip": {
+    "save_dir": "",
+    "max_pins": 3,
+    "auto_copy": true,
+    "trim_after_close": true
   },
   "launcher": [
     {
