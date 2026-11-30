@@ -15,7 +15,10 @@ CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
+CONFIG_VERSION = 1              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
+
 DEFAULTS: dict = {
+    "_version": CONFIG_VERSION,
     "island": {
         "edge": "top",              # top / bottom / left / right
         "pos": 0.5,                 # 沿边位置 0..1
@@ -27,7 +30,7 @@ DEFAULTS: dict = {
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,
         "exclude_from_capture": False,  # False = 灵动岛出现在截图 / 录屏里（取背景时只临时排除自己）
-        "blur_fps": 8,
+        "blur_fps": 30,             # 毛玻璃取背景帧率（设置页「毛玻璃帧率」）；越高越顺滑也越费电
         "scale": 1.0,
         "default_tab": "home",
         "expand_mode": "hover",     # hover = 悬停展开 / always = 常驻展开 / never = 保持收起
@@ -69,6 +72,11 @@ DEFAULTS: dict = {
             "wechat": "",      # 例：C:/Program Files/Tencent/Weixin/Weixin.exe
             "mail": "",        # 例：C:/Program Files/Mozilla Thunderbird/thunderbird.exe
         },
+        # 隐私：true = 不记录也不显示消息正文（只留谁发的）。QQ 自己也有「通知显示消息摘要」开关，
+        # 它关掉时 toast 里只有发送者，这里开着或关掉都拿不到正文。
+        "privacy": False,
+        "store": True,         # 把历史消息存进 data/messages.json（重启后仍在）
+        "history_max": 200,
     },
     "stocks": {
         # 自选（腾讯财经代码：sh/sz/bj + 6 位，hk + 5 位，us + 代码）；也可在股票页点 + 搜索添加、右键删除
@@ -120,6 +128,12 @@ DEFAULTS: dict = {
         "interval_s": 120,
         # IMAP 账户（首次运行自动从 Thunderbird 读取服务器和用户名）；填入授权码 / 应用专用密码后才会检查
         "imap": [],
+        # 也可以直接在设置页填单个账户（mail.imap 为空时才用）
+        "enabled": False,
+        "host": "",            # 例：imap.qq.com
+        "port": 993,
+        "user": "",            # 例：you@qq.com
+        "password": "",        # IMAP 授权码 / 应用专用密码，不是登录密码
     },
     "live": {
         "models_dir": "models",     # 识别模型与 silero_vad.onnx 所在目录
@@ -181,8 +195,23 @@ class Config(QtCore.QObject):
                 print("config.json 解析失败，使用默认值：", e)
         with self._lock:
             self.data = _merge(DEFAULTS, user)
-        if not CONFIG_PATH.exists():
+            migrated = self._migrate(user)
+        if migrated or not CONFIG_PATH.exists():
             self.save()
+
+    def _migrate(self, user: dict) -> bool:
+        """把旧 config.json 里已经过时的默认值换成新的；需要写回时返回 True。
+
+        只处理「字段还在用旧默认值」的情况：用户自己改过的值一律不动。
+        """
+        if int(user.get("_version") or 0) >= CONFIG_VERSION:
+            return False
+        island = self.data.get("island") or {}
+        # v1：毛玻璃帧率默认 8 -> 30（仍停在 8 的旧配置跟着升级）
+        if island.get("blur_fps") == 8:
+            island["blur_fps"] = 30
+        self.data["_version"] = CONFIG_VERSION
+        return True
 
     def save(self):
         with self._lock:

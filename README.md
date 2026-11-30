@@ -41,7 +41,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 页面 | 内容 |
 | --- | --- |
 | 主页 | 播放控制、展开方式、可穿透、静音、实时字幕、应用启动器 |
-| 消息 | QQ / 微信 / 邮件提醒。读 Windows 通知库与任务栏闪烁，只取通知标题（发送者 / 群名），不读正文 |
+| 消息 | QQ / 微信 / 邮件提醒。读 Windows 通知库与任务栏闪烁，取发送者与消息正文（QQ 需开启「通知显示消息摘要」；微信只认闪烁） |
 | 股票 | A 股 / 港股 / 美股行情与分时，点 + 搜索添加 |
 | 天气 | 多城市，接下来 8 个 3 小时步长 + 最多 5 天预报 |
 | 控制 | 音量、亮度、WLAN、蓝牙；检测到 Clash Verge 时多出代理控制 |
@@ -123,7 +123,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 点词查词的词典 | `.\runtime\python.exe scripts\download_models.py --dict`（源码版用 `.\.venv\Scripts\python.exe`） |
 | 天气用 OpenWeather | `weather.api_key`，留空走 Open-Meteo（免费、无需 Key） |
 | Codex 额度 | 登录本机 Codex 桌面端或 CLI，在「用量」页选工作区账户 |
-| 邮件未读 | `mail.imap` 填 IMAP 授权码 |
+| 邮件未读 | 设置 → 服务 → 邮件：填 IMAP 服务器、账号、授权码（或在 `mail.imap` 里填） |
 
 ---
 
@@ -229,7 +229,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | `huggingface.co` / `hf-mirror.com` | 首次下载语音模型 |
 | `gstatic.com/generate_204` | 网络连通性探测 |
 
-会读本机的东西：Windows 通知库（只取通知标题）、剪贴板、网易云日志、Thunderbird 的 IMAP 配置（只取 host / 账号）、`~/.codex/sessions` 的 token 计数。
+会读本机的东西：Windows 通知库（发送者与消息正文，可用「隐私模式」关掉）、剪贴板、网易云日志、Thunderbird 的 IMAP 配置（只取 host / 账号）、`~/.codex/sessions` 的 token 计数。
 
 ---
 

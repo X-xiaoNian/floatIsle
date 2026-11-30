@@ -3,34 +3,49 @@
 
 三个来源：
   A. 轮询 Windows 通知数据库 wpndatabase.db（只读），新出现的 toast 按 PrimaryId 前缀映射。
-  B. UI 收到 HSHELL_FLASH 时调用 on_flash(hwnd)，按进程名映射（8 秒内同类去重）。
+     正文取 toast XML 的第二个 <text>（第一个是发送者 / 群名）；QQ 的「通知显示消息摘要」
+     关掉时只有第一段，那就只有发送者。
+  B. UI 收到 HSHELL_FLASH 时调用 on_flash(hwnd)，按进程名映射（8 秒内同类去重）。只带发送者。
   C. 邮件兜底：每 20 秒检查 Thunderbird 各账户 INBOX mbox 文件是否变大。
 
-隐私：不对外暴露消息正文；邮件连发件人都不带。QQ/微信 仅可选带 "sender"（toast 第一行文字）。
+隐私：notify.privacy 打开时不记录也不显示正文（只留谁发的），切换为打开时清除已存正文。
+历史存 data/messages.json（notify.store 关掉则只留内存）。
 """
 from __future__ import annotations
 
 import configparser
 import ctypes
+import json
 import os
 import re
 import sqlite3
 import threading
 import time
+import urllib.parse
 from ctypes import wintypes
 from pathlib import Path
 
 from PySide6 import QtCore
 
 from floatisle.core.bg import launch, run_bg, ui
-from floatisle.core.config import cfg, expand
+from floatisle.core.config import DATA_DIR, cfg, expand
 
 WPN_DB = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db")
+MSG_STORE = DATA_DIR / "messages.json"
 POLL_MS = 1500
 MAIL_FILE_MS = 20_000
 FLASH_DEDUPE_S = 8.0
 MAIL_TOAST_GRACE_S = 60.0
-HISTORY_MAX = 50
+DEDUPE_MAIL_S = 600.0     # 同一封邮件被 IMAP 与 QQ toast 各报一次的去重窗口
+HISTORY_MAX = 200
+
+
+def hist_max() -> int:
+    try:
+        return max(20, min(1000, int(cfg.get("notify.history_max") or HISTORY_MAX)))
+    except (TypeError, ValueError):
+        return HISTORY_MAX
+
 
 _FILETIME_EPOCH_DIFF = 116444736000000000  # 1601 -> 1970，单位 100ns
 
@@ -46,21 +61,99 @@ def filetime_to_epoch(ft) -> float:
 
 
 _TEXT_RE = re.compile(r"<text\b[^>]*>(.*?)</text>", re.S | re.I)
+_LAUNCH_RE = re.compile(r"""launch\s*=\s*["']([^"']*)["']""", re.I)
+# QQ 在正文前加的标记标签，白名单：只有这些才拆出来单独存
+_TAG_RE = re.compile(r"^\[([^\[\]\n]{1,8})\]\s*")
+_TAG_LABELS = frozenset((
+    "特别关心", "我的特别关心", "好友验证", "群消息", "群通知", "群公告", "系统消息",
+))
+
+_ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&"))
+_NUM_ENTITY_RE = re.compile(r"&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));")
+
+
+
+def _unescape(t: str) -> str:
+    def num(m):
+        code = m.group(1)
+        try:
+            return chr(int(code, 16)) if code else chr(int(m.group(2)))
+        except (ValueError, OverflowError):
+            return m.group(0)
+    t = _NUM_ENTITY_RE.sub(num, t)
+    for a, b in _ENTITIES:
+        t = t.replace(a, b)
+    return t.strip()
+
+
+def toast_texts(payload) -> list[str]:
+    """toast XML 里全部 <text> 文本，按出现顺序（已反转义、去标签、不截断）。
+
+    Windows toast 的约定：<text id="1"> 是标题/发送者，<text id="2"> 是正文。
+    QQ 的「通知显示消息摘要」关掉时只有第一段。
+    """
+    try:
+        s = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) else str(payload or "")
+        out = []
+        for m in _TEXT_RE.finditer(s):
+            t = _unescape(re.sub(r"<[^>]+>", "", m.group(1)))
+            if t:
+                out.append(t)
+        return out
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def toast_first_text(payload) -> str:
     """toast XML 的第一个 <text>（通常是发送者 / 群名）。解析失败返回空串。"""
+    t = toast_texts(payload)
+    return t[0][:40] if t else ""
+
+
+def split_tag(body: str) -> tuple[str, str]:
+    """拆出 QQ 的正文前缀标签。返回 (tag, body)；没有标签时 tag 为空串。
+
+    '[特别关心] 258' -> ('特别关心', '258')
+    '[图片]'        -> ('', '[图片]')   # 消息类型占位，是内容本身
+    """
+    m = _TAG_RE.match(body or "")
+    if not m:
+        return "", (body or "")
+    tag = m.group(1)
+    rest = (body or "")[m.end():]
+    if tag not in _TAG_LABELS or not rest:
+        return "", (body or "")
+    return tag, rest
+
+
+def toast_meta(payload) -> dict:
+    """从 QQ toast 的 launch URI 里取结构化字段。
+
+    ntqq-notification://externalCommand?subcmd=openExternalWindow;
+    peerUid=…;peerUin=…;peerName=…;chatType=…;fuin=…;windowName=ChatWindow;
+    """
     try:
         s = payload.decode("utf-8", "replace") if isinstance(payload, (bytes, bytearray)) else str(payload or "")
-        m = _TEXT_RE.search(s)
+        m = _LAUNCH_RE.search(s)
         if not m:
-            return ""
-        t = re.sub(r"<[^>]+>", "", m.group(1))
-        t = (t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
-             .replace("&apos;", "'").replace("&amp;", "&")).strip()
-        return t[:40]
+            return {}
+        q = m.group(1).split("?", 1)
+        if len(q) < 2:
+            return {}
+        out = {}
+        for part in re.split(r"[;&]", q[1]):
+            if "=" in part:
+                k, v = part.split("=", 1)
+                k, v = k.strip(), _unescape(v)
+                try:
+                    v = urllib.parse.unquote(v)
+                except Exception:  # noqa: BLE001
+                    pass
+                if k and v:
+                    out[k] = v
+        return out
     except Exception:  # noqa: BLE001
-        return ""
+        return {}
 
 
 # ---------------- hwnd -> exe ----------------
@@ -178,6 +271,7 @@ class NotifyService(QtCore.QObject):
     # ---------- lifecycle ----------
     def start(self):
         self._running = True
+        self._load_store()
         self._timer.start()
         self._mail_timer.start()
         self._tick()
@@ -226,13 +320,91 @@ class NotifyService(QtCore.QObject):
         kind = d["kind"]
         self._last_by_kind[kind] = time.time()
         if kind == "mail":
-            d.pop("sender", None)
-            if d.get("source") == "toast":
+            if d.get("source") in ("toast", "qqmail"):
                 self._last_mail_toast = time.time()
+            if d.get("source") not in ("imap", "qqmail"):
+                d.pop("sender", None)
+            # QQ 客户端自己也会为 QQ 邮箱弹「新邮件来自 …」，和 IMAP 拉到的同一封：
+            # 标题相同且在 DEDUPE_MAIL_S 内，只留一条（优先留信息更全的 imap）。
+            if self._dup_mail(d):
+                return
+        # 隐私门必须在落盘与 emit 之前：否则正文已经写进 messages.json，遮挡就成了摆设
+        if cfg.get("notify.privacy"):
+            d.pop("body", None)
+            d.pop("tag", None)
+        if d.get("body"):
+            d["body"] = d["body"][:400]
         self.history.insert(0, d)
-        del self.history[HISTORY_MAX:]
+        del self.history[hist_max():]
         self.counts[kind] = self.counts.get(kind, 0) + 1
+        self._save_store()
         self.notified.emit(d)
+        self.counts_changed.emit(dict(self.counts))
+
+    def _dup_mail(self, d: dict) -> bool:
+        """同一封邮件被 IMAP 和 QQ toast 各报一次时去重。返回 True 表示应丢弃 d。"""
+        subj = (d.get("body") or "").strip()
+        if not subj:
+            return False
+        now = d.get("time") or time.time()
+        src = d.get("source")
+        for i, r in enumerate(self.history):
+            if r.get("kind") != "mail":
+                continue
+            if abs((r.get("time") or 0) - now) > DEDUPE_MAIL_S:
+                continue
+            if (r.get("body") or "").strip() != subj:
+                continue
+            # 撞上了：imap 比 qqmail 权威（有 uid、能点开看正文）
+            if src == "qqmail" and r.get("source") == "imap":
+                return True
+            if src == "imap" and r.get("source") == "qqmail":
+                # 用 imap 这条替换掉先前那条（有 uid，能点开看正文），但别再弹一次气泡
+                self.history[i] = d
+                self._save_store()
+                self.notified.emit({**d, "silent": True})
+                return True
+            return True
+        return False
+
+    # ---------- store ----------
+    def _load_store(self):
+        if not cfg.get("notify.store"):
+            return
+        try:
+            rows = json.loads(MSG_STORE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return
+        hist = [r for r in rows if isinstance(r, dict) and r.get("kind")][:hist_max()]
+        if not hist:
+            return
+        self.history = hist
+        counts: dict[str, int] = {}
+        for r in hist:
+            counts[r["kind"]] = counts.get(r["kind"], 0) + 1
+        self.counts = counts
+
+    def _save_store(self):
+        if not cfg.get("notify.store"):
+            return
+        try:
+            tmp = MSG_STORE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.history, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, MSG_STORE)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _forget_bodies(self):
+        """隐私开关打开时，抹掉内存与磁盘上已存的正文。"""
+        for r in self.history:
+            r.pop("body", None)
+            r.pop("tag", None)
+        self._save_store()
+
+    def set_privacy(self, on: bool):
+        cfg.set("notify.privacy", bool(on))
+        if on:
+            self._forget_bodies()
         self.counts_changed.emit(dict(self.counts))
 
     @staticmethod
@@ -300,9 +472,28 @@ class NotifyService(QtCore.QObject):
                 d = {"kind": kind, "name": m.get("name", kind), "source": "toast",
                      "time": filetime_to_epoch(arrival)}
                 if kind in ("qq", "wechat"):
-                    s = toast_first_text(payload)
-                    if s:
-                        d["sender"] = s
+                    # QQ 客户端的「新邮件来自 …」和聊天消息共用同一个 handler，
+                    # 只能靠 launch 里的 subcmd 区分：聊天是 openExternalWindow，邮箱是 openEmail。
+                    # 邮箱那条归到 mail，且不参与 QQ 未读计数，否则一封邮件会被算两次。
+                    meta = toast_meta(payload)
+                    if m.get("kind") == "qq" and meta.get("subcmd") == "openEmail":
+                        kind = "mail"
+                        d["kind"] = "mail"
+                        d["name"] = "邮件"
+                        d["source"] = "qqmail"
+                    texts = toast_texts(payload)
+                    if texts:
+                        d["sender"] = texts[0][:40]
+                    if len(texts) > 1:
+                        tag, body = split_tag(texts[1])
+                        if tag:
+                            d["tag"] = tag
+                        if body:
+                            d["body"] = body
+                    if meta.get("peerUin"):
+                        d["peer"] = meta["peerUin"]
+                    if meta.get("chatType"):
+                        d["chat"] = meta["chatType"]
                 self._emit(d)
             except Exception:  # noqa: BLE001
                 continue

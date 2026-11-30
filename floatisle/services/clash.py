@@ -158,7 +158,55 @@ def read_sysproxy() -> tuple[bool, str]:
         return False, ""
 
 
+def read_pac() -> str:
+    """当前 WinINET 的「自动配置脚本」地址（`AutoConfigURL`）。
+
+    它在 WinINET 里的优先级**高于**手动代理：只要 `AutoConfigURL` 有值，
+    `ProxyEnable=1` + `ProxyServer` 就是摆设 —— 流量按 PAC 走，看起来像"代理没打开"。
+    Clash Verge 的「代理自动配置」模式、公司组策略都会写它。
+    """
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY) as k:
+            return str(winreg.QueryValueEx(k, "AutoConfigURL")[0] or "")
+    except OSError:
+        return ""
+
+
+# 开代理时被临时摘掉的 PAC 地址，关代理时还原
+_PAC_BACKUP: str = ""
+
+
+def clear_pac() -> str:
+    """摘掉会抢在手动代理前面的 PAC，返回摘掉前的地址以便还原。"""
+    url = read_pac()
+    if not url:
+        return ""
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        try:
+            winreg.DeleteValue(k, "AutoConfigURL")
+        except OSError:
+            winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, "")
+    return url
+
+
+def restore_pac(url: str) -> None:
+    """把 clear_pac() 摘掉的 PAC 地址写回去。"""
+    if not url:
+        return
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, "AutoConfigURL", 0, winreg.REG_SZ, url)
+
+
 def write_sysproxy(enable: bool, port: int):
+    """开关 Windows 系统代理（WinINET）。
+
+    开的时候顺手摘掉 `AutoConfigURL`：PAC 在 WinINET 里优先于手动代理，留着它
+    就会出现「注册表 ProxyEnable=1、磁贴也亮了，但流量还是按 PAC 走」的假开启。
+    关的时候把摘掉的 PAC 写回去，不动 `AutoDetect`（「自动检测设置」不抢手动代理）。
+    """
+    global _PAC_BACKUP
+    if enable:
+        _PAC_BACKUP = clear_pac()
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, INET_KEY, 0, winreg.KEY_SET_VALUE) as k:
         winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, 1 if enable else 0)
         if enable:
@@ -167,12 +215,18 @@ def write_sysproxy(enable: bool, port: int):
     wininet.InternetSetOptionW.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32]
     wininet.InternetSetOptionW(None, 39, None, 0)  # INTERNET_OPTION_SETTINGS_CHANGED
     wininet.InternetSetOptionW(None, 37, None, 0)  # INTERNET_OPTION_REFRESH
+    if not enable and _PAC_BACKUP:
+        restore_pac(_PAC_BACKUP)       # 放在刷新之后：写太早会被 WinINET 归一化时清掉
+        _PAC_BACKUP = ""
+        wininet.InternetSetOptionW(None, 39, None, 0)
+        wininet.InternetSetOptionW(None, 37, None, 0)
 
 
 # ---------------- service ----------------
 
 class ClashService(QtCore.QObject):
     updated = QtCore.Signal(dict)
+    notice = QtCore.Signal(str)          # 需要用户知道的失败原因（主线程）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -190,6 +244,11 @@ class ClashService(QtCore.QObject):
         self._last_totals: tuple[float, int, int] | None = None
         self._last_proxies_t = 0.0
         self._proxy_info: dict = {"group": "", "node": "", "nodes": [], "delay": None}
+        # 刚点过「系统代理」时先按住这个读数，等下一轮轮询把注册表的真实值读回来再放开：
+        # 写入只要几毫秒，而轮询是 1s 一轮，不按住的话点完这一秒里 UI 还是旧状态，
+        # 看着像"没反应"，用户会再点一次，两次切换正好抵消。
+        self._proxy_hold: bool | None = None
+        self._proxy_hold_until = 0.0
         self.last: dict = {}
 
     # ---------- lifecycle ----------
@@ -326,11 +385,32 @@ class ClashService(QtCore.QObject):
             except Exception:  # noqa: BLE001
                 pass
         en, _srv = read_sysproxy()
+        en, stale = self._resolve_proxy_hold(en)
+        if stale:
+            self.notice.emit("系统代理被其他程序改回了")
         pi = self._proxy_info
         return {"ok": True, "error": "", "running": True, "mode": mode, "tun": tun,
                 "up": up, "down": down, "conns": len(conn.get("connections") or []),
                 "group": pi.get("group", ""), "node": pi.get("node", ""), "nodes": list(pi.get("nodes", [])),
                 "delay": pi.get("delay"), "sysproxy": en, "transport": self._transport}
+
+    def _resolve_proxy_hold(self, actual: bool) -> tuple[bool, bool]:
+        """把轮询读到的注册表值跟「刚点下去的目标值」对一下，返回 (对外显示值, 是否被改回)。
+
+        点完到下一轮轮询之间（最多 1s）先用目标值显示，避免 UI 停在上一个状态；
+        轮询把真值读回来后：一致就放开，不一致说明被别的程序（例如 Clash Verge 的
+        proxy guard）改回去了，这时放开并报告一次。
+        """
+        target, until = self._proxy_hold, self._proxy_hold_until
+        if target is None:
+            return actual, False
+        if actual == target:
+            self._proxy_hold = None
+            return actual, False
+        if time.monotonic() < until:
+            return target, False               # 还没等到新读数：先按目标值显示
+        self._proxy_hold = None
+        return actual, True
 
     @staticmethod
     def _last_delay(proxies: dict, name: str, depth: int = 0):
@@ -395,10 +475,59 @@ class ClashService(QtCore.QObject):
             return int(dl) if dl else None
         run_bg(work, on_done=lambda ms: (cb(ms), self._after_change()), on_error=lambda e: cb(None))
 
-    def set_sysproxy(self, enable: bool):
-        def work():
+    def set_sysproxy(self, enable: bool | None = None):
+        """切换系统代理。
+
+        `enable=None` 表示「按当前真实状态取反」——**以注册表为准，不看界面上的显示**。
+        界面读数最多落后一轮轮询（成功 1 秒、失败 3 秒），拿它取反会出现
+        「点了却什么都没变」：界面以为开着、实际是关的，取反得到 False，
+        于是又写了一次「关」——磁贴看着没反应，系统代理也没打开。
+
+        另外先乐观更新 UI，写入后回读校验，失败就说清原因。
+        """
+        if enable is None:
+            # 上一次切换还没落定时以目标值为基准，否则连点两下会都往同一个方向写
+            enable = not (self._proxy_hold if self._proxy_hold is not None else read_sysproxy()[0])
+        enable = bool(enable)
+        self._proxy_hold = enable
+        self._proxy_hold_until = time.monotonic() + 2.0
+        self._push_sysproxy(enable)        # 立刻反映到磁贴，不等轮询
+
+        def work() -> bool:
             write_sysproxy(enable, int(cfg.get("clash.proxy_port") or 7897))
-        run_bg(work, on_done=self._after_change)
+            return read_sysproxy()[0]      # 回读：确认真的写进去了
+
+        def done(actual: bool):
+            if actual != enable:
+                self._proxy_hold = None
+                self._push_sysproxy(actual)
+                self.notice.emit("系统代理没能切换（注册表被拒绝写入）")
+                return
+            self._wake.set()
+
+        run_bg(work, on_done=done, on_error=lambda e: self._sysproxy_failed(enable, e))
+
+    def _sysproxy_failed(self, enable: bool, err: Exception):
+        self._proxy_hold = None
+        try:
+            actual = read_sysproxy()[0]
+        except Exception:  # noqa: BLE001
+            actual = not enable
+        self._push_sysproxy(actual)
+        self.notice.emit(f"系统代理切换失败：{str(err)[:60]}")
+
+    def _push_sysproxy(self, on: bool):
+        """把系统代理状态立刻推给界面，不等下一轮轮询。
+
+        轮询线程维护的 self.last 不在这里改，所以复制一份再覆盖 sysproxy。
+        """
+        d = dict(self.last)
+        if not d:
+            d = {"ok": True, "error": "", "running": True, "mode": "", "tun": False,
+                 "up": 0.0, "down": 0.0, "conns": 0, "group": "", "node": "", "nodes": [],
+                 "delay": None, "transport": ""}
+        d["sysproxy"] = bool(on)
+        self.updated.emit(d)
 
     def open_app(self):
         p = expand(cfg.get("clash.app") or "")

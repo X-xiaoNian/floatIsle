@@ -1,4 +1,5 @@
 {
+  "_version": 1,
   "island": {
     "edge": "top",
     "pos": 0.5,
@@ -10,7 +11,7 @@
     "hover_expand_ms": 120,
     "collapse_delay_ms": 320,
     "exclude_from_capture": false,
-    "blur_fps": 8,
+    "blur_fps": 30,
     "scale": 1.0,
     "default_tab": "home",
     "expand_mode": "hover",
@@ -77,7 +78,10 @@
       "qq": "",
       "wechat": "",
       "mail": ""
-    }
+    },
+    "privacy": false,
+    "store": true,
+    "history_max": 200
   },
   "stocks": {
     "watchlist": [
@@ -134,7 +138,12 @@
   },
   "mail": {
     "interval_s": 120,
-    "imap": []
+    "imap": [],
+    "enabled": false,
+    "host": "",
+    "port": 993,
+    "user": "",
+    "password": ""
   },
   "live": {
     "models_dir": "models",

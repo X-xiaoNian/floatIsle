@@ -361,12 +361,26 @@ def main():
             clash_state["mode"] = m
     ctx.clash.updated.connect(on_clash)
 
+    def on_clash_notice(text: str):
+        island.activity({"glyph": G.GLOBE, "title": "系统代理", "sub": text}, 3.0)
+
+    # 这条提示可能来自轮询线程，统一挪回主线程再碰界面
+    ctx.clash.notice.connect(lambda t: bg.ui(lambda: on_clash_notice(t)))
+
 
     # ---------------- 消息提醒 ----------------
     def on_notified(n):
         kind = n.get("kind", "other")
+        if n.get("silent"):
+            # 去重时的替换事件：只刷新列表，不再弹一次气泡
+            if P["msg"].active:
+                P["msg"].refresh()
+            return
         glyph = {"mail": G.MAIL, "qq": G.CHAT, "wechat": G.MESSAGE}.get(kind, G.BELL)
-        sub = "新邮件" if kind == "mail" else (n.get("sender") or "新消息")
+        if kind == "mail":
+            sub = n.get("subject") or "新邮件"
+        else:
+            sub = n.get("body") or n.get("sender") or "新消息"
         compact.pet.react("surprise")
         P["home"].pet.face.react("surprise")
         island.activity({"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
@@ -383,8 +397,14 @@ def main():
     ctx.notify.notified.connect(on_notified)
     ctx.notify.counts_changed.connect(on_counts)
     island.flash.connect(ctx.notify.on_flash)
-    ctx.mailcheck.new_mail.connect(lambda user, n: ctx.notify._emit(
-        {"kind": "mail", "name": "邮件", "source": "imap", "time": time.time()}))
+
+    def on_mail(m):
+        cnt = int(m.get("count") or 1)
+        ctx.notify._emit({"kind": "mail", "name": "邮件", "source": "imap", "time": time.time(),
+                          "sender": m.get("sender") or "", "body": m.get("subject") or "",
+                          "count": cnt, "uid": m.get("uid"), "uidvalidity": m.get("uidvalidity"),
+                          "account": m.get("user") or ""})
+    ctx.mailcheck.new_mail.connect(on_mail)
 
     # ---------------- 股票 ----------------
     ctx.stocks.updated.connect(P["stock"].set_data)
@@ -473,6 +493,17 @@ def main():
         else:
             island.refresh_pages()
 
+    def refresh_page_checks(menu: QtWidgets.QMenu):
+        """打开「显示页面」时按当前导航栏的实际项重刷圆点（配置在别处改过也对得上）。"""
+        shown = set(island.nav.keys())
+        for action in menu.actions():
+            key = action.data()
+            if not isinstance(key, str):
+                continue
+            action.blockSignals(True)
+            action.setChecked(key in shown)
+            action.blockSignals(False)
+
     def reload_cfg():
         cfg.load()
         apply_pages()
@@ -483,6 +514,23 @@ def main():
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
     ctx.reload_cfg = reload_cfg
+
+    def menu_toggle(menu: QtWidgets.QMenu, label: str, on: bool, on_set,
+                    group: QtGui.QActionGroup | None = None) -> QtGui.QAction:
+        """菜单里的开关项：前面一个圆点，绿 = 开 / 灰 = 关（圆点样式见 styled_menu）。
+        on_set(checked) 收到的是点击后的新状态。传 group 就变成单选（点已选项不会取消）。"""
+        action = menu.addAction(label)
+        action.setCheckable(True)
+        if group is not None:
+            group.addAction(action)          # 先入组，再设勾选：互斥组会自动取消其它的
+        action.setChecked(bool(on))          # 先设好再连接，避免建菜单时触发一次
+        action.toggled.connect(lambda checked: on_set(bool(checked)))
+        return action
+
+    def radio_group(menu: QtWidgets.QMenu) -> QtGui.QActionGroup:
+        g = QtGui.QActionGroup(menu)
+        g.setExclusive(True)
+        return g
 
     def build_menu(menu: QtWidgets.QMenu):
         def open_settings():
@@ -498,8 +546,10 @@ def main():
             if page.key != "home":
                 action = pm.addAction(page.title)
                 action.setCheckable(True)
+                action.setData(page.key)
                 action.setChecked(page.key in island.nav.keys())
-                action.triggered.connect(lambda checked, k=page.key: set_page_enabled(k, checked))
+                action.toggled.connect(lambda checked, k=page.key: set_page_enabled(k, checked))
+        pm.aboutToShow.connect(lambda: refresh_page_checks(pm))
         menu.addSeparator()
         spec = cfg.get("hotkeys.snip") or "未设置"
         menu.addAction(f"截图    {spec}").triggered.connect(ctx.actions.snip)
@@ -508,28 +558,24 @@ def main():
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606
         menu.addAction("重新加载配置").triggered.connect(reload_cfg)
         tm = menu.addMenu("主题")
+        tg = radio_group(tm)
         for mode, label in THEME_NAMES:
-            a = tm.addAction(("✓  " if cfg.get("island.theme") == mode else "    ") + label)
-            a.triggered.connect(lambda _=False, m=mode: (cfg.set("island.theme", m), theme.set_mode(m)))
+            menu_toggle(tm, label, cfg.get("island.theme") == mode,
+                        lambda on, m=mode: (on and (cfg.set("island.theme", m), theme.set_mode(m))), tg)
         em = menu.addMenu("展开方式")
+        eg = radio_group(em)
         for mode, label in (("hover", "悬停展开"), ("always", "常驻展开"), ("never", "长关")):
-            a = em.addAction(("✓  " if island.expand_mode() == mode else "    ") + label)
-            a.triggered.connect(lambda _=False, m=mode: island.set_expand_mode(m))
-        a = menu.addAction("收起时显示极简细边")
-        a.setCheckable(True)
-        a.setChecked(island.edge_strip)
-        a.triggered.connect(island.set_edge_strip)
-        a = menu.addAction(("✓  " if island.passthrough() else "    ") + "可穿透")
-        a.triggered.connect(lambda: island.set_passthrough(not island.passthrough()))
-        a = menu.addAction(("✓  " if island.capture_visible() else "    ") + "参与截图")
-        a.triggered.connect(lambda: island.set_capture_visible(not island.capture_visible()))
-        def toggle_autostart():
-            on = not autostart_wanted()
+            menu_toggle(em, label, island.expand_mode() == mode,
+                        lambda on, m=mode: on and island.set_expand_mode(m), eg)
+        menu_toggle(menu, "收起时显示极简细边", island.edge_strip, island.set_edge_strip)
+        menu_toggle(menu, "可穿透", island.passthrough(), island.set_passthrough)
+        menu_toggle(menu, "参与截图", island.capture_visible(), island.set_capture_visible)
+
+        def apply_autostart(on: bool):
             ok = set_autostart(on)
             cfg.set("island.autostart", bool(ok) and on)
 
-        a = menu.addAction(("✓  " if autostart_wanted() else "    ") + "开机自启")
-        a.triggered.connect(toggle_autostart)
+        menu_toggle(menu, "开机自启", autostart_wanted(), apply_autostart)
         menu.addAction("打开数据目录").triggered.connect(lambda: os.startfile(str(DATA_DIR)))  # noqa: S606
         def open_crash():
             from .core import crash

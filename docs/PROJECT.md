@@ -263,6 +263,8 @@ app.py ──► ui/ ──► services/ ──► core/
 | `data/wordbook/wordbook.db` | 单词本（SQLite） | **不要** |
 | `data/clipboard.json` | 剪贴板历史（**明文**） | 可 |
 | `data/translate_history.json` | 翻译历史（30 条，暂无 UI 读取） | 可 |
+| `data/messages.json` | 消息历史（**明文**，含 QQ 正文；隐私模式下只留发送者） | 可 |
+| `data/mail_seen.json` | IMAP 已读水位（UIDVALIDITY + 最后 UID），删了会重新建基线、不重复提醒 | 可 |
 | `data/floatisle.lock` | 单实例锁 | 可（退出后自动释放） |
 | `data/floatisle.log` | stdout/stderr 重定向 | 可 |
 
@@ -383,6 +385,8 @@ cd D:\wisland-src
 - **不做多语言**。UI 文案是中文硬编码，抽 i18n 的成本与收益不成比例。
 - **不为测试而重构 UI**。`ui/` 里的绘制逻辑用离屏渲染截图目检，不写像素级单测。
 - **不建 Release**。仓库私有、无公开下载渠道，见[发版流程](#产物怎么处理)。
+- **不接微信消息**。微信 4.x 的库是 SQLCipher，key 绑定账号且无公开格式；原生应用无 CDP 入口；它也不往 Windows 通知库写 toast。只剩任务栏闪烁，拿不到正文，不再投入。
+- **不破解 QQ / 微信本地库**。`nt_msg.db` 头部是 `SQLite header 3` + `QQ_NT DB` 的自定义封装，改 magic 读不出来；需要 QQ 进程里的 key，会引入 `cryptography` 这类依赖并显著撑大安装包。
 
 ---
 

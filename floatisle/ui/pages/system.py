@@ -14,6 +14,8 @@ from .base import Page
 Qt = QtCore.Qt
 MODES = [("rule", "规则"), ("global", "全局"), ("direct", "直连")]
 
+MENU_ON = "#34c759"        # 菜单圆点「开 / 显示」：绿
+
 
 def short_node(name: str) -> str:
     """"JMS-1411881@c51s2.xxx:443" -> "c51s2"（@ 后面 5 个字符）。"""
@@ -59,13 +61,21 @@ def styled_menu(parent=None) -> QtWidgets.QMenu:
     m.setWindowFlag(Qt.WindowType.FramelessWindowHint)
     m.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
     bg, fg, sel = theme.menu_qss()
+    # 可勾选项用圆点表示：绿 = 开，灰 = 关。原来 indicator 宽度被压成 0，
+    # 菜单里根本看不出哪一项是勾上的（右键「显示页面」全靠这个）。
+    # 注意尺寸和 border-radius 必须写在 :checked / :unchecked 里：只写在基规则
+    # QMenu::indicator 上会被 Qt 忽略，圆点会画成方块。
+    off = theme.qss_color(theme.text3(0.30))
     m.setStyleSheet(
         f"QMenu{{background:{bg};border-radius:14px;padding:6px;color:{fg};font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"
         f"QMenu::item{{padding:6px 22px 6px 14px;border-radius:9px}}"
         f"QMenu::item:selected{{background:{sel}}}"
         f"QMenu::item:disabled{{color:gray}}"
         "QMenu::separator{height:6px;background:transparent}"
-        "QMenu::indicator{width:0}")
+        "QMenu::indicator{width:9px;height:9px;margin:0 7px 0 5px;background:transparent}"
+        f"QMenu::indicator:checked{{width:9px;height:9px;border-radius:4px;background:{MENU_ON}}}"
+        f"QMenu::indicator:unchecked{{width:9px;height:9px;border-radius:4px;background:{off}}}"
+        "QMenu::indicator:disabled{background:transparent}")
     return m
 
 
@@ -87,7 +97,9 @@ class ControlsPage(Page):
         self._clash = {}
         self.wifi.clicked.connect(lambda: self._toggle("wifi"))
         self.bt.clicked.connect(lambda: self._toggle("bt"))
-        self.proxy.clicked.connect(lambda: ctx.clash.set_sysproxy(not self._clash.get("sysproxy")))
+        # 取反以注册表为准（传 None），不用界面读数：界面最多落后一轮轮询，
+        # 拿它取反会写出和真实状态相反的值，表现就是「点了没反应」。
+        self.proxy.clicked.connect(lambda: ctx.clash.set_sysproxy())
         self.tun.clicked.connect(lambda: ctx.clash.set_tun(not self._clash.get("tun")))
         grid = QtWidgets.QGridLayout()
         grid.setSpacing(8)

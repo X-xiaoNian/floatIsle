@@ -2,6 +2,7 @@
 """主页（正在播放 + 快捷操作 + 自定义启动器）与消息页（QQ / 微信 / 邮件提醒）。"""
 from __future__ import annotations
 
+import ctypes
 import os
 import time
 
@@ -565,16 +566,187 @@ class AppTile(Hoverable):
                    self.last or "")
 
 
+class MessagePopup(QtWidgets.QWidget):
+    """点历史里的一条，弹出详情。邮件会按需去 IMAP 拉正文（只读，不标已读）。"""
+
+    def __init__(self, ctx=None, parent=None):
+        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
+        self.ctx = ctx
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.resize(420, 300)
+        self._armed = False
+        self._row: dict = {}
+
+        self.head = QtWidgets.QLabel()
+        self.head.setTextFormat(Qt.TextFormat.RichText)
+        self.meta = QtWidgets.QLabel()
+        self.meta.setFont(ui_font(11))
+        self.body = QtWidgets.QTextBrowser()
+        self.body.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.body.setOpenLinks(False)
+        self.body.viewport().setAutoFillBackground(False)
+        close = IconButton(G.CLOSE, 28, 11, "关闭")
+        close.clicked.connect(self.hide)
+        self.status = QtWidgets.QLabel()
+        self.status.setFont(ui_font(11))
+        self.setLayout(vbox(hbox((self.head, 1), close), self.meta, (self.body, 1),
+                            hbox(None, self.status), spacing=6, margins=(16, 12, 12, 12)))
+        self._watch = QtCore.QTimer(self, interval=25, timeout=self._outside_check)
+        theme.changed.connect(self._style)
+        self._style()
+
+    def _style(self):
+        fg = theme.qss_color(theme.text())
+        fg2 = theme.qss_color(theme.text2())
+        fg3 = theme.qss_color(theme.text3())
+        self.head.setStyleSheet(f"color:{fg};background:transparent")
+        self.meta.setStyleSheet(f"color:{fg3};background:transparent")
+        self.status.setStyleSheet(f"color:{fg2};background:transparent")
+        self.body.setStyleSheet(
+            f"QTextBrowser{{background:transparent;color:{fg};border:none;"
+            f"font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"
+            "QScrollBar:vertical{width:6px;background:transparent}"
+            f"QScrollBar::handle:vertical{{background:{theme.qss_color(theme.text(0.25))};border-radius:3px}}"
+            "QScrollBar::add-line,QScrollBar::sub-line{height:0}")
+        self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        bg, _fg, _sel = theme.menu_qss()
+        c = QtGui.QColor(0, 0, 0)
+        try:
+            parts = bg.replace("rgba(", "").replace(")", "").split(",")
+            c = QtGui.QColor(int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
+        except Exception:  # noqa: BLE001
+            pass
+        p.setPen(QtGui.QPen(theme.rim_top(), 1))
+        p.setBrush(c)
+        p.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1), 18, 18)
+
+    # ---------- 显示 ----------
+    def show_for(self, row: dict, anchor: QtCore.QPoint | None = None):
+        self._row = dict(row or {})
+        self._armed = False
+        r = self._row
+        kind = r.get("kind", "")
+        name = r.get("name") or {"qq": "QQ", "wechat": "微信", "mail": "邮件"}.get(kind, "消息")
+        col = KIND_COLORS.get(kind, KIND_COLORS["other"])
+        tag = r.get("tag") or ""
+        sender = r.get("sender") or ""
+        when = time.strftime("%m-%d %H:%M", time.localtime(r.get("time", 0)))
+        head = f'<span style="font-size:17px;font-weight:600">{name}</span>'
+        if tag:
+            head += f'&nbsp;&nbsp;<span style="font-size:12px;color:#ff8a3d">[{tag}]</span>'
+        self.head.setText(head)
+        bits = [when]
+        if sender:
+            bits.append(sender)
+        if r.get("count"):
+            bits.append(f"{r['count']} 封")
+        self.meta.setText(f'<span style="color:{theme.qss_color(col)}">●</span> ' + " · ".join(bits))
+        self.body.setPlainText(r.get("body") or "（无内容）")
+        self.status.setText("")
+        self._place(anchor)
+        self.show()
+        self.raise_()
+        self._watch.start()
+        if kind == "mail" and r.get("uid") and r.get("account"):
+            self._load_mail(r)
+
+    def _load_mail(self, r):
+        svc = getattr(self.ctx, "mailcheck", None) if self.ctx is not None else None
+        if svc is None:
+            return
+        self.status.setText("正在取正文…")
+
+        def done(res):
+            if not self.isVisible():
+                return
+            if res.get("error"):
+                self.status.setText(res["error"])
+                return
+            self.body.setPlainText(res.get("body") or "（正文为空）")
+            who = res.get("sender") or ""
+            if who and who != (r.get("sender") or ""):
+                self.meta.setText(self.meta.text() + f" · {who}")
+            self.status.setText("")
+
+        def bad(msg):
+            if self.isVisible():
+                self.status.setText(f"取正文失败：{msg}")
+
+        svc.fetch_body(r.get("account"), int(r["uid"]), r.get("uidvalidity"),
+                       on_done=done, on_error=bad)
+
+    def _place(self, anchor):
+        p = anchor if anchor is not None else QtGui.QCursor.pos()
+        scr = QtGui.QGuiApplication.screenAt(p) or QtGui.QGuiApplication.primaryScreen()
+        g = scr.availableGeometry()
+        x = min(max(g.left() + 8, p.x() - self.width() // 2), g.right() - self.width() - 8)
+        y = p.y() + 18 if p.y() + 18 + self.height() < g.bottom() else p.y() - self.height() - 18
+        self.move(x, max(g.top() + 8, y))
+
+    def hideEvent(self, e):
+        self._watch.stop()
+        super().hideEvent(e)
+
+    def _outside_check(self):
+        u = ctypes.windll.user32
+        down = any(u.GetAsyncKeyState(k) & 0x8000 for k in (0x01, 0x02))
+        if not self._armed:
+            self._armed = not down
+            return
+        if down and not self.geometry().contains(QtGui.QCursor.pos()):
+            self.hide()
+
+
 class HistoryList(QtWidgets.QWidget, Themed):
+    row_clicked = QtCore.Signal(dict)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows: list[dict] = []
+        self.privacy = False
+        self._hover = -1
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setMouseTracking(True)
         self._hook_theme()
 
     def set_rows(self, rows):
         self.rows = rows[:30]
         self.setFixedHeight(max(30, len(self.rows) * 30))
         self.update()
+
+    def set_privacy(self, on: bool):
+        self.privacy = bool(on)
+        self.update()
+
+    # ---------- 命中 ----------
+    def _row_at(self, y: int) -> int:
+        i = int(y) // 30
+        return i if 0 <= i < len(self.rows) else -1
+
+    def mouseMoveEvent(self, e):
+        i = self._row_at(e.position().y())
+        if i != self._hover:
+            self._hover = i
+            self.update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self._hover != -1:
+            self._hover = -1
+            self.update()
+        super().leaveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            i = self._row_at(e.position().y())
+            if i >= 0:
+                self.row_clicked.emit(self.rows[i])
+        super().mouseReleaseEvent(e)
 
     def paintEvent(self, e):
         p = painter(self)
@@ -585,6 +757,10 @@ class HistoryList(QtWidgets.QWidget, Themed):
             return
         for i, r in enumerate(self.rows):
             y = i * 30
+            if i == self._hover:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(theme.hover())
+                p.drawRoundedRect(QtCore.QRectF(0, y + 1, self.width(), 28), 7, 7)
             col = KIND_COLORS.get(r.get("kind"), KIND_COLORS["other"])
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
@@ -593,11 +769,32 @@ class HistoryList(QtWidgets.QWidget, Themed):
             p.setPen(theme.text())
             p.drawText(QtCore.QRectF(24, y, 80, 30), Qt.AlignmentFlag.AlignVCenter, r.get("name", ""))
             kind = r.get("kind")
-            desc = "新邮件" if kind == "mail" else (f"{r['sender']} 发来消息" if r.get("sender") else "新消息")
+            sender = r.get("sender") or ""
+            body = r.get("body") or ""
+            tag = r.get("tag") or ""
+            if body:
+                desc = f"{sender}: {body}" if sender else body
+            elif kind == "mail":
+                desc = f"{sender}: 新邮件" if sender else "新邮件"
+            elif sender:
+                desc = f"{sender} 发来消息"
+            else:
+                desc = "新消息"
+            if self.privacy and kind in ("qq", "wechat"):
+                desc = "已隐藏（隐私模式）"
+            x = 100.0
+            right = self.width() - 70
             p.setFont(ui_font(12.5))
+            fm = QtGui.QFontMetrics(p.font())
+            if tag and body and not self.privacy:
+                label = f"[{tag}]"
+                p.setPen(QtGui.QColor("#ff8a3d"))
+                p.drawText(QtCore.QRectF(x, y, right - x, 30), Qt.AlignmentFlag.AlignVCenter, label)
+                x += fm.horizontalAdvance(label) + 6
             p.setPen(theme.text2())
-            p.drawText(QtCore.QRectF(100, y, self.width() - 170, 30), Qt.AlignmentFlag.AlignVCenter,
-                       QtGui.QFontMetrics(p.font()).elidedText(desc, Qt.TextElideMode.ElideRight, self.width() - 170))
+            room = max(10.0, right - x)
+            p.drawText(QtCore.QRectF(x, y, room, 30), Qt.AlignmentFlag.AlignVCenter,
+                       fm.elidedText(desc, Qt.TextElideMode.ElideRight, int(room)))
             p.setFont(ui_font(11.5, num=True))
             p.setPen(theme.text3())
             p.drawText(QtCore.QRectF(self.width() - 64, y, 60, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
@@ -617,6 +814,8 @@ class MessagesPage(Page):
         for k, t in self.tiles.items():
             t.clicked.connect(lambda k=k: self._open(k))
         self.hist = HistoryList()
+        self.hist.row_clicked.connect(self._show_detail)
+        self.popup = MessagePopup(ctx)
         sc = ScrollArea()
         lay = QtWidgets.QVBoxLayout(sc.inner)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -627,14 +826,21 @@ class MessagesPage(Page):
         head = hbox(None, clear)
         self.setLayout(vbox(hbox(*self.tiles.values(), spacing=8), head, (sc, 1), spacing=8))
 
+    def _show_detail(self, row: dict):
+        if not row:
+            return
+        self.popup.show_for(row, QtGui.QCursor.pos())
+
     def _open(self, kind):
         self.ctx.notify.open(kind)
         if self.island:
             self.island.collapse()
 
     def _clear_all(self):
+        # 只清计数。历史是「记录」，不是「未读」——删掉就再也拿不回来了。
         for k in list(self.ctx.notify.counts):
             self.ctx.notify.clear(k)
+        self.refresh()
 
     def refresh(self):
         counts = self.ctx.notify.counts
@@ -642,7 +848,13 @@ class MessagesPage(Page):
         for k, t in self.tiles.items():
             last = next((h for h in hist if h.get("kind") == k), None)
             t.set_count(counts.get(k, 0), time.strftime("%H:%M", time.localtime(last["time"])) if last else "")
+        self.hist.set_privacy(bool(cfg.get("notify.privacy")))
         self.hist.set_rows(hist)
+
+    def on_hide(self):
+        super().on_hide()
+        if self.popup.isVisible():
+            self.popup.hide()
 
     def on_show(self):
         super().on_show()

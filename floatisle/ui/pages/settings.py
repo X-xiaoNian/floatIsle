@@ -471,7 +471,29 @@ class SettingsPage(Page):
                 "留空走 Open-Meteo，填了才用 OpenWeather"),
             Row("刷新间隔", self._num("weather.interval_min", 5, 180), "分钟"))
 
-        return self._scroll(tr, w)
+        mail_note = Label("", 10.5, level=3, wrap=True)
+
+        def sync_mail(_=None):
+            try:
+                have = self.ctx.mailcheck.account_summary()
+            except Exception:  # noqa: BLE001
+                have = "未配置"
+            mail_note.setText(f"当前账户：{have}")
+
+        mail = self._card(
+            "邮件",
+            Row("启用", self._switch("mail.enabled", apply=sync_mail),
+                "关掉后不再连服务器"),
+            Row("IMAP 服务器", self._text("mail.host", "imap.qq.com", apply=sync_mail)),
+            Row("端口", self._num("mail.port", 1, 65535), "SSL 一般 993"),
+            Row("账号", self._text("mail.user", "you@qq.com", apply=sync_mail)),
+            Row("授权码", self._text("mail.password", "IMAP 授权码", secret=True, apply=sync_mail),
+                "QQ 邮箱：设置 → 账户 → 开启 IMAP 后生成的授权码，不是登录密码"),
+            Row("检查间隔", self._num("mail.interval_s", 30, 3600), "秒"),
+            Row("", mail_note))
+        sync_mail()
+
+        return self._scroll(tr, w, mail)
 
     def _test(self):
         self._flash.stop()
@@ -505,8 +527,33 @@ class SettingsPage(Page):
             "手感",
             Row("悬停展开延迟", self._num("island.hover_expand_ms", 0, 2000), "毫秒"),
             Row("收起延迟", self._num("island.collapse_delay_ms", 0, 3000), "毫秒"),
-            Row("毛玻璃帧率", self._num("island.blur_fps", 2, 30), "越高越顺滑，也越费电"),
+            Row("毛玻璃帧率", self._num("island.blur_fps", 2, 60, apply=lambda v: self.island and self.island._kick()),
+                "默认 30；越高越顺滑，也越费电"),
             Row("剪贴板保留条数", self._num("clipboard.max", 1, 200)))
+
+        def set_privacy(on: bool):
+            try:
+                self.ctx.notify.set_privacy(on)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def set_store(on: bool):
+            try:
+                if not on:
+                    self.ctx.notify.history = []
+                self.ctx.notify._save_store()
+            except Exception:  # noqa: BLE001
+                pass
+
+        nz = self._card(
+            "消息",
+            Row("隐私模式", self._switch("notify.privacy", apply=set_privacy),
+                "开启后不再记录、也不再显示消息正文，只留谁发的；已存的正文会在切换时清除"),
+            Row("保存历史", self._switch("notify.store", apply=set_store),
+                "关掉则只在内存里留到退出；默认存到 data/messages.json"),
+            Row("历史上限", self._num("notify.history_max", 20, 1000), "条"),
+            Label("QQ 的正文来自 Windows 通知，需要 QQ 打开「通知显示消息摘要」"
+                  "（设置 → 消息通知）；关掉时只能看到谁发的。微信不接入。", 10.5, level=3, wrap=True))
 
         sn = self._card(
             "截图",
@@ -540,7 +587,7 @@ class SettingsPage(Page):
             Label("每次启动单独一个日志。闪退后看最新那个：末尾时间就是掉线时刻；"
                   "「####」开头的段是 Python 异常栈；"
                   "「Windows fatal exception」是原生崩溃的全线程栈。", 10.5, level=3, wrap=True))
-        return self._scroll(hk, n, sn, other, dbg)
+        return self._scroll(hk, n, nz, sn, other, dbg)
 
     # ---------------------------------------------------------------- 崩溃记录
     def _sync_crash_note(self):
