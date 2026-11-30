@@ -19,7 +19,7 @@
     "edge_strip": false,
     "auto_cycle_s": 30,
     "passthrough": false,
-    "autostart": true
+    "autostart": false
   },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",
