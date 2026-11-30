@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 版本号（三段式，例如 1.4.0；留空则取标签名去掉 v）
+        description: 版本号（三段式，例如 1.0.0；留空则取标签名去掉 v）
         required: false
         default: ""
 

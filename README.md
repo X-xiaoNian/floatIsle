@@ -222,7 +222,9 @@ tests/              38 个单元测试
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
+版本号规则、发版清单、代码地图、质量门、已知技术债 → [docs/PROJECT.md](docs/PROJECT.md)。
 打包 → [docs/packaging.md](docs/packaging.md)。截图模块 → [docs/snip.md](docs/snip.md)。
+改动记录 → [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
