@@ -22,6 +22,7 @@ DEFAULTS: dict = {
     "island": {
         "edge": "top",              # top / bottom / left / right
         "pos": 0.5,                 # 沿边位置 0..1
+        "position": "free",         # 位置固定：free = 自由拖动 / top 中上 / bottom 中下 / left 中左 / right 中右
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒

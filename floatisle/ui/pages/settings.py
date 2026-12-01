@@ -28,6 +28,7 @@ SHORT_THEME = {"auto": "跟随", "light": "浅色", "dark": "深色", "rouge": "
 # 状态栏提示用，键 → 中文名（不在这里的键退回键名末段）
 KEY_NAMES = {
     "island.theme": "配色",
+    "island.position": "位置固定",
     "island.expand_mode": "展开方式",
     "island.compact_view": "收起态",
     "island.auto_cycle_s": "自动轮换",
@@ -389,6 +390,12 @@ class SettingsPage(Page):
 
         b = self._card(
             "行为",
+            Row("位置固定", self._combo(
+                "island.position",
+                [("自由（可拖动）", "free"), ("中上", "top"), ("中下", "bottom"),
+                 ("中左", "left"), ("中右", "right")],
+                lambda v: self.island and self.island.set_position_preset(v)),
+                "选定后钉在该边正中，不能再拖动"),
             Row("全屏时隐藏", self._switch("island.hide_fullscreen"),
                 "游戏 / 视频全屏时把它藏起来"),
             Row("出现在截图里", self._switch("island.exclude_from_capture", invert=True),

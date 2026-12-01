@@ -234,6 +234,10 @@ class Island(QtWidgets.QWidget):
         if self.edge not in ("top", "bottom", "left", "right"):
             self.edge = "top"
         self.pos_frac: float = float(cfg.get("island.pos", 0.5))
+        _preset = str(cfg.get("island.position", "free") or "free").lower()
+        if _preset in ("top", "bottom", "left", "right"):   # 位置固定：钉在该边正中，忽略上次拖到的偏移
+            self.edge = _preset
+            self.pos_frac = 0.5
         self.scr: QtGui.QScreen = self._pick_screen()
         self.mode = "anchored"
         self.expanded = False
@@ -386,6 +390,41 @@ class Island(QtWidgets.QWidget):
             return STRIP_DEPTH, STRIP_LENGTH
         return self.compact.size_hint()
 
+    # ================================================================ 位置固定
+    @property
+    def position_preset(self) -> str:
+        """位置固定："free" 自由拖动；top/bottom/left/right 钉在对应边的正中，且不可拖动。"""
+        p = str(cfg.get("island.position", "free") or "free").lower()
+        return p if p in ("top", "bottom", "left", "right") else "free"
+
+    def pinned_position(self) -> bool:
+        """位置被固定（不可拖动）。"""
+        return self.position_preset != "free"
+
+    def set_position_preset(self, preset: str):
+        p = str(preset or "free").lower()
+        if p not in ("free", "top", "bottom", "left", "right"):
+            p = "free"
+        cfg.set("island.position", p)
+        if p != "free":
+            # 固定：立刻归位到该边正中；正在拖动就直接落位，不走吸附动画
+            if self.mode == "drag":
+                QtWidgets.QApplication.restoreOverrideCursor()
+                self.drips.clear()
+                self.neck_edge = None
+                self.neck_s.snap(0)
+            self.mode = "anchored"
+            self.edge = p
+            self.pos_frac = 0.5
+        else:
+            # 回到自由：从这里的位置继续，拖到哪记到哪
+            self.mode = "anchored"
+            cfg.set("island.edge", self.edge, save=False)
+            cfg.set("island.pos", round(self.pos_frac, 4), save=False)
+        self._place_nav()
+        self._update_geometry(True)
+        self._kick()
+
     @property
     def edge_strip(self) -> bool:
         return bool(cfg.get("island.edge_strip", False))
@@ -497,6 +536,8 @@ class Island(QtWidgets.QWidget):
     # ================================================================ 拖动
     def begin_drag(self, gpos: QtCore.QPoint | None = None):
         if self.mode == "drag" or self.passthrough():
+            return
+        if self.pinned_position():            # 位置固定：不许拖动
             return
         gpos = QtCore.QPointF(gpos or QtGui.QCursor.pos())
         c = self.body.center() + QtCore.QPointF(self._win_origin)
@@ -668,8 +709,13 @@ class Island(QtWidgets.QWidget):
                 QtCore.QTimer.singleShot(80, self.expand)
             R = self._avail()
             horiz = self.edge in ("top", "bottom")
-            self.pos_frac = clamp(((self.along.x - R.left()) / R.width()) if horiz
-                                  else ((self.along.x - R.top()) / R.height()), 0, 1)
+            if self.pinned_position():        # 位置固定：始终归位到该边正中，不让吸附结果改写偏移
+                self.edge = self.position_preset
+                self.pos_frac = 0.5
+                horiz = self.edge in ("top", "bottom")
+            else:
+                self.pos_frac = clamp(((self.along.x - R.left()) / R.width()) if horiz
+                                      else ((self.along.x - R.top()) / R.height()), 0, 1)
             cfg.set("island.edge", self.edge, save=False)
             cfg.set("island.pos", round(self.pos_frac, 4), save=False)
             screens = QtGui.QGuiApplication.screens()
@@ -1174,7 +1220,8 @@ class Island(QtWidgets.QWidget):
         if self._press is not None and (e.position() - self._press).manhattanLength() > 4:
             self.lp_timer.stop()
             self._press = None
-            self.begin_drag(QtGui.QCursor.pos())
+            if not self.pinned_position():
+                self.begin_drag(QtGui.QCursor.pos())
 
     def _on_play_button(self, local: QtCore.QPointF) -> bool:
         r = self.compact.play_rect

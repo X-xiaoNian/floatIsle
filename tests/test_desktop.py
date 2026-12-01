@@ -83,3 +83,61 @@ class DesktopTests(unittest.TestCase):
         island._screen_removed(secondary)
         self.assertIs(island.scr, primary)
         self.assertIs(island._pick_screen(), primary)
+
+    def test_position_preset_pins_island_to_edge_center_and_blocks_drag(self):
+        island = self.make_island()
+        self.assertEqual(island.position_preset, "free")
+        self.assertFalse(island.pinned_position())
+
+        island.set_position_preset("left")
+        self.assertEqual(cfg.get("island.position"), "left")
+        self.assertEqual(island.edge, "left")
+        self.assertEqual(island.pos_frac, 0.5)
+        self.assertTrue(island.pinned_position())
+        # 锚点落在可用区竖直中线
+        R = island._avail()
+        a = island._anchor_along(*island.compact.size_hint())
+        self.assertAlmostEqual(a, (R.top() + R.bottom() + 1) / 2, places=0)
+
+        # 固定后拖动不生效
+        start = island.body.center().toPoint() + island._win_origin
+        island.begin_drag(start)
+        self.assertEqual(island.mode, "anchored")
+
+        # 换到中下：换边并仍居中
+        island.set_position_preset("bottom")
+        self.assertEqual(island.edge, "bottom")
+        self.assertEqual(island.pos_frac, 0.5)
+
+        # 回到自由后可以拖动
+        island.set_position_preset("free")
+        self.assertFalse(island.pinned_position())
+        island.begin_drag(start)
+        self.assertEqual(island.mode, "drag")
+        island._end_drag()
+        island.along.snap(island.along.target)
+        island.gap.snap(0)
+        island._tick()
+        self.assertEqual(island.mode, "anchored")
+
+    def test_pinned_position_survives_snap_and_rejects_bad_values(self):
+        cfg.set("island.position", "right")
+        island = self.make_island()
+        self.assertEqual(island.edge, "right")
+        self.assertEqual(island.pos_frac, 0.5)
+
+        # 吸附收尾时不被拖动残留的 along 改写偏移
+        island.mode = "snap"
+        island.edge = "top"
+        island.along.snap(island._avail().left() + 40)
+        island.gap.snap(0)
+        island._tick()
+        self.assertEqual(island.edge, "right")
+        self.assertEqual(island.pos_frac, 0.5)
+
+        # 非法值一律收敛成自由
+        island.set_position_preset("middle")
+        self.assertEqual(cfg.get("island.position"), "free")
+        self.assertEqual(island.position_preset, "free")
+        island.set_position_preset(None)
+        self.assertEqual(island.position_preset, "free")

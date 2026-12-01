@@ -568,6 +568,12 @@ def main():
         for mode, label in (("hover", "悬停展开"), ("always", "常驻展开"), ("never", "长关")):
             menu_toggle(em, label, island.expand_mode() == mode,
                         lambda on, m=mode: on and island.set_expand_mode(m), eg)
+        pm = menu.addMenu("位置固定")
+        pg = radio_group(pm)
+        for mode, label in (("free", "自由拖动"), ("top", "中上"), ("bottom", "中下"),
+                            ("left", "中左"), ("right", "中右")):
+            menu_toggle(pm, label, island.position_preset == mode,
+                        lambda on, m=mode: on and island.set_position_preset(m), pg)
         menu_toggle(menu, "收起时显示极简细边", island.edge_strip, island.set_edge_strip)
         menu_toggle(menu, "可穿透", island.passthrough(), island.set_passthrough)
         menu_toggle(menu, "参与截图", island.capture_visible(), island.set_capture_visible)

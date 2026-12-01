@@ -3,6 +3,7 @@
   "island": {
     "edge": "top",
     "pos": 0.5,
+    "position": "free",
     "screen": 0,
     "screen_name": "",
     "hidden_pages": [],
