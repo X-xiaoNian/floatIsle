@@ -23,12 +23,12 @@ $env:PATH = "D:\wisland-src\.venv\Scripts;" + $env:PATH
 
 & "C:\Users\nian\AppData\Local\Programs\Python\Python312\python.exe" `
   packaging\build_installer.py `
-  --version 1.0.0 `
+  --version 1.1.0 `
   --iscc "C:\Users\nian\AppData\Local\Programs\Inno Setup 6\ISCC.exe" `
   --output D:\wisland-src\dist
 ```
 
-产物：`dist\floatisle-1.0.0-windows-x64-setup.exe`（约 22 秒）。
+产物：`dist\floatisle-1.1.0-windows-x64-setup.exe`（约 22 秒）。
 
 要求构建机是 **Windows x64 + Python 3.12 x64**（脚本里有硬校验，因为要往
 `python312.zip` 同级的 embed 目录里塞 `win_amd64.pyd`）。
@@ -63,7 +63,7 @@ $env:PATH = "D:\wisland-src\.venv\Scripts;" + $env:PATH
 
 ```powershell
 # 静默装到临时目录
-Start-Process .\dist\floatisle-1.0.0-windows-x64-setup.exe `
+Start-Process .\dist\floatisle-1.1.0-windows-x64-setup.exe `
   -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/NOICONS","/DIR=D:\_fi_test" -Wait
 
 # 版本戳 + 依赖自检
@@ -73,7 +73,7 @@ Start-Process .\dist\floatisle-1.0.0-windows-x64-setup.exe `
 # 真跑一次，看窗口标题和会话日志
 Start-Process D:\_fi_test\runtime\pythonw.exe -ArgumentList "-B","`"D:\_fi_test\run.pyw`"" -WorkingDirectory D:\_fi_test
 Get-Process pythonw | Select-Object Id,MainWindowTitle          # 期望 "浮屿 FloatIsle"
-Get-Content D:\_fi_test\data\crash\*.log | Select-Object -First 6  # 期望 "版本 1.0.0"
+Get-Content D:\_fi_test\data\crash\*.log | Select-Object -First 6  # 期望 "版本 1.1.0"
 
 # 收尾
 Get-Process pythonw | Where-Object { $_.Path -like "*_fi_test*" } | Stop-Process -Force
