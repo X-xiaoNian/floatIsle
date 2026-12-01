@@ -22,6 +22,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+import winreg
 from ctypes import wintypes
 from pathlib import Path
 
@@ -67,6 +68,70 @@ _TAG_RE = re.compile(r"^\[([^\[\]\n]{1,8})\]\s*")
 _TAG_LABELS = frozenset((
     "特别关心", "我的特别关心", "好友验证", "群消息", "群通知", "群公告", "系统消息",
 ))
+
+# 点一条消息要打开哪个应用：可执行文件名（按新旧版本依次尝试）
+_APP_EXES = {"qq": ("qq.exe",), "wechat": ("weixin.exe", "wechat.exe")}
+# QQ 自己注册的邮件命令：交给它，弹出来的就是 QQ 邮箱窗口（不是浏览器标签）
+QQ_MAIL_URI = "ntqq-notification://externalCommand?subcmd=openEmail"
+
+# 应用装在哪：新版 QQ / 微信都只把自己的安装目录写在注册表里，没有 App Paths
+_HKLM = winreg.HKEY_LOCAL_MACHINE
+_HKCU = winreg.HKEY_CURRENT_USER
+_APP_REG = {
+    "qq.exe": ((_HKLM, r"SOFTWARE\WOW6432Node\Tencent\QQNT", "Install", "QQ.exe"),
+               (_HKCU, r"Software\Tencent\QQNT", "Install", "QQ.exe")),
+    "weixin.exe": ((_HKCU, r"Software\Tencent\Weixin", "InstallPath", "Weixin.exe"),),
+    "wechat.exe": ((_HKCU, r"Software\Tencent\WeChat", "InstallPath", "WeChat.exe"),),
+}
+_APP_CACHE: dict[str, str] = {}
+
+
+def _clean_root(root: str) -> str:
+    """注册表里的安装目录可能把反斜杠写重了（微信写的是 `D:\\\\Weixin\\\\`），压回单个。"""
+    root = str(root or "").strip()
+    if root.startswith("\\\\"):        # UNC 路径本来就以 \\ 开头，原样返回
+        return root
+    while "\\\\" in root:
+        root = root.replace("\\\\", "\\")
+    return root
+
+
+def app_path(exe: str) -> str:
+    """按注册表里的安装目录拼出应用可执行文件路径；找不到返回空串。"""
+    exe = os.path.basename(str(exe or "")).lower()
+    if not exe:
+        return ""
+    if exe in _APP_CACHE:
+        return _APP_CACHE[exe]
+    found = ""
+    for hive, key, value, name in _APP_REG.get(exe, ()):
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                root = _clean_root(winreg.QueryValueEx(k, value)[0])
+        except OSError:
+            continue
+        cand = os.path.join(os.path.expandvars(root), name)
+        if os.path.isfile(cand):
+            found = cand
+            break
+    _APP_CACHE[exe] = found
+    return found
+
+
+def _exe_running(exe: str) -> bool:
+    """进程里有没有这个 exe（只比文件名，不管路径）。"""
+    exe = os.path.basename(str(exe or "")).lower()
+    if not exe:
+        return False
+    try:
+        import psutil
+        for p in psutil.process_iter(["name"]):
+            if (p.info["name"] or "").lower() == exe:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
 
 _ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&"))
 _NUM_ENTITY_RE = re.compile(r"&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));")
@@ -288,16 +353,69 @@ class NotifyService(QtCore.QObject):
             self.counts[kind] = 0
             self.counts_changed.emit(dict(self.counts))
 
-    def open(self, kind: str):
-        path = cfg.get(f"notify.open.{kind}") or next(
-            (exe for exe, m in (cfg.get("notify.flash_processes") or {}).items() if m.get("kind") == kind), "")
-        if path:
-            opener = getattr(self, "opener", None)     # app.py 注入：已打开则切换窗口
-            if opener is not None:
-                opener(expand(path))
-            else:
-                launch(expand(path))
+    def open(self, kind: str, row: dict | None = None) -> bool:
+        """点开某类消息：QQ / 微信唤出各自的面板，邮件打开 QQ 邮箱窗口。
+
+        返回 True 表示已经交给目标应用（无论它最后有没有抢到前台）。
+        """
+        row = row or {}
+        done = False
+        if kind == "mail":
+            done = self._open_mail(row)
+        elif kind in _APP_EXES:
+            done = self._open_chat(kind)
+        if not done:
+            path = self._target_path(kind)
+            if path:
+                opener = getattr(self, "opener", None)     # app.py 注入：已打开则切换窗口
+                if opener is not None:
+                    done = opener(expand(path)) != "failed"
+                else:
+                    done = launch(expand(path))
         self.clear(kind)
+        return done
+
+    def _target_path(self, kind: str) -> str:
+        """兜底用：配置里写的打开目标 → 注册表里的安装路径 → 进程映射里的 exe 名。"""
+        raw = str(cfg.get(f"notify.open.{kind}") or "").strip()
+        if raw:
+            return raw
+        for exe in _APP_EXES.get(kind, ()):
+            p = app_path(exe)
+            if p:
+                return p
+        exe = next((e for e, m in (cfg.get("notify.flash_processes") or {}).items()
+                    if m.get("kind") == kind), "")
+        return app_path(exe) if exe else ""
+
+    def _open_chat(self, kind: str) -> bool:
+        """QQ / 微信：进程在跑就唤出它自己的面板，没跑才启动。
+
+        在跑但唤不出来时也不重启一份——QQ / 微信都只允许单实例，再拉一次只会
+        多出一个卡在登录界面的进程，所以这种情况直接算处理完。
+        """
+        exes = _APP_EXES.get(kind, ())
+        summoner = getattr(self, "summoner", None)
+        for exe in exes:
+            if not _exe_running(exe):
+                continue
+            if summoner is not None:
+                summoner(exe)
+            return True
+        path = self._target_path(kind)
+        return bool(path) and launch(expand(path))
+
+    def _open_mail(self, row: dict) -> bool:
+        """邮件：交给 QQ 自己打开 QQ 邮箱窗口（走它注册的 ntqq-notification 协议）。
+
+        QQ 的邮件通知里带 `ntqq-notification://externalCommand?subcmd=openEmail;url=…`，
+        QQ 装的那层 timwp.exe 会把这条 URI 转给自己的主进程，由 QQ 打开邮箱窗口。
+        没有 url（IMAP 那条）就走不带 url 的裸命令，QQ 同样会开邮箱首页。
+        """
+        url = str(row.get("url") or "").strip()
+        if url:
+            return launch(f"{QQ_MAIL_URI};url={urllib.parse.quote(url, safe='')}")
+        return launch(QQ_MAIL_URI)
 
     def on_flash(self, hwnd: int):
         try:
@@ -332,6 +450,7 @@ class NotifyService(QtCore.QObject):
         if cfg.get("notify.privacy"):
             d.pop("body", None)
             d.pop("tag", None)
+            d.pop("url", None)
         if d.get("body"):
             d["body"] = d["body"][:400]
         self.history.insert(0, d)
@@ -481,6 +600,9 @@ class NotifyService(QtCore.QObject):
                         d["kind"] = "mail"
                         d["name"] = "邮件"
                         d["source"] = "qqmail"
+                        # QQ 给的 url 直达这封邮件；留着点开时用
+                        if meta.get("url"):
+                            d["url"] = meta["url"]
                     texts = toast_texts(payload)
                     if texts:
                         d["sender"] = texts[0][:40]

@@ -541,7 +541,11 @@ class WindowService(QtCore.QObject):
         return None
 
     def find_hidden_main_window(self, exe: str, titles: list[str]) -> int | None:
-        """托盘里的应用：主窗口只是被隐藏了。按标题在该进程的顶层窗口里找（包括不可见的）。"""
+        """托盘里的应用：主窗口只是被隐藏了。按标题在该进程的顶层窗口里找（包括不可见的）。
+
+        找到的 hwnd 只能用来判断「进程还在、面板还在」，**不要拿去 ShowWindow** ——
+        QQ 是 Chromium 外壳，强显之后面板会失去鼠标响应。唤出一律走 `summon()`。
+        """
         exe = os.path.basename(exe or "").lower()
         want = [t.lower() for t in titles or []]
         if not exe or not want:
@@ -585,14 +589,28 @@ class WindowService(QtCore.QObject):
                 return True
         return False
 
-    def _focus_later(self, exe: str, hk: str = ""):
+    def _await_window(self, exe: str, hk: str = "", tries: int = 8):
+        """热键发出去以后窗口是慢慢显形的：每 200 ms 再看一眼，最多约 1.6 秒。
+
+        只等应用自己把窗口显示出来，不碰 SW_SHOW：QQ 这类 Chromium 应用被强行
+        ShowWindow 后，它内部仍以为面板在托盘里，画得出像素但不吃鼠标输入。
+        """
         h = self.find_app_window(exe)
-        if h:
-            self.activate(h)
+        if h and self.activate(h):
+            return
+        if tries > 0:
+            QtCore.QTimer.singleShot(200, lambda: self._await_window(exe, hk, tries - 1))
+            return
+        if hk:
+            self.notice.emit(f"没能唤出 {exe}：请确认它的「显示窗口」快捷键是 {hk}")
         else:
-            self.notice.emit(f"没能唤出窗口：请检查该应用的「显示窗口」快捷键是否为 {hk}")
+            self.notice.emit(f"没能唤出 {exe} 的窗口")
 
     def show_hidden(self, hwnd: int) -> bool:
+        """把隐藏窗口强行显形。**别拿它唤出 QQ**：Chromium 外壳被 SW_SHOW 之后，
+        它会以为面板还留在托盘里，画面画得出来但点哪都没反应（且只有重启 QQ 能恢复）。
+        托盘应用一律走 `summon()` 的热键路线。
+        """
         try:
             _u32.ShowWindow(hwnd, SW_SHOW)
             if _u32.IsIconic(hwnd):
@@ -602,13 +620,31 @@ class WindowService(QtCore.QObject):
             return False
 
     def restore_running(self, exe: str) -> bool:
-        h = self.find_app_window(exe)
-        if h and self.activate(h):
-            return True
+        return self.summon(exe)
+
+    def summon(self, exe: str, hk: str = "") -> bool:
+        """把已在运行的托盘应用唤到前台。
+
+        两级：可见窗口直接激活 → 发应用自己的「显示窗口」热键。
+        热键那级只在应用确实在跑、且没有任何可见窗口时才发：QQ 的 Ctrl+Alt+Z 与微信的
+        Ctrl+Alt+W 都是切换语义，对着已经开着的面板再发一次会把它收起来。
+
+        **不用 ShowWindow 强显隐藏主窗口**：QQ 是 Chromium 外壳，被强行 SW_SHOW 之后
+        面板画得出来却不响应鼠标（点哪都没反应，导航条像素一动不动），只有让它自己的
+        热键走它自己的显形流程，面板才是活的。
+        """
         from floatisle.core.config import cfg
-        hk = (cfg.get("apps.restore_hotkey") or {}).get(exe.lower())
+        exe = os.path.basename(str(exe or "")).lower()
+        if not exe:
+            return False
+        h = self.find_app_window(exe)
+        if h:
+            if not self.activate(h):
+                QtCore.QTimer.singleShot(200, lambda: self._await_window(exe, "", 6))
+            return True
+        hk = hk or (cfg.get("apps.restore_hotkey") or {}).get(exe, "")
         if hk and self._process_running(exe) and send_hotkey(hk):
-            QtCore.QTimer.singleShot(600, lambda: self._focus_later(exe, hk))
+            QtCore.QTimer.singleShot(500, lambda: self._await_window(exe, hk, 8))
             return True
         return False
 

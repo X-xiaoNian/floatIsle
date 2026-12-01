@@ -118,8 +118,10 @@ DEFAULTS: dict = {
         },
     },
     "apps": {
-        # 托盘里的应用（窗口被隐藏）：发送应用自己的"显示窗口"热键让它恢复（微信默认 Ctrl+Alt+W）
+        # 托盘里的应用（窗口被隐藏）：发送应用自己的"显示窗口"热键让它恢复
+        # QQ 默认 Ctrl+Alt+Z，微信默认 Ctrl+Alt+W；改过的话在这里改成一样的
         "restore_hotkey": {
+            "qq.exe": "Ctrl+Alt+Z",
             "weixin.exe": "Ctrl+Alt+W",
             "wechat.exe": "Ctrl+Alt+W",
         },

@@ -132,6 +132,7 @@
   },
   "apps": {
     "restore_hotkey": {
+      "qq.exe": "Ctrl+Alt+Z",
       "weixin.exe": "Ctrl+Alt+W",
       "wechat.exe": "Ctrl+Alt+W"
     }

@@ -704,6 +704,7 @@ class MessagePopup(QtWidgets.QWidget):
 
 class HistoryList(QtWidgets.QWidget, Themed):
     row_clicked = QtCore.Signal(dict)
+    row_menu = QtCore.Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -747,6 +748,14 @@ class HistoryList(QtWidgets.QWidget, Themed):
             if i >= 0:
                 self.row_clicked.emit(self.rows[i])
         super().mouseReleaseEvent(e)
+
+    def contextMenuEvent(self, e):
+        i = self._row_at(e.pos().y())
+        if i >= 0:
+            self.row_menu.emit(self.rows[i])
+            e.accept()
+            return
+        super().contextMenuEvent(e)
 
     def paintEvent(self, e):
         p = painter(self)
@@ -814,7 +823,8 @@ class MessagesPage(Page):
         for k, t in self.tiles.items():
             t.clicked.connect(lambda k=k: self._open(k))
         self.hist = HistoryList()
-        self.hist.row_clicked.connect(self._show_detail)
+        self.hist.row_clicked.connect(self._open_row)
+        self.hist.row_menu.connect(self._show_detail)
         self.popup = MessagePopup(ctx)
         sc = ScrollArea()
         lay = QtWidgets.QVBoxLayout(sc.inner)
@@ -830,6 +840,18 @@ class MessagesPage(Page):
         if not row:
             return
         self.popup.show_for(row, QtGui.QCursor.pos())
+
+    def _open_row(self, row: dict):
+        """点一条消息：直接打开它所属的应用（邮箱走 QQ 的 QQ 邮箱窗口）。"""
+        if not row:
+            return
+        kind = row.get("kind") or ""
+        try:
+            self.ctx.notify.open(kind, row)
+        except TypeError:      # 老接口只有 kind
+            self.ctx.notify.open(kind)
+        if self.island:
+            self.island.collapse()
 
     def _open(self, kind):
         self.ctx.notify.open(kind)
