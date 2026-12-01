@@ -210,7 +210,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
 | `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 681 | 股票页 + 天气页 |
-| `ui/pages/home.py` | 649 | 主页 + 消息页 |
+| `ui/pages/home.py` | 1200 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
 | `ui/pages/usage.py` | 104 | 用量页 |

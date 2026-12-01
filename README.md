@@ -41,7 +41,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 | 页面 | 内容 |
 | --- | --- |
-| 主页 | 播放控制、展开方式、可穿透、静音、实时字幕、应用启动器 |
+| 主页 | 播放控制、展开方式、可穿透、静音、实时字幕、可自定义的启动器（见下） |
 | 消息 | QQ / 微信 / 邮件提醒。读 Windows 通知库与任务栏闪烁，取发送者与消息正文（QQ 需开启「通知显示消息摘要」；微信只认闪烁）。点一条就打开对应的应用：QQ → QQ 面板，微信 → 微信，邮件 → 浏览器打开对应网页版（QQ / 163 / Gmail，按设置里的邮箱类型）；邮件读不到正文，所以不会弹详情小窗 |
 | 股票 | A 股 / 港股 / 美股行情与分时，点 + 搜索添加 |
 | 天气 | 多城市，接下来 8 个 3 小时步长 + 最多 5 天预报 |
@@ -50,6 +50,16 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 翻译 | 任意语言互译，顶部两个下拉直接换源 / 目标语言，同一行一键切 DeepSeek / 有道；「实时字幕」里滚轮上翻看之前说过的句子，点词查词、加单词本 |
 | 用量 | DeepSeek 余额、翻译与字幕累计 token；Codex 会话 token 与账户额度 |
 | 设置 | 见下 |
+
+### 首页启动器
+
+主页最底下那一条是可以自己配的，默认只有一个「文件资源管理器」。
+
+- 点末尾那个虚线「＋」：添加程序（可多选）、文件夹、网址，或浮屿自己的动作（翻译剪贴板 / 截图 / 剪贴板 / 消息 / 用量 / 设置）
+- 右键任意一格：重命名、更换图标、上移、下移、从主页移除
+- 图标默认取目标文件的系统图标（`.exe` / 快捷方式 / 文件夹都行），换图标可以指任意图片或另一个程序
+
+配置存在 `config.json` 的 `launcher` 数组里，一条一项：`path` 是程序 / 文件夹 / 网址（网址会自动补 `https://`），`action` 表示浮屿动作（此时不需要 `path`），`name` 是显示名，`icon` 可选。
 
 ### 截图 / 贴图
 
@@ -90,6 +100,8 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 滚轮在收起态上循环切换时钟 / 小形象 / 正在播放；字幕页里滚轮上翻看之前的句子，右下角「回到最新」跳回。
 
+主页底部启动器：点末尾「＋」添加程序 / 文件夹 / 网址 / 浮屿动作，右键某一格改名、换图标、上移、下移、移除。
+
 ---
 
 ## 配置
@@ -114,13 +126,20 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
   "apps": { "restore_hotkey": { "qq.exe": "Ctrl+Alt+Z",
                                 "weixin.exe": "Ctrl+Alt+W", "wechat.exe": "Ctrl+Alt+W" } },
   "island": { "theme": "auto", "expand_mode": "hover", "compact_view": "clock",
-              "position": "free", "autostart": false }
+              "position": "free", "autostart": false },
+  "launcher": [
+    { "name": "文件资源管理器", "path": "C:/Windows/explorer.exe" },
+    { "name": "翻译剪贴板", "action": "translate" },
+    { "name": "GitHub", "path": "https://github.com" }
+  ]
 }
 ```
 
 `island.position` 就是设置页「外观 → 位置固定」：`free` 自由拖动（拖到哪记到哪，落在 `island.edge` + `island.pos`），`top` / `bottom` / `left` / `right` 分别钉在中上、中下、中左、中右，此时位置由它决定、`edge` / `pos` 不再生效，岛也不能拖动。设置页里这一项和「自动轮换」一样是滑块，不是下拉框。
 
 `apps.restore_hotkey` 是消息页点击时用的「显示窗口」热键：浮屿先找已经可见的窗口直接切过去，找不到就模拟发这个热键，让应用自己把面板展开（托盘里收着的也能唤出来）。QQ 默认 `Ctrl+Alt+Z`、微信默认 `Ctrl+Alt+W`；如果你在应用里改过，这里改成一样的即可。
+
+`launcher` 是主页底部那条启动器，一条一项：`path` 程序 / 文件夹 / 网址，`name` 显示名，`icon` 可选（图标图片或另一个程序的路径），`action` 表示浮屿动作（`translate` / `snip` / `clipboard` / `messages` / `usage` / `settings`，此时不用写 `path`）。界面上点「＋」和右键就能改，手改完右键 → 重新加载配置。
 
 ### 需要额外配的
 
