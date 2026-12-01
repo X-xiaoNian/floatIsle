@@ -83,6 +83,13 @@ class Actions(QtCore.QObject):
         except Exception:      # noqa: BLE001
             traceback.print_exc()
 
+    def pin_clip(self, item: dict):
+        """把剪贴板里的一条内容钉到屏幕上（剪贴板页那个图钉按钮走这里）。"""
+        try:
+            self._snip().pin_clip(item)
+        except Exception:      # noqa: BLE001
+            traceback.print_exc()
+
 
 def _G():
     from .ui.theme import G
@@ -724,6 +731,12 @@ def main():
                 s.stop()
             except Exception as e:  # noqa: BLE001
                 crash.warn(f"{type(s).__name__}.stop 失败：{e}")
+        try:
+            snip = getattr(ctx, "snip", None)
+            if snip is not None:
+                snip.stop_longshot()
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"停止长截图失败：{e}")
         try:
             cfg.save()
         except Exception as e:  # noqa: BLE001

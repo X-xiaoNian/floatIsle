@@ -7,8 +7,10 @@
 交互（对齐 Snipaste 的手感）：
 - 按下拖动 = 新选区；松手后出现工具条，可以直接标注；
 - 选区内拖动 = 移动选区，边缘 / 角点拖动 = 改大小；
-- Enter / Ctrl+C = 复制，Ctrl+S = 保存，Ctrl+T = 贴图，Ctrl+Z = 撤销一笔，Esc / 右键 = 退出；
-- 工具条上：选择、矩形、椭圆、箭头、画笔、马赛克、文字、撤销、贴图、复制、保存、关闭。
+- Enter / 确认 = 交付（默认复制，config: snip.auto_copy），Ctrl+S = 保存，Ctrl+T = 贴图，
+  Ctrl+L = 长截图，Ctrl+Z = 撤销一笔，Esc / 右键 = 退出；
+- 工具条上：左端显示当前功能名，然后是选择、矩形、椭圆、箭头、画笔、马赛克、文字、
+  撤销、贴图、保存、长截图、关闭、确认。
 
 内存约定：会话结束把桌面位图引用置空并销毁窗口，后台不留任何缓存；标注全是矢量。
 """
@@ -23,7 +25,14 @@ from . import annotate, capture
 Qt = QtCore.Qt
 HANDLE = 8.0             # 控制点热区（逻辑像素）
 BADGE_BG = QtGui.QColor(15, 15, 18, 225)
-TOOLBAR_BG = QtGui.QColor(26, 26, 30, 242)
+# 工具条固定走浅色：它浮在别人的界面截图上，深色块在浅色网页里像一块补丁；
+# 浅色毛玻璃跟系统截图工具一致，也不受岛自身主题影响
+TOOLBAR_BG = QtGui.QColor(250, 250, 253, 240)
+TOOLBAR_LINE = QtGui.QColor(18, 20, 26, 34)      # 外描边
+TOOLBAR_INK = QtGui.QColor(26, 28, 34, 236)      # 图标 / 主文案
+TOOLBAR_INK2 = QtGui.QColor(26, 28, 34, 132)     # 次要文案
+TOOLBAR_HOT = QtGui.QColor(18, 20, 26, 26)       # 悬停底色
+TOOLBAR_SEP = QtGui.QColor(18, 20, 26, 40)       # 分隔线
 ACCENT = QtGui.QColor(annotate.ACCENT)
 
 
@@ -297,7 +306,7 @@ class Overlay(QtWidgets.QWidget):
 
     def mouseDoubleClickEvent(self, e: QtGui.QMouseEvent):
         if e.button() == Qt.MouseButton.LeftButton and self.sel_rect().contains(e.position()):
-            self.session.act("copy")
+            self.session.act("confirm")
 
     def _resize(self, name: str, origin: QtCore.QRectF, pos: QtCore.QPointF) -> QtCore.QRectF:
         r = QtCore.QRectF(origin)
@@ -377,13 +386,15 @@ class Overlay(QtWidgets.QWidget):
         if k == Qt.Key.Key_Escape:
             self.session.close()
         elif k in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.session.act("copy" if cfg.get("snip.auto_copy", True) else "pin")
+            self.session.act("confirm")
         elif ctrl and k == Qt.Key.Key_C:
             self.session.act("copy")
         elif ctrl and k == Qt.Key.Key_S:
             self.session.act("save")
         elif ctrl and k == Qt.Key.Key_T:
             self.session.act("pin")
+        elif ctrl and k == Qt.Key.Key_L:
+            self.session.act("longshot")
         elif ctrl and k == Qt.Key.Key_Z:
             self.session.act("undo")
         else:
@@ -398,11 +409,14 @@ class _Btn(QtWidgets.QWidget):
     """工具条按钮：自绘图标（图形工具用矢量画，动作按钮用 Fluent 图标字体）。"""
     clicked = QtCore.Signal()
 
-    def __init__(self, kind: str, tip: str):
+    def __init__(self, kind: str, tip: str, primary: bool = False):
         super().__init__(None)
         self.kind = kind
+        self.tip = tip
+        self.primary = primary
         self.hover = False
         self.on = False
+        self.on_hover = None
         self.setFixedSize(30, 30)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip(tip)
@@ -410,10 +424,14 @@ class _Btn(QtWidgets.QWidget):
 
     def enterEvent(self, e):
         self.hover = True
+        if self.on_hover is not None:
+            self.on_hover(self.kind)
         self.update()
 
     def leaveEvent(self, e):
         self.hover = False
+        if self.on_hover is not None:
+            self.on_hover(None)
         self.update()
 
     def mouseReleaseEvent(self, e):
@@ -424,22 +442,32 @@ class _Btn(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        if self.primary:
+            # 确认是主按钮：一直是实心红，悬停只是亮一点，别把「这里是主操作」的信号弄丢
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(ACCENT.lighter(112) if self.hover else ACCENT)
+            p.drawRoundedRect(r, 8, 8)
+            paint_icon(p, self.kind, r.center(), QtGui.QColor(255, 255, 255, 240))
+            return
         if self.on:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(ACCENT)
             p.drawRoundedRect(r, 8, 8)
-        elif self.hover:
+            paint_icon(p, self.kind, r.center(), QtGui.QColor(255, 255, 255, 240))
+            return
+        if self.hover:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QtGui.QColor(255, 255, 255, 34))
+            p.setBrush(TOOLBAR_HOT)
             p.drawRoundedRect(r, 8, 8)
-        paint_icon(p, self.kind, r.center())
+        paint_icon(p, self.kind, r.center(), TOOLBAR_INK)
 
 
-GLYPHS = {"undo": G.UNDO, "pin": G.PIN, "copy": G.COPY, "save": G.SAVE, "close": G.CLOSE}
+GLYPHS = {"undo": G.UNDO, "pin": G.PIN, "confirm": G.CHECK, "save": G.SAVE, "close": G.CLOSE}
 
 
-def paint_icon(p: QtGui.QPainter, kind: str, c: QtCore.QPointF):
-    white = QtGui.QColor(255, 255, 255, 236)
+def paint_icon(p: QtGui.QPainter, kind: str, c: QtCore.QPointF,
+               ink: QtGui.QColor | None = None):
+    white = ink or TOOLBAR_INK
     if kind in GLYPHS:
         p.setFont(icon_font(14))
         p.setPen(white)
@@ -479,7 +507,7 @@ def paint_icon(p: QtGui.QPainter, kind: str, c: QtCore.QPointF):
             for j in range(2):
                 if (i + j) % 2 == 0:
                     p.drawRect(QtCore.QRectF(c.x() - 6 + i * 4, c.y() - 4 + j * 4, 3.4, 3.4))
-        p.setBrush(QtGui.QColor(255, 255, 255, 90))
+        p.setBrush(QtGui.QColor(white.red(), white.green(), white.blue(), 90))
         for i in range(3):
             for j in range(2):
                 if (i + j) % 2 == 1:
@@ -489,6 +517,18 @@ def paint_icon(p: QtGui.QPainter, kind: str, c: QtCore.QPointF):
         p.setFont(f)
         p.setPen(white)
         p.drawText(QtCore.QRectF(c.x() - 9, c.y() - 9, 18, 18), Qt.AlignmentFlag.AlignCenter, "A")
+    elif kind == "longshot":
+        # 一条竖线 + 向下的箭头，示意「往下接长」
+        p.setPen(QtGui.QPen(white, 2.0))
+        p.drawLine(QtCore.QPointF(c.x() - 5, c.y() - 7), QtCore.QPointF(c.x() - 5, c.y() + 7))
+        p.drawLine(QtCore.QPointF(c.x() + 1, c.y() - 7), QtCore.QPointF(c.x() + 1, c.y() + 1))
+        p.setPen(QtGui.QPen(white, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QtCore.QPointF(c.x() + 1, c.y() - 3), QtCore.QPointF(c.x() + 1, c.y() + 7))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(white)
+        p.drawPolygon(QtGui.QPolygonF([
+            QtCore.QPointF(c.x() + 1, c.y() + 8), QtCore.QPointF(c.x() - 2.6, c.y() + 3.4),
+            QtCore.QPointF(c.x() + 4.6, c.y() + 3.4)]))
 
 
 class _Sep(QtWidgets.QWidget):
@@ -498,8 +538,53 @@ class _Sep(QtWidgets.QWidget):
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
-        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 36), 1))
+        p.setPen(QtGui.QPen(TOOLBAR_SEP, 1))
         p.drawLine(4, 3, 4, 17)
+
+
+class _Title(QtWidgets.QWidget):
+    """工具条左端的功能名：告诉用户「现在这一排是在干什么」。"""
+
+    def __init__(self):
+        super().__init__(None)
+        self.text = ""
+        self.hint = ""
+        self._w = 0
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def measure(self, text: str, hint: str = "") -> int:
+        f = ui_font(11)
+        fm = QtGui.QFontMetrics(f)
+        return fm.horizontalAdvance(text) + (fm.horizontalAdvance(hint) + 6 if hint else 0) + 10
+
+    def reserve(self, width: int):
+        """固定宽度：悬停换文案时工具条不会左右跳。"""
+        self._w = max(0, int(width))
+        self.setFixedSize(max(28, self._w), 22)
+
+    def set_text(self, text: str, hint: str = ""):
+        if text == self.text and hint == self.hint:
+            return
+        self.text, self.hint = text, hint
+        if not self._w:
+            self.setFixedSize(max(28, self.measure(text, hint)), 22)
+        self.update()
+
+    def paintEvent(self, e):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        f = ui_font(11)
+        p.setFont(f)
+        fm = QtGui.QFontMetrics(f)
+        r = QtCore.QRectF(self.rect())
+        p.setPen(TOOLBAR_INK)
+        p.drawText(QtCore.QRectF(r.left() + 4, r.top(), fm.horizontalAdvance(self.text) + 2, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text)
+        if self.hint:
+            p.setPen(TOOLBAR_INK2)
+            x = r.left() + 4 + fm.horizontalAdvance(self.text) + 6
+            p.drawText(QtCore.QRectF(x, r.top(), r.right() - x, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.hint)
 
 
 class Toolbar(QtWidgets.QWidget):
@@ -507,8 +592,12 @@ class Toolbar(QtWidgets.QWidget):
 
     TOOLS = (("select", "选择"), ("rect", "矩形"), ("ellipse", "椭圆"), ("arrow", "箭头"),
              ("pen", "画笔"), ("mosaic", "马赛克"), ("text", "文字"))
-    ACTIONS = (("undo", "撤销 (Ctrl+Z)"), ("pin", "贴图 (Ctrl+T)"), ("copy", "复制 (Enter)"),
-               ("save", "保存 (Ctrl+S)"), ("close", "关闭 (Esc)"))
+    ACTIONS = (("undo", "撤销 (Ctrl+Z)"), ("pin", "贴图 (Ctrl+T)"), ("save", "保存 (Ctrl+S)"),
+               ("longshot", "长截图 (Ctrl+L)"), ("close", "关闭 (Esc)"), ("confirm", "确认 (Enter)"))
+    HINTS = {"select": "整屏", "rect": "拖出矩形", "ellipse": "拖出椭圆", "arrow": "拖出箭头",
+             "pen": "按住画线", "mosaic": "涂掉隐私", "text": "点一下输入",
+             "longshot": "滚动拼接", "pin": "钉在屏幕上", "save": "存成 PNG",
+             "close": "放弃这次截图", "undo": "", "confirm": "交付并退出"}
 
     def __init__(self, session: "SnipSession"):
         super().__init__(None)
@@ -520,32 +609,54 @@ class Toolbar(QtWidgets.QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.buttons: dict[str, _Btn] = {}
         lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(7, 5, 7, 5)
+        lay.setContentsMargins(9, 5, 7, 5)
         lay.setSpacing(1)
+        self.title = _Title()
+        lay.addWidget(self.title)
+        lay.addWidget(_Sep())
         for name, tip in self.TOOLS:
             b = _Btn(name, tip)
             b.clicked.connect(lambda n=name: self.session.set_tool(n))
+            b.on_hover = self._hover_tip
             lay.addWidget(b)
             self.buttons[name] = b
         lay.addWidget(_Sep())
         for name, tip in self.ACTIONS:
-            b = _Btn(name, tip)
+            b = _Btn(name, tip, primary=name == "confirm")
             b.clicked.connect(lambda n=name: self.session.act(n))
+            b.on_hover = self._hover_tip
             lay.addWidget(b)
             self.buttons[name] = b
+        # 功能名区域按最宽的一对「名字 + 提示」留够位置，悬停切换时不带着整条工具条抖
+        widest = max(self.title.measure(self._label(n), self.HINTS.get(n, ""))
+                     for n, _ in self.TOOLS + self.ACTIONS)
+        self.title.reserve(widest)
         self.adjustSize()
         self.set_tool("select")
+
+    def _hover_tip(self, kind: str | None):
+        name = kind or self.session.tool
+        self.title.set_text(self._label(name), self.HINTS.get(name, ""))
+
+    @classmethod
+    def _label(cls, name: str) -> str:
+        for key, tip in cls.TOOLS + cls.ACTIONS:
+            if key == name:
+                return tip.split(" ")[0]
+        return "选择"
 
     def set_tool(self, name: str):
         for key, b in self.buttons.items():
             b.on = key == name and key in {n for n, _ in self.TOOLS}
             b.update()
+        self.title.set_text(self._label(name), self.HINTS.get(name, ""))
+        self.adjustSize()
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 34), 1))
+        p.setPen(QtGui.QPen(TOOLBAR_LINE, 1))
         p.setBrush(TOOLBAR_BG)
         p.drawRoundedRect(r, 13, 13)
 
@@ -667,6 +778,9 @@ class SnipSession:
         if name == "close":
             self.close()
             return
+        if name == "confirm":
+            # 确认 = 按 config 交付：默认复制，关掉 snip.auto_copy 就贴图（和老的 Enter 一致）
+            name = "copy" if cfg.get("snip.auto_copy", True) else "pin"
         ov = self.active
         if ov is None or ov.sel_rect().isEmpty():
             if name in ("copy", "save", "pin"):
@@ -674,7 +788,18 @@ class SnipSession:
                     ov.update()
             return
         r = ov.sel_rect()
-        if r.width() * ov.dpr < 2 or r.height() * ov.dpr < 2:
+        need = 16 if name == "longshot" else 2
+        if r.width() * ov.dpr < need or r.height() * ov.dpr < need:
+            if name == "longshot":
+                self.service.toast("长截图需要更大的选区")
+            return
+        if name == "longshot":
+            # 长截图要在覆盖层关掉、前台窗口回来之后才能开始滚
+            rect = self.crop_rect()
+            geo = self.selection_global()
+            dpr = ov.dpr
+            self.close()
+            self.service.start_longshot(rect, geo, dpr)
             return
         img = self.render()
         geo = self.selection_global()

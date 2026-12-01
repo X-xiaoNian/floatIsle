@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""截图服务：入口 + 交付（复制 / 保存 / 贴图）+ 贴图窗口的生命周期。
+"""截图服务：入口 + 交付（确认 / 复制 / 保存 / 贴图 / 长截图）+ 贴图窗口的生命周期。
 
 按需导入：app 只在第一次按截图键 / 点菜单时才 import 这个包，所以平时不用的用户
 不会为它付出任何常驻内存；用过之后 SnipService 只留几个空列表，不缓存位图。
@@ -14,7 +14,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.bg import run_bg
 from ..core.config import DATA_DIR, cfg, expand
-from ..ui.theme import G
+from ..ui.theme import G, ui_font
 from .filing import save_png, unique_path
 
 Qt = QtCore.Qt
@@ -41,6 +41,57 @@ def empty_working_set() -> bool:
         return False
 
 
+def clip_image(item: dict, width: int = 520, max_lines: int = 24) -> QtGui.QImage | None:
+    """把一条剪贴板记录变成一张可以贴到屏幕上的图（图片走原文件，文本画成卡片）。"""
+    if not isinstance(item, dict):
+        return None
+    path = str(item.get("image_path") or "")
+    if item.get("kind") == "image" and path:
+        img = QtGui.QImage(path)
+        if not img.isNull():
+            return img
+    th = item.get("thumb")
+    if isinstance(th, QtGui.QImage) and not th.isNull():
+        return th
+    text = " ".join(str(item.get("text") or "").split())
+    if not text:
+        return None
+    pad, rad = 18, 14
+    f = ui_font(12.5)
+    fm = QtGui.QFontMetrics(f)
+    body_w = max(80, int(width) - pad * 2)
+    lines: list[str] = []
+    cur = ""
+    for ch in text:
+        if fm.horizontalAdvance(cur + ch) > body_w:
+            lines.append(cur)
+            cur = ch
+            if len(lines) >= max_lines:
+                break
+        else:
+            cur += ch
+    if len(lines) < max_lines and cur:
+        lines.append(cur)
+    if len(lines) >= max_lines and len("".join(lines)) < len(text):
+        lines[-1] = fm.elidedText(lines[-1] + "…", Qt.TextElideMode.ElideRight, body_w)
+    lh = fm.lineSpacing()
+    h = pad * 2 + lh * max(1, len(lines))
+    img = QtGui.QImage(int(width), int(h), QtGui.QImage.Format.Format_RGB32)
+    img.fill(QtGui.QColor(252, 252, 254))
+    p = QtGui.QPainter(img)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    p.setPen(QtGui.QPen(QtGui.QColor(18, 20, 26, 30), 1))
+    p.setBrush(QtGui.QColor(252, 252, 254))
+    p.drawRoundedRect(QtCore.QRectF(0.5, 0.5, width - 1, h - 1), rad, rad)
+    p.setFont(f)
+    p.setPen(QtGui.QColor(26, 28, 34, 236))
+    for i, line in enumerate(lines[:max_lines]):
+        p.drawText(QtCore.QRectF(pad, pad + i * lh, body_w, lh),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, line)
+    p.end()
+    return img
+
+
 class SnipService(QtCore.QObject):
     def __init__(self, ctx):
         super().__init__()
@@ -48,6 +99,7 @@ class SnipService(QtCore.QObject):
         self._session = None
         self._pins: list = []
         self._grab = None
+        self._long = None
 
     # -------------------------------------------------- 入口
     def start(self):
@@ -82,6 +134,42 @@ class SnipService(QtCore.QObject):
                    on_done=lambda p: self.toast(f"已保存 {Path(p).name}"),
                    on_error=lambda ex: self.toast("保存失败", str(ex)))
 
+    # -------------------------------------------------- 长截图
+    def start_longshot(self, rect: QtCore.QRect, geo: QtCore.QRectF, dpr: float) -> bool:
+        """选区确认后进入滚动拼接：覆盖层已经关掉，前台窗口也回来了，这里只管滚。"""
+        if self._long is not None:
+            self.toast("已有一次长截图在进行")
+            return False
+        try:
+            from .longshot import LongShot
+            job = LongShot(self, rect, geo, dpr)
+        except Exception as e:      # noqa: BLE001
+            traceback.print_exc()
+            self.toast("长截图失败", str(e))
+            return False
+        self._long = job
+        job.start()
+        return True
+
+    def longshot_finished(self, job):
+        if self._long is job:
+            self._long = None
+        self.schedule_trim()
+
+    def stop_longshot(self):
+        """程序退出 / 关贴图时把还在滚的长截图收掉，别留一个孤立的 HUD。"""
+        job = self._long
+        self._long = None
+        if job is not None:
+            try:
+                job.stop()
+            except RuntimeError:
+                pass
+
+    def deliver_long(self, img: QtGui.QImage):
+        from .longshot import deliver
+        deliver(self, img)
+
     # -------------------------------------------------- 保存
     def save_dir(self) -> Path:
         raw = str(cfg.get("snip.save_dir") or "").strip()
@@ -95,6 +183,38 @@ class SnipService(QtCore.QObject):
 
     def next_path(self) -> Path:
         return unique_path(self.save_dir())
+
+    # -------------------------------------------------- 剪贴板 → 钉到屏幕上
+    def pin_clip(self, item: dict) -> bool:
+        """把剪贴板里的一条内容钉到屏幕上（图片直接用，文本渲染成一张卡片图）。"""
+        if not item:
+            return False
+        img = clip_image(item)
+        if img is None or img.isNull():
+            self.toast("没法钉到屏幕上", "这条内容已经被清理掉了")
+            return False
+        dpr = 1.0
+        scr = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or QtGui.QGuiApplication.primaryScreen()
+        if scr is not None:
+            dpr = float(scr.devicePixelRatio() or 1.0)
+        # 逻辑尺寸 = 物理像素 / dpr；钉之前按「不超过屏幕 2/3」再收一次
+        w = max(60.0, img.width() / dpr)
+        h = max(40.0, img.height() / dpr)
+        if scr is not None:
+            g = scr.availableGeometry()
+            cap = min(g.width() * 0.66, g.height() * 0.8)
+            if max(w, h) > cap:
+                k = cap / max(w, h)
+                w, h = max(60.0, w * k), max(40.0, h * k)
+        pos = QtGui.QCursor.pos()
+        geo = QtCore.QRectF(pos.x() - w / 2, pos.y() - h / 2, w, h)
+        if scr is not None:
+            g = scr.availableGeometry()
+            x = min(max(geo.x(), g.left() + 8), g.right() - w - 8)
+            y = min(max(geo.y(), g.top() + 8), g.bottom() - h - 8)
+            geo.moveTo(x, y)
+        self.add_pin(img, geo, dpr)
+        return True
 
     # -------------------------------------------------- 贴图
     def add_pin(self, img: QtGui.QImage, geo: QtCore.QRectF, dpr: float):

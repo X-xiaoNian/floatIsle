@@ -20,8 +20,9 @@ Qt = QtCore.Qt
 
 
 class ClipRow(Hoverable):
-    """一条剪贴板记录：点击复制；右侧图钉（置顶）和 X（删除）。"""
-    pin_toggled = QtCore.Signal()
+    """一条剪贴板记录：点击复制；右侧「置顶 / 钉到屏幕上 / 删除」三个按钮。"""
+    pin_toggled = QtCore.Signal()       # 置顶排序
+    screen_clicked = QtCore.Signal()    # 把这条内容钉到屏幕上
     delete_clicked = QtCore.Signal()
 
     def __init__(self, item: dict, parent=None):
@@ -31,6 +32,7 @@ class ClipRow(Hoverable):
         th = item.get("thumb")
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
         self.setMinimumHeight(150)
+        self.setToolTip("点击复制 · ↑ 置顶 · 图钉 钉到屏幕上 · × 删除")
 
     def resizeEvent(self, e):
         # 接近正方形：高度跟随宽度
@@ -40,22 +42,35 @@ class ClipRow(Hoverable):
         self.setMouseTracking(True)
         self._hot = None
 
-    def _pin_rect(self):
+    def _top_rect(self):
+        return QtCore.QRectF(self.width() - 96, self.height() - 34, 26, 26)
+
+    def _screen_rect(self):
         return QtCore.QRectF(self.width() - 66, self.height() - 34, 26, 26)
 
     def _del_rect(self):
         return QtCore.QRectF(self.width() - 36, self.height() - 34, 26, 26)
 
     def mouseMoveEvent(self, e):
-        hot = "pin" if self._pin_rect().contains(e.position()) else "del" if self._del_rect().contains(e.position()) else None
+        if self._top_rect().contains(e.position()):
+            hot = "top"
+        elif self._screen_rect().contains(e.position()):
+            hot = "screen"
+        elif self._del_rect().contains(e.position()):
+            hot = "del"
+        else:
+            hot = None
         if hot != self._hot:
             self._hot = hot
             self.update()
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
-            if self._pin_rect().contains(e.position()):
+            if self._top_rect().contains(e.position()):
                 self.pin_toggled.emit()
+                return
+            if self._screen_rect().contains(e.position()):
+                self.screen_clicked.emit()
                 return
             if self._del_rect().contains(e.position()):
                 self.delete_clicked.emit()
@@ -83,6 +98,15 @@ class ClipRow(Hoverable):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.active_pill() if self.flash else theme.card(0.75 + 0.8 * self._hover.x))
         p.drawRoundedRect(r, 18, 18)
+        pinned = bool(self.item.get("pinned"))
+        if pinned:
+            # 置顶的行在左边留一条强调色竖条，并描一圈浅边：一眼能和普通行区分开
+            p.setBrush(theme.accent)
+            p.drawRoundedRect(QtCore.QRectF(r.x() + 5, r.y() + 16, 3, r.height() - 32), 1.5, 1.5)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QtGui.QPen(theme.accent, 1.4))
+            p.drawRoundedRect(r.adjusted(0.7, 0.7, -0.7, -0.7), 18, 18)
+            p.setPen(Qt.PenStyle.NoPen)
         body = QtCore.QRectF(r.x() + 12, r.y() + 12, r.width() - 24, r.height() - 48)
         if self.flash:
             p.setFont(ui_font(14, W.DemiBold))
@@ -124,20 +148,22 @@ class ClipRow(Hoverable):
             for i, line in enumerate(out[:lines]):
                 p.drawText(QtCore.QRectF(body.x(), body.y() + i * fm.lineSpacing(), body.width(), fm.lineSpacing()),
                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, line)
-        # 底栏：时间 · 置顶 · 删除
+        # 底栏：时间 · 置顶 · 钉到屏幕上 · 删除
         p.setFont(ui_font(10.5, num=True))
         p.setPen(theme.text3())
         p.drawText(QtCore.QRectF(r.x() + 14, r.bottom() - 34, 80, 30), Qt.AlignmentFlag.AlignVCenter,
                    time.strftime("%H:%M", time.localtime(self.item.get("time", 0))))
-        pinned = self.item.get("pinned")
-        for rect, glyph, hot, base in ((self._pin_rect(), G.PIN if pinned else G.UNPIN, self._hot == "pin", 0.9 if pinned else 0.4),
-                                       (self._del_rect(), G.CLOSE, self._hot == "del", 0.4)):
+        top_ink = theme.accent if pinned else theme.text(0.34)
+        buttons = ((self._top_rect(), G.UP, self._hot == "top", top_ink),
+                   (self._screen_rect(), G.PIN, self._hot == "screen", theme.text(0.44)),
+                   (self._del_rect(), G.CLOSE, self._hot == "del", theme.text(0.44)))
+        for rect, glyph, hot, ink in buttons:
             if hot:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(theme.hover())
                 p.drawEllipse(rect)
             p.setFont(icon_font(11))
-            p.setPen(theme.text(1.0 if hot else base))
+            p.setPen(theme.text(1.0) if hot else ink)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, glyph)
 
 
@@ -184,6 +210,7 @@ class ClipboardPage(Page):
             iid = item["id"]
             row.clicked.connect(lambda iid=iid, row=row: self._copy(iid, row))
             row.pin_toggled.connect(lambda iid=iid, it=item: self.ctx.clipboard.pin(iid, not it.get("pinned")))
+            row.screen_clicked.connect(lambda it=item: self.ctx.actions.pin_clip(it))
             row.delete_clicked.connect(lambda iid=iid: self.ctx.clipboard.remove(iid))
             self.list.addWidget(row, n // 2, n % 2)
             if self._just and self._just[0] == iid and time.monotonic() - self._just[1] < 0.9:
