@@ -408,8 +408,9 @@ def main():
 
     def on_mail(m):
         cnt = int(m.get("count") or 1)
+        subj = m.get("subject") or ""
         ctx.notify._emit({"kind": "mail", "name": "邮件", "source": "imap", "time": time.time(),
-                          "sender": m.get("sender") or "", "body": m.get("subject") or "",
+                          "sender": m.get("sender") or "", "subject": subj, "body": subj,
                           "count": cnt, "uid": m.get("uid"), "uidvalidity": m.get("uidvalidity"),
                           "account": m.get("user") or ""})
     ctx.mailcheck.new_mail.connect(on_mail)

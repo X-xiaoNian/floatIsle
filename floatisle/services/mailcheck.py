@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """不打开邮件客户端也能收到新邮件提醒：直接用 IMAP 查收件箱。
 
-- 账户来源：config.json 的 mail.imap（列表），或设置页填的 mail.host/port/user/password 单账户；
-  列表为空时首次运行会尝试从 Thunderbird 的 prefs.js 导入服务器与用户名（Thunderbird 不保存可读密码）；
+- 账户来源：config.json 的 mail.imap（**列表，可同时配多个账户**，QQ / 163 / Gmail 并存）；
+  列表为空时才回退设置页旧版那套 mail.host/port/user/password 单账户字段；
+  仍为空时首次运行会尝试从 Thunderbird 的 prefs.js 导入服务器与用户名（Thunderbird 不保存可读密码）；
 - 每个账户需要填授权码 / 应用专用密码（password）后才会检查；
 - 只取新邮件的发件人与标题（BODY.PEEK，不会把邮件标成已读），不取正文；
 - 已读到的 UID 记在 data/mail_seen.json（含 UIDVALIDITY），重启不会重复提醒；
@@ -22,14 +23,27 @@ import traceback
 import psutil
 from PySide6 import QtCore
 
+from ..core import crash
 from ..core.bg import run_bg, ui
 from ..core.config import DATA_DIR, cfg
-from .notify import mail_host, thunderbird_profile
+from .notify import MAIL_PROVIDERS, mail_host, provider_of as mail_provider_of, thunderbird_profile
 
 SEEN_PATH = DATA_DIR / "mail_seen.json"
 MAX_NEW = 20          # 一轮最多提醒几条，避免首次接入时刷屏
 
 _ = (time, traceback)
+
+
+def host_for(user: str, provider: str | None = None) -> str:
+    """账户没写 host 时推一台服务器：这一行选的类型 > 账号域名 > 全局默认。
+
+    行内类型是用户点出来的，优先级最高——选「163 邮箱」就该连 imap.163.com，
+    哪怕账号写成 `x@qq.com`；没选（空串）才按域名猜；域名也认不出才退全局默认。
+    """
+    kind = str(provider or "").strip().lower()
+    if kind in MAIL_PROVIDERS:
+        return MAIL_PROVIDERS[kind]["host"]
+    return mail_host(user)
 
 
 def thunderbird_accounts() -> list[dict]:
@@ -103,39 +117,93 @@ class MailCheckService(QtCore.QObject):
             pass
 
     # ---------- 生命周期 ----------
+    @staticmethod
+    def interval_s() -> int:
+        """当前生效的检查间隔（秒）。下限 30，配置缺失按 120。"""
+        try:
+            sec = int(cfg.get("mail.interval_s") or 120)
+        except (TypeError, ValueError):
+            sec = 120
+        return max(30, sec)
+
     def start(self):
         if not cfg.get("mail.imap"):
             accts = thunderbird_accounts()
             if accts:
                 cfg.set("mail.imap", accts)
-        sec = max(30, int(cfg.get("mail.interval_s") or 120))
-        self._timer.start(sec * 1000)
+        self._timer.start(self.interval_s() * 1000)
         QtCore.QTimer.singleShot(8000, self.check)
+
+    def rearm(self):
+        """设置页改了检查间隔后立刻生效：重设 QTimer 周期，并马上查一次。
+
+        QTimer 的周期只在 start() 里算过一次，改配置不会自己重算；
+        不调这个方法就得重启整个浮屿才能让新间隔生效。
+        """
+        self._timer.start(self.interval_s() * 1000)
+        self.check()
 
     def stop(self):
         self._timer.stop()
 
     def _accounts(self) -> list[dict]:
-        out = [a for a in (cfg.get("mail.imap") or [])
-               if isinstance(a, dict) and a.get("enabled", True) and a.get("password")]
-        if not out:
-            # 设置页填的单账户（没有走 Thunderbird 导入时的常用路径）
-            host = str(cfg.get("mail.host") or "").strip()
-            user = str(cfg.get("mail.user") or "").strip()
-            pwd = str(cfg.get("mail.password") or "").strip()
-            if not host:
-                # 服务器留空就按选中的邮箱类型取默认（QQ / 163 / Gmail）
-                host = mail_host(user) if user else ""
-            if host and user and pwd and cfg.get("mail.enabled", True):
-                out.append({"host": host, "port": int(cfg.get("mail.port") or 993),
-                            "user": user, "password": pwd, "enabled": True})
-        return out
+        """当前要检查的账户：mail.imap 列表优先，列表为空时才回退单账户字段。
+
+        列表里的每一项都会被补齐 host / port / provider：host 留空就按这一行选的类型
+        （没选再看账号域名）推默认服务器，所以界面里只填账号和授权码也能用。
+        """
+        raw = cfg.get("mail.imap") or []
+        if isinstance(raw, list) and raw:
+            out = []
+            for a in raw:
+                if not isinstance(a, dict) or not a.get("enabled", True):
+                    continue
+                user = str(a.get("user") or "").strip()
+                pwd = str(a.get("password") or "").strip()
+                if not user or not pwd:
+                    continue
+                host = str(a.get("host") or "").strip() or self._host_for(user, a.get("provider"))
+                if not host:
+                    continue
+                try:
+                    port = int(a.get("port") or 993)
+                except (TypeError, ValueError):
+                    port = 993
+                out.append({"host": host, "port": port, "user": user, "password": pwd,
+                            "provider": str(a.get("provider") or "") or mail_provider_of(user),
+                            "enabled": True, "from_tb": bool(a.get("from_tb"))})
+            return out
+        # 兼容旧配置：列表为空时才用设置页那套单账户字段
+        host = str(cfg.get("mail.host") or "").strip()
+        user = str(cfg.get("mail.user") or "").strip()
+        pwd = str(cfg.get("mail.password") or "").strip()
+        if not host:
+            host = mail_host(user) if user else ""
+        if host and user and pwd and cfg.get("mail.enabled", True):
+            return [{"host": host, "port": int(cfg.get("mail.port") or 993),
+                     "user": user, "password": pwd,
+                     "provider": mail_provider_of(user), "enabled": True, "from_tb": False}]
+        return []
+
+    @staticmethod
+    def _host_for(user: str, provider: str | None = None) -> str:
+        """向后兼容的薄封装，推服务器规则只在模块级 `host_for()` 一处。"""
+        return host_for(user, provider)
 
     def account_summary(self) -> str:
         """给设置页显示一行状态。"""
-        if not self._accounts():
-            return "未配置"
-        return "、".join(a["user"] for a in self._accounts())
+        rows = cfg.get("mail.imap") or []
+        total = len([a for a in rows if isinstance(a, dict) and a.get("enabled", True)]) if isinstance(
+            rows, list) else 0
+        ready = self._accounts()
+        if ready:
+            text = "、".join(a["user"] for a in ready)
+            if total > len(ready):
+                text += f"（另有 {total - len(ready)} 个待填授权码）"
+            return text
+        if total:
+            return f"{total} 个账户待填授权码"
+        return "未配置"
 
     def check(self):
         accts = self._accounts()
@@ -227,6 +295,7 @@ class MailCheckService(QtCore.QObject):
             try:
                 out.append((a, self._fetch_new(a)))
             except Exception as e:  # noqa: BLE001
+                crash.warn(f"IMAP 检查失败 {a.get('host')}: {type(e).__name__}: {str(e)[:80]}")
                 print(f"IMAP 检查失败 {a.get('host')}: {str(e)[:80]}")
                 out.append((a, None))
         return out
@@ -239,14 +308,22 @@ class MailCheckService(QtCore.QObject):
             if r is None:
                 continue
             user = a["user"]
+            prev = int((self._seen.get(user) or {}).get("last_uid") or 0)
             self._seen[user] = {"uidvalidity": r["uidvalidity"], "last_uid": r["max_uid"]}
             changed = True
             if r["baseline"] or not r["items"]:
+                # 有新 UID 却没取到邮件头：水位照样推进，但这一封从此不会再提醒。
+                # 静默丢信最难查，留一行日志。
+                if not r["baseline"] and r["max_uid"] > prev:
+                    crash.warn(f"IMAP 有新邮件但没取到头部 {user}: "
+                               f"uid {prev + 1}..{r['max_uid']} 已跳过")
                 continue
             if tb and a.get("from_tb"):
                 continue      # Thunderbird 自己会提醒，别重复
             items = r["items"]
             first = items[-1]
+            crash.note(f"IMAP {user}: 新邮件 {len(items)} 封 "
+                       f"uid={first.get('uid')} subject={first.get('subject', '')[:60]!r}")
             self.new_mail.emit({"user": user, "count": len(items),
                                 "sender": first.get("sender", ""),
                                 "subject": first.get("subject", ""),

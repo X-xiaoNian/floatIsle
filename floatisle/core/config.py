@@ -15,7 +15,7 @@ CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
-CONFIG_VERSION = 1              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
+CONFIG_VERSION = 2              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
 
 DEFAULTS: dict = {
     "_version": CONFIG_VERSION,
@@ -129,11 +129,14 @@ DEFAULTS: dict = {
     },
     "mail": {
         "interval_s": 120,
-        # IMAP 账户（首次运行自动从 Thunderbird 读取服务器和用户名）；填入授权码 / 应用专用密码后才会检查
+        # IMAP 账户列表：多个账户同时检查、各自维护已读水位；每项形如
+        # {"user": "you@qq.com", "password": "授权码", "host": "imap.qq.com", "port": 993,
+        #  "provider": "qq", "enabled": true}
+        # 首次运行时若为空，会尝试从 Thunderbird 的 prefs.js 导入服务器与用户名
         "imap": [],
-        # 也可以直接在设置页填单个账户（mail.imap 为空时才用）
+        # 兼容旧配置：列表为空时才回退用下面这套单账户字段（迁移时会把它们搬进 imap）
         "provider": "qq",      # qq / 163 / gmail：决定默认 IMAP 服务器和点开邮件时打开哪个网页
-        "enabled": False,
+        "enabled": False,      # 邮件提醒总开关（关掉后不再连任何服务器）
         "host": "",            # 留空则按 provider 取默认（imap.qq.com / imap.163.com / imap.gmail.com）
         "port": 993,
         "user": "",            # 例：you@qq.com
@@ -193,16 +196,34 @@ class Config(QtCore.QObject):
 
     def load(self):
         user = {}
+        original = ""
         if CONFIG_PATH.exists():
             try:
-                user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+                original = CONFIG_PATH.read_text(encoding="utf-8")
+                user = json.loads(original)
             except Exception as e:  # noqa: BLE001
                 print("config.json 解析失败，使用默认值：", e)
+                original = ""
         with self._lock:
             self.data = _merge(DEFAULTS, user)
             migrated = self._migrate(user)
+        if migrated and original:
+            self._backup(original, int(user.get("_version") or 0))
         if migrated or not CONFIG_PATH.exists():
             self.save()
+
+    def _backup(self, text: str, version: int):
+        """升版本写回之前，先把原文件另存一份。
+
+        迁移会重排字段（比如把单账户搬进 mail.imap），写坏了就没有第二份可查。
+        备份只留第一次，不覆盖，也不参与读取。
+        """
+        path = CONFIG_PATH.with_name(f"config.before-v{version}.json")
+        try:
+            if not path.exists():
+                path.write_text(text, encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _migrate(self, user: dict) -> bool:
         """把旧 config.json 里已经过时的默认值换成新的；需要写回时返回 True。
@@ -215,8 +236,39 @@ class Config(QtCore.QObject):
         # v1：毛玻璃帧率默认 8 -> 30（仍停在 8 的旧配置跟着升级）
         if island.get("blur_fps") == 8:
             island["blur_fps"] = 30
+        # v2：单账户字段（mail.user/password/host/port）搬进 mail.imap 列表，
+        #     让多邮箱在界面上同时生效；搬完把单账户字段清空，避免两处都算一遍。
+        self._migrate_single_mail()
         self.data["_version"] = CONFIG_VERSION
         return True
+
+    def _migrate_single_mail(self):
+        """v2：把设置页填的那一个账户搬进 mail.imap。
+
+        搬的时候**不清空单账户字段**。授权码是用户去邮箱后台现生成的一次性凭据，
+        一旦擦掉就找不回来；而 `MailCheckService._accounts()` 在列表非空时本来就不看
+        单账户字段，留着不会重复检查。宁可多留一份，也不能丢。
+        """
+        mail = self.data.get("mail")
+        if not isinstance(mail, dict):
+            return
+        user = str(mail.get("user") or "").strip()
+        pwd = str(mail.get("password") or "").strip()
+        if not user or not pwd:
+            return
+        rows = mail.get("imap")
+        rows = rows if isinstance(rows, list) else []
+        if any(isinstance(a, dict) and str(a.get("user") or "").strip() == user for a in rows):
+            return
+        rows.append({
+            "user": user,
+            "password": pwd,
+            "host": str(mail.get("host") or "").strip(),
+            "port": int(mail.get("port") or 993),
+            "provider": str(mail.get("provider") or "").strip() or "qq",
+            "enabled": True,
+        })
+        mail["imap"] = rows
 
     def save(self):
         with self._lock:

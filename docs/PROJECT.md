@@ -33,7 +33,7 @@
 
 - **能验证的才写**。README 和本文里出现的每个函数名、行号、配置键，都要能在源码里对上。
   写完一遍用 `grep` 抽查——这个仓库出过「README 说有滚轮翻历史、代码里根本没接 UI」的事。
-- 数字给区间不给精确值（「约 146 MB」），除非它是契约（「38 个测试」）。
+- 数字给区间不给精确值（「约 146 MB」），除非它是契约（「86 个测试」）。
 - 中文。「装 / 用 / 改 / 坏」四个字能说清的，不写「安装 / 使用 / 修改 / 故障排查」。
 
 ---
@@ -115,7 +115,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 38 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 86 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -232,7 +232,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
 | `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
 | `services/usage.py` | 202 | 用量统计（DeepSeek 余额、Codex 会话） | `~/.codex/sessions` |
-| `services/netease.py` · `lyrics.py` · `mailcheck.py` | 197 / 172 / 127 | 网易云日志、歌词、IMAP 未读 | 本机日志 / LRCLIB / IMAP |
+| `services/netease.py` · `lyrics.py` · `mailcheck.py` | 187 / 165 / 300 | 网易云日志、歌词、IMAP 未读（`mail.imap` 可同时配多个账户，逐账户记水位） | 本机日志 / LRCLIB / IMAP |
 
 ### 其它
 
@@ -302,6 +302,8 @@ cd D:\wisland-src
 | `test_codex_process.py` | 2 | Codex 进程识别 |
 | `test_desktop.py` | 4 | 屏幕 / 缩放换算、位置固定与禁拖 |
 | `test_edge_strip.py` | 1 | 收起态细边命中 |
+| `test_mail_dedupe.py` | 12 | 邮件标题提取、同题不同信各自提醒、QQ toast 与 IMAP 跨来源合并 |
+| `test_mail_accounts.py` | 16 | 多邮箱迁移（不销毁授权码）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
 | `test_longshot.py` | 10 | 长截图拼接、工具栏与滚轮方向 |
 | `test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 

@@ -14,6 +14,7 @@ from ...core import langs
 from ...core.bg import run_bg
 from ...core.config import CONFIG_PATH, cfg
 from ...live import models as live_models
+from ...services.mailcheck import host_for
 from ...services.notify import MAIL_ALIASES, MAIL_PROVIDERS, mail_provider
 from ..anim import Spring, clamp
 from ..theme import G, THEME_NAMES, W, icon_font, theme, ui_font
@@ -181,6 +182,170 @@ class Combo(QtWidgets.QWidget, Themed):
         p.setFont(icon_font(11))
         p.setPen(theme.text(0.55))
         p.drawText(r.adjusted(0, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, G.DOWN)
+
+
+class MailAccounts(QtWidgets.QWidget, Themed):
+    """邮件账户列表：一行一个邮箱，可加可删可改，改动直接写回 config.json 的 mail.imap。
+
+    多个账户（QQ / 163 / Gmail）会同时检查、各自维护已读水位；服务器留空按账号域名自动推。
+    """
+
+    PROVIDERS = [("QQ 邮箱", "qq"), ("163 邮箱", "163"), ("Gmail", "gmail")]
+
+    def __init__(self, on_change=None, on_focus=None, parent=None):
+        super().__init__(parent)
+        self.on_change = on_change
+        self.on_focus = on_focus
+        self._hints: list[Label] = []
+        # 卡片里给多少高度都不许撑开：行高按内容走，多出来的空白留给外层的 stretch
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,
+                           QtWidgets.QSizePolicy.Policy.Maximum)
+        self._hook_theme()
+        self._rows = QtWidgets.QVBoxLayout(self)
+        self._rows.setContentsMargins(0, 0, 0, 0)
+        self._rows.setSpacing(10)
+        self.refresh()
+
+    # ---------- 数据 ----------
+    def items(self) -> list[dict]:
+        raw = cfg.get("mail.imap")
+        return [dict(a) for a in raw if isinstance(a, dict)] if isinstance(raw, list) else []
+
+    def _write(self, rows: list[dict], rebuild: bool = True):
+        cfg.set("mail.imap", rows)
+        if rebuild:
+            self.refresh()
+        if self.on_change:
+            self.on_change()
+
+    def _edit(self, i: int, key: str, value: str):
+        """改一个字段：写配置并就地刷新那一行的提示，不重建界面（否则输入焦点会丢）。"""
+        rows = self.items()
+        if not (0 <= i < len(rows)):
+            return
+        if rows[i].get(key) == value:
+            return
+        rows[i][key] = value
+        self._write(rows, rebuild=False)
+        if i < len(self._hints):
+            self._hints[i].setText(self._hint(rows[i]))
+
+    # ---------- 界面 ----------
+    def refresh(self):
+        while self._rows.count():
+            it = self._rows.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._hints = []
+        rows = self.items()
+        if not rows:
+            self._rows.addWidget(Label("还没有账户，点下面的按钮加一个", 11, level=3))
+        for i, a in enumerate(rows):
+            self._rows.addWidget(self._row(i, a))
+        add = PillButton("添加账户", G.ADD, height=28)
+        add.clicked.connect(self._add)
+        wrap = hbox(add, None)
+        holder = QtWidgets.QWidget()
+        holder.setLayout(wrap)
+        self._rows.addWidget(holder)
+
+    def _hint(self, a: dict) -> str:
+        """一行小字：服务器到底连哪儿、还缺什么。"""
+        host = str(a.get("host") or "").strip() or self._auto_host(a)
+        port = a.get("port") or 993
+        known = {p["host"] for p in MAIL_PROVIDERS.values()}
+        text = f"{host or '服务器待定'}:{port}"
+        if host and host not in known:
+            text += "（自定义服务器）"
+        if not str(a.get("password") or "").strip():
+            text += " · 待填授权码"
+        return text
+
+    def _auto_host(self, a: dict) -> str:
+        """账户没写 host 时按域名推；域名认不出再退到这一行自己选的类型。"""
+        return host_for(str(a.get("user") or ""), a.get("provider"))
+
+    def _row(self, i: int, a: dict) -> QtWidgets.QWidget:
+        box = QtWidgets.QWidget()
+        box.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred,
+                          QtWidgets.QSizePolicy.Policy.Maximum)
+        on = Switch(bool(a.get("enabled", True)), width=38, height=21)
+        on.toggled.connect(lambda v, i=i: self._edit(i, "enabled", bool(v)))
+        # 类型放在行首：既是标签也是开关，改完立刻按新域名重推服务器
+        kinds = ["", *MAIL_PROVIDERS.keys()]
+        names = ["自动识别", *[p["name"] for p in MAIL_PROVIDERS.values()]]
+        kind = str(a.get("provider") or "").strip().lower()
+        pick = Combo(names, width=132)
+        pick.set_index(kinds.index(kind) if kind in kinds else 0)
+        pick.changed.connect(lambda idx, i=i: self._edit_provider(i, kinds[idx]))
+        kill = IconButton(G.TRASH, 26, 12, "删除这个账户")
+        kill.clicked.connect(lambda i=i: self._remove(i))
+
+        user = LineEdit("you@qq.com")
+        user.setText(str(a.get("user") or ""))
+        user.focus_wanted.connect(self._want_focus)
+        user.editingFinished.connect(lambda i=i, ed=user: self._edit(i, "user", ed.text().strip()))
+
+        pwd = LineEdit("IMAP 授权码 / 应用专用密码")
+        pwd.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
+        pwd.setText(str(a.get("password") or ""))
+        pwd.focus_wanted.connect(self._want_focus)
+        pwd.editingFinished.connect(lambda i=i, ed=pwd: self._edit(i, "password", ed.text().strip()))
+
+        note = Label(self._hint(a), 10, level=3)
+        self._hints.append(note)
+
+        box.setLayout(vbox(
+            hbox(on, pick, None, kill, spacing=8),
+            user,
+            pwd,
+            note,
+            spacing=6,
+        ))
+        return box
+
+    def _edit_provider(self, i: int, kind: str):
+        """改账户类型：把落在已知服务器上的 host 清掉，让它按新类型重新推。"""
+        rows = self.items()
+        if not (0 <= i < len(rows)):
+            return
+        row = rows[i]
+        known = {p["host"] for p in MAIL_PROVIDERS.values()}
+        host = str(row.get("host") or "").strip()
+        if not host or host in known:
+            row["host"] = ""
+        row["provider"] = kind
+        self._write(rows, rebuild=False)
+        if i < len(self._hints):
+            self._hints[i].setText(self._hint(rows[i]))
+
+    def _want_focus(self):
+        if self.on_focus:
+            self.on_focus()
+
+    def _remove(self, i: int):
+        rows = self.items()
+        if not (0 <= i < len(rows)):
+            return
+        rows.pop(i)
+        self._write(rows)
+
+    def _add(self):
+        rows = self.items()
+        rows.append(self._draft())
+        self._write(rows)
+
+    def _draft(self) -> dict:
+        """新增账户的初值：类型按默认邮箱类型，服务器留空（服务端按域名自动推）。"""
+        kind = "qq"
+        try:
+            kind = mail_provider()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"user": "", "password": "", "host": "", "port": 993,
+                "provider": kind, "enabled": True}
 
 
 class Row(QtWidgets.QWidget):
@@ -495,13 +660,12 @@ class SettingsPage(Page):
                 have = "未配置"
             mail_note.setText(f"当前账户：{have}")
 
-        def set_provider(_=None):
-            # 换邮箱类型时把服务器换成对应的默认值，省得用户自己记
-            host_key = str(cfg.get("mail.host") or "").strip().lower()
-            known = {p["host"] for p in MAIL_PROVIDERS.values()}
-            if not host_key or host_key in known:
-                cfg.set("mail.host", MAIL_PROVIDERS[mail_provider()]["host"])
-                host_edit.setText(cfg.get("mail.host"))
+        def apply_interval(v):
+            # 周期只在 mailcheck.start() 里算过一次，改完必须重新 arm，否则要重启才生效
+            try:
+                self.ctx.mailcheck.rearm()
+            except Exception:  # noqa: BLE001
+                pass
             sync_mail()
 
         def norm_provider(v) -> str:
@@ -510,23 +674,30 @@ class SettingsPage(Page):
             raw = MAIL_ALIASES.get(raw, raw)
             return raw if raw in MAIL_PROVIDERS else "qq"
 
-        host_edit = self._text("mail.host", MAIL_PROVIDERS[mail_provider()]["host"], apply=sync_mail)
+        def after_accounts():
+            # 账户增删改后立刻重排一次检查，不用等下一轮
+            try:
+                self.ctx.mailcheck.rearm()
+            except Exception:  # noqa: BLE001
+                pass
+            sync_mail()
+
+        accounts = MailAccounts(on_change=after_accounts, on_focus=self.want_focus)
+        accounts_head = Label("账户（可同时配多个，QQ / 163 / Gmail 并存）", 12.5, W.Medium)
+
         mail = self._card(
             "邮件",
             Row("启用", self._switch("mail.enabled", apply=sync_mail),
-                "关掉后不再连服务器"),
-            Row("邮箱类型", self._combo(
+                "关掉后不再连任何服务器"),
+            accounts_head,
+            accounts,
+            Row("默认类型", self._combo(
                 "mail.provider",
                 [("QQ 邮箱", "qq"), ("163 邮箱", "163"), ("Gmail", "gmail")],
-                apply=set_provider, normalize=norm_provider),
-                "点开邮件时用浏览器打开对应的网页版"),
-            Row("IMAP 服务器", host_edit, "留空按邮箱类型自动"),
-            Row("端口", self._num("mail.port", 1, 65535), "SSL 一般 993"),
-            Row("账号", self._text("mail.user", "you@qq.com", apply=sync_mail)),
-            Row("授权码", self._text("mail.password", "IMAP 授权码", secret=True, apply=sync_mail),
-                "QQ：设置 → 账户 → 开启 IMAP；163 同样要开 IMAP；Gmail 需应用专用密码"),
-            Row("检查间隔", self._num("mail.interval_s", 30, 3600), "秒"),
-            Row("邮箱网址", self._text("mail.webmail", "留空按邮箱类型自动"),
+                normalize=norm_provider),
+                "认不出账号域名时按它取服务器与网页版"),
+            Row("检查间隔", self._num("mail.interval_s", 30, 3600, apply=apply_interval), "秒"),
+            Row("邮箱网址", self._text("mail.webmail", "留空按账户域名自动"),
                 "点开邮件时打开的网页，可填自己的企业邮箱"),
             Row("", mail_note))
         sync_mail()

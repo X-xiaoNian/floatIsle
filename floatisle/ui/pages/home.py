@@ -10,6 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.bg import launch
 from ...core.config import cfg, expand
+from ...services.notify import mail_preview, mail_subject
 from ..anim import Spring, clamp
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Themed, fmt_time, hbox,
@@ -645,7 +646,14 @@ class MessagePopup(QtWidgets.QWidget):
         if r.get("count"):
             bits.append(f"{r['count']} 封")
         self.meta.setText(f'<span style="color:{theme.qss_color(col)}">●</span> ' + " · ".join(bits))
-        self.body.setPlainText(r.get("body") or "（无内容）")
+        if kind == "mail":
+            # 标题 + 摘要分两段显示，别把 toast 的多行 blob 原样倒进详情
+            body = r.get("body") or ""
+            subj = r.get("subject") or mail_subject(body)
+            prev = mail_preview(body)
+            self.body.setPlainText("\n\n".join(x for x in (subj, prev) if x) or "（无内容）")
+        else:
+            self.body.setPlainText(r.get("body") or "（无内容）")
         self.status.setText("")
         self._place(anchor)
         self.show()
@@ -753,10 +761,12 @@ class HistoryList(QtWidgets.QWidget, Themed):
             sender = r.get("sender") or ""
             body = r.get("body") or ""
             tag = r.get("tag") or ""
-            if body:
+            if kind == "mail":
+                # 邮件的 body 是 toast 那整段多行 blob（标题 + 发件人摘要），列表只要标题
+                subj = r.get("subject") or mail_subject(body)
+                desc = f"{sender}: {subj}" if sender and subj else (subj or "新邮件")
+            elif body:
                 desc = f"{sender}: {body}" if sender else body
-            elif kind == "mail":
-                desc = f"{sender}: 新邮件" if sender else "新邮件"
             elif sender:
                 desc = f"{sender} 发来消息"
             else:

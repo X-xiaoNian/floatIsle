@@ -8,6 +8,12 @@
   B. UI 收到 HSHELL_FLASH 时调用 on_flash(hwnd)，按进程名映射（8 秒内同类去重）。只带发送者。
   C. 邮件兜底：每 20 秒检查 Thunderbird 各账户 INBOX mbox 文件是否变大。
 
+邮件的主通道不在这里：`services/mailcheck.py` 直连 IMAP 拉到新邮件后由 app.py 转成
+`source="imap"` 的 mail 事件送进 `_emit()`。QQ 客户端自己的「新邮件来自 …」toast 走 A，
+被识别成 `source="qqmail"`，带一个含 `mailid` 的直达链接。同一条邮件被两路各报一次时
+按标题 + `DEDUPE_MAIL_S` 合并（imap 更权威）；**同一来源**下标题相同的是不同邮件，
+不能合并——连续回复 / 跟帖都是同一个标题，早先一律合并会把它们全吞掉。
+
 隐私：notify.privacy 打开时不记录也不显示正文（只留谁发的），切换为打开时清除已存正文。
 历史存 data/messages.json（notify.store 关掉则只留内存）。
 """
@@ -221,6 +227,57 @@ def toast_first_text(payload) -> str:
     """toast XML 的第一个 <text>（通常是发送者 / 群名）。解析失败返回空串。"""
     t = toast_texts(payload)
     return t[0][:40] if t else ""
+
+
+_MAILID_RE = re.compile(r"[?&]mailid=([A-Za-z0-9_\-]+)")
+# QQ toast 第二行开头的未读标记：「？   」/「2   」/「99+   」这类
+_MAIL_MARK_RE = re.compile(r"^(?:[？?]|\d{1,3}\+?)\s+")
+
+
+def mail_id_of(url: str) -> str:
+    """QQ 邮件 toast 的直达链接里带 `mailid=`，一封邮件一个；没有则空串。"""
+    m = _MAILID_RE.search(str(url or ""))
+    return m.group(1) if m else ""
+
+
+def mail_subject(body: str) -> str:
+    """取邮件标题。
+
+    QQ 把 toast 第二段写成「标题\\r\\n序号 账号 原始邮件 发件人：…」，整段是一个多行
+    blob。气泡和消息列表要的是第一行那句标题，别把发件人摘要一起塞进去。
+    """
+    t = str(body or "").replace("\r\n", "\n").replace("\r", "\n")
+    for line in t.split("\n"):
+        line = line.strip()
+        if line:
+            return line[:160]
+    return ""
+
+
+def mail_preview(body: str) -> str:
+    """title 之后的摘要（发件人 / 时间 / 收件人），压成一行，供详情用。"""
+    t = str(body or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [x.strip() for x in t.split("\n") if x.strip()]
+    rest = lines[1:]
+    if rest:
+        # QQ 在第二行开头塞了个未读标记：48266 是「？   」，48269 是「2   」
+        rest[0] = _MAIL_MARK_RE.sub("", rest[0])
+    return re.sub(r"[ \t]{2,}", " ", " · ".join(x for x in rest if x))[:300]
+
+
+def mail_key(d: dict) -> str:
+    """一封邮件的稳定身份：qqmail 认 mailid，imap 认 uid+uidvalidity+账号。
+
+    两种来源拿不到对方的标识，所以只能各自唯一；跨来源的合并另靠标题 + 时间窗。
+    空串表示这条是邮件兜底（Thunderbird mbox）之类的无身份记录。
+    """
+    mid = str(d.get("mailid") or "").strip() or mail_id_of(d.get("url") or "")
+    if mid:
+        return "m:" + mid
+    uid = d.get("uid")
+    if uid:
+        return f"u:{d.get('account') or ''}:{d.get('uidvalidity') or ''}:{uid}"
+    return ""
 
 
 def split_tag(body: str) -> tuple[str, str]:
@@ -497,11 +554,23 @@ class NotifyService(QtCore.QObject):
                 self._last_mail_toast = time.time()
             if d.get("source") not in ("imap", "qqmail"):
                 d.pop("sender", None)
+            # 身份先补齐：toast 的直达链接就带 mailid，不用等 _on_rows 去填
+            if not d.get("mailid"):
+                mid = mail_id_of(d.get("url") or "")
+                if mid:
+                    d["mailid"] = mid
+            if not str(d.get("subject") or "").strip():
+                # 历史记录里老的邮件没有 subject 字段，只存过整段 blob
+                subj = mail_subject(d.get("body") or "")
+                if subj:
+                    d["subject"] = subj
             # QQ 客户端自己也会为 QQ 邮箱弹「新邮件来自 …」，和 IMAP 拉到的同一封：
-            # 标题相同且在 DEDUPE_MAIL_S 内，只留一条（优先留信息更全的 imap）。
+            # 跨来源按标题 + 时间窗配对，只留一条（imap 更权威）。同来源同标题的两封
+            # 是两封不同的信（连续回复 / 跟帖都长这样），不能合并。
             if self._dup_mail(d):
                 return
-        # 隐私门必须在落盘与 emit 之前：否则正文已经写进 messages.json，遮挡就成了摆设
+        # 隐私门必须在落盘与 emit 之前：否则正文已经写进 messages.json，遮挡就成了摆设。
+        # subject 不清：标题不是正文（通知 toast 本来就显示它），而且跨来源去重要靠它。
         if cfg.get("notify.privacy"):
             d.pop("body", None)
             d.pop("tag", None)
@@ -516,10 +585,17 @@ class NotifyService(QtCore.QObject):
         self.counts_changed.emit(dict(self.counts))
 
     def _dup_mail(self, d: dict) -> bool:
-        """同一封邮件被 IMAP 和 QQ toast 各报一次时去重。返回 True 表示应丢弃 d。"""
-        subj = (d.get("body") or "").strip()
+        """同一封邮件被 IMAP 和 QQ toast 各报一次时去重。返回 True 表示应丢弃 d。
+
+        只合并**来源不同**的两条：QQ 客户端给 QQ 邮箱弹的 toast 与 IMAP 拉到的那封
+        是同一封信。两个 imap（同标题的两次不同来信）或两个 qqmail（同标题的两封
+        邮件，mailid 不同）都是各自独立的信，必须各自提醒一次——早先按标题一律
+        `return True` 会把它们全部吞掉，用户看到的就是「有新邮件但没通知」。
+        """
+        subj = str(d.get("subject") or "").strip() or mail_subject(d.get("body") or "")
         if not subj:
             return False
+        mid = str(d.get("mailid") or "").strip()
         now = d.get("time") or time.time()
         src = d.get("source")
         for i, r in enumerate(self.history):
@@ -527,19 +603,47 @@ class NotifyService(QtCore.QObject):
                 continue
             if abs((r.get("time") or 0) - now) > DEDUPE_MAIL_S:
                 continue
-            if (r.get("body") or "").strip() != subj:
+            same_src = r.get("source") == src
+            if same_src:
+                # 同一来源：只有 mailid 相同才是同一封（qqmail 之间）；imap 的 uid 已经
+                # 保证不重复入库，这里不用再管
+                if mid and mid == str(r.get("mailid") or ""):
+                    return True
+                continue
+            rsub = str(r.get("subject") or "").strip() or mail_subject(r.get("body") or "")
+            if rsub != subj:
                 continue
             # 撞上了：imap 比 qqmail 权威（有 uid、能点开看正文）
             if src == "qqmail" and r.get("source") == "imap":
                 return True
             if src == "imap" and r.get("source") == "qqmail":
-                # 用 imap 这条替换掉先前那条（有 uid，能点开看正文），但别再弹一次气泡
+                # 用 imap 这条替换掉先前那条（有 uid），但别再弹一次气泡
+                d["mailid"] = str(r.get("mailid") or "")
+                if not d.get("url") and r.get("url"):
+                    d["url"] = r["url"]
                 self.history[i] = d
                 self._save_store()
                 self.notified.emit({**d, "silent": True})
                 return True
             return True
         return False
+
+    @staticmethod
+    def _normalize_row(r: dict) -> dict:
+        """补齐老记录的邮件身份：subject / mailid 是后加的字段，旧 messages.json 没有。
+
+        不补的话历史的邮件行在去重比对里只有整段 blob 当键，标题相同就互相吞。
+        """
+        if r.get("kind") == "mail":
+            if not str(r.get("subject") or "").strip():
+                subj = mail_subject(r.get("body") or "")
+                if subj:
+                    r["subject"] = subj
+            if not r.get("mailid"):
+                mid = mail_id_of(r.get("url") or "")
+                if mid:
+                    r["mailid"] = mid
+        return r
 
     # ---------- store ----------
     def _load_store(self):
@@ -549,7 +653,8 @@ class NotifyService(QtCore.QObject):
             rows = json.loads(MSG_STORE.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001
             return
-        hist = [r for r in rows if isinstance(r, dict) and r.get("kind")][:hist_max()]
+        hist = [self._normalize_row(r) for r in rows
+                if isinstance(r, dict) and r.get("kind")][:hist_max()]
         if not hist:
             return
         self.history = hist
@@ -569,7 +674,7 @@ class NotifyService(QtCore.QObject):
             pass
 
     def _forget_bodies(self):
-        """隐私开关打开时，抹掉内存与磁盘上已存的正文。"""
+        """隐私开关打开时，抹掉内存与磁盘上已存的正文（标题留着，它本来就在通知里）。"""
         for r in self.history:
             r.pop("body", None)
             r.pop("tag", None)
@@ -658,6 +763,7 @@ class NotifyService(QtCore.QObject):
                         # QQ 给的 url 直达这封邮件；留着点开时用
                         if meta.get("url"):
                             d["url"] = meta["url"]
+                            d["mailid"] = mail_id_of(meta["url"])
                     texts = toast_texts(payload)
                     if texts:
                         d["sender"] = texts[0][:40]
@@ -667,6 +773,10 @@ class NotifyService(QtCore.QObject):
                             d["tag"] = tag
                         if body:
                             d["body"] = body
+                    if kind == "mail":
+                        # 第二段是「标题\r\n序号 账号 原始邮件 发件人：…」的多行 blob，
+                        # 气泡 / 列表 / 去重都只该看第一行的标题
+                        d["subject"] = mail_subject(d.get("body") or "")
                     if meta.get("peerUin"):
                         d["peer"] = meta["peerUin"]
                     if meta.get("chatType"):
