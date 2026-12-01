@@ -386,6 +386,7 @@ cd D:\wisland-src
 - **不为测试而重构 UI**。`ui/` 里的绘制逻辑用离屏渲染截图目检，不写像素级单测。
 - **不建 Release**。仓库私有、无公开下载渠道，见[发版流程](#产物怎么处理)。
 - **不接微信消息**。微信 4.x 的库是 SQLCipher，key 绑定账号且无公开格式；原生应用无 CDP 入口；它也不往 Windows 通知库写 toast。只剩任务栏闪烁，拿不到正文，不再投入。
+- **不自动读 QQ / 微信的「显示窗口」热键**。微信 4.x 存 mmkv（`%APPDATA%\Tencent\xwechat\radium\users\<id>\mmkv\user_config_storage`，读时被 Weixin.exe 独占锁），QQ 的 `%APPDATA%\Tencent\QQ\PublicConfing\config.db` 不是 SQLite，注册表里也只有 `Install` / `InstallPath` 而没有热键。实测扫 10 099 个文件，370 处命中全是 webview / node_modules 噪声。所以走内置默认值（QQ `Ctrl+Alt+Z`、微信 `Ctrl+Alt+W`）+ `apps.restore_hotkey` 配置覆盖。
 - **不破解 QQ / 微信本地库**。`nt_msg.db` 头部是 `SQLite header 3` + `QQ_NT DB` 的自定义封装，改 magic 读不出来；需要 QQ 进程里的 key，会引入 `cryptography` 这类依赖并显著撑大安装包。
 
 ---

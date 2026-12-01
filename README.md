@@ -41,7 +41,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 页面 | 内容 |
 | --- | --- |
 | 主页 | 播放控制、展开方式、可穿透、静音、实时字幕、应用启动器 |
-| 消息 | QQ / 微信 / 邮件提醒。读 Windows 通知库与任务栏闪烁，取发送者与消息正文（QQ 需开启「通知显示消息摘要」；微信只认闪烁） |
+| 消息 | QQ / 微信 / 邮件提醒。读 Windows 通知库与任务栏闪烁，取发送者与消息正文（QQ 需开启「通知显示消息摘要」；微信只认闪烁）。点一条就打开对应的应用：QQ → QQ 面板，微信 → 微信，邮件 → QQ 邮箱窗口；右键才弹详情小窗看正文 |
 | 股票 | A 股 / 港股 / 美股行情与分时，点 + 搜索添加 |
 | 天气 | 多城市，接下来 8 个 3 小时步长 + 最多 5 天预报 |
 | 控制 | 音量、亮度、WLAN、蓝牙；检测到 Clash Verge 时多出代理控制 |
@@ -110,9 +110,13 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
   "hotkeys": { "toggle": "Ctrl+Alt+I", "translate": "Ctrl+Alt+J",
                "clipboard": "Ctrl+Alt+V", "snip": "F1" },
   "snip": { "save_dir": "", "max_pins": 3, "auto_copy": true, "trim_after_close": true },
+  "apps": { "restore_hotkey": { "qq.exe": "Ctrl+Alt+Z",
+                                "weixin.exe": "Ctrl+Alt+W", "wechat.exe": "Ctrl+Alt+W" } },
   "island": { "theme": "auto", "expand_mode": "hover", "compact_view": "clock", "autostart": false }
 }
 ```
+
+`apps.restore_hotkey` 是消息页点击时用的「显示窗口」热键：浮屿先找已经可见的窗口直接切过去，找不到就模拟发这个热键，让应用自己把面板展开（托盘里收着的也能唤出来）。QQ 默认 `Ctrl+Alt+Z`、微信默认 `Ctrl+Alt+W`；如果你在应用里改过，这里改成一样的即可。
 
 ### 需要额外配的
 
