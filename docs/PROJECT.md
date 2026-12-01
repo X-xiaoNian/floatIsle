@@ -206,12 +206,12 @@ app.py ──► ui/ ──► services/ ──► core/
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
 | `ui/island.py` | 1457 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
-| `ui/widgets.py` | 728 | 全部自绘控件（`Segmented` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
+| `ui/widgets.py` | 800 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
 | `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
-| `ui/pages/tools.py` | 915 | 剪贴板页 + 翻译页（含实时字幕视图，字幕区可滚轮上翻） |
+| `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 681 | 股票页 + 天气页 |
 | `ui/pages/home.py` | 649 | 主页 + 消息页 |
-| `ui/pages/settings.py` | 685 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件 |
+| `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
 | `ui/pages/usage.py` | 104 | 用量页 |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
