@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                6 个 unittest 文件，38 个用例
+├─ tests\                10 个 unittest 文件，86 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 18 张截图
@@ -307,7 +307,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**38 个用例全过**（`test_youdao` 23 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_desktop` 2 / `test_edge_strip` 1），约 3.6 秒。
+当前基线：**86 个用例全过**（`test_youdao` 23 / `test_mail_accounts` 16 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_clip_pin` 8 / `test_usage` 6 / `test_lyrics` 4 / `test_desktop` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 4.3 秒。
 
 测试五条纪律：
 
@@ -326,10 +326,14 @@ cd D:\wisland-src
 | 文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
 | `tests/test_youdao.py` | 23 | 有道签名 / 分段 / NMT / LLM / provider 切换 / `TranslateService` 调度（全仓最厚的测试，改翻译先读它） |
+| `tests/test_mail_accounts.py` | 16 | 多邮箱迁移（**不许销毁授权码**）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
+| `tests/test_mail_dedupe.py` | 12 | 邮件标题 / mailid 提取、同题不同信各自提醒、QQ toast 与 IMAP 跨来源合并 |
+| `tests/test_longshot.py` | 10 | 长截图拼接、工具栏按钮与滚轮方向 |
+| `tests/test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 | `tests/test_usage.py` | 6 | 用量统计 + SSE 流式 token 累加 |
 | `tests/test_lyrics.py` | 4 | `parse_lrc` 与 `Lyrics.at()` 的时间轴 |
+| `tests/test_desktop.py` | 4 | `Island` 的导航栏过滤（`hidden_pages`）、页面切换、`last_tab` 回填 |
 | `tests/test_codex_process.py` | 2 | `services/usage.py` 里解析 codex 进程命令行 |
-| `tests/test_desktop.py` | 2 | `Island` 的导航栏过滤（`hidden_pages`）、页面切换、`last_tab` 回填 |
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。

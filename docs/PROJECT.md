@@ -238,8 +238,8 @@ app.py ──► ui/ ──► services/ ──► core/
 
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
-- `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、快捷键录制。**懒加载**，不进启动路径。
-- `tests/` 38 个用例，见[第 7 节](#7-质量门)。
+- `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
+- `tests/` 86 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -292,7 +292,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**38 个用例全过**，`compileall` 返回 0。
+当前基线：**86 个用例全过**，`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -302,6 +302,8 @@ cd D:\wisland-src
 | `test_codex_process.py` | 2 | Codex 进程识别 |
 | `test_desktop.py` | 4 | 屏幕 / 缩放换算、位置固定与禁拖 |
 | `test_edge_strip.py` | 1 | 收起态细边命中 |
+| `test_longshot.py` | 10 | 长截图拼接、工具栏与滚轮方向 |
+| `test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 
 **测试注意事项**：
 
@@ -318,7 +320,7 @@ cd D:\wisland-src
 | `ui/island.py`、`ui/shape.py`、`ui/glass.py` | 展开 / 收起 / 拖到四条边 / 换屏 / 换主题，看有没有残影和跳变 |
 | `ui/pages/*` | 每个页面开一次，改一项设置再改回来，看有没有卡顿 |
 | `services/*` | 对应页面打开一次，看有没有报错弹窗 |
-| `snip/*` | `F1` → 每种标注画一笔 → `Ctrl+Z` → `Enter` 复制 → `Ctrl+T` 贴图 → 滚轮缩放 → 中键关闭 |
+| `snip/*` | `F1` → 每种标注画一笔 → `Ctrl+Z` → `Enter` 确认 → `Ctrl+T` 贴图 → 滚轮缩放 → 中键关闭；框住一个网页正文按 `Ctrl+L` 看滚动拼接、中途点「结束」看是否照样交付 |
 | `app.py` 的菜单 / 热键 | 右键菜单每一项点一次；四个热键各按一次 |
 | 打包相关 | 走一遍[发版清单](#4-发版流程)的第 9 步 |
 
