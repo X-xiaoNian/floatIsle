@@ -131,11 +131,13 @@ DEFAULTS: dict = {
         # IMAP 账户（首次运行自动从 Thunderbird 读取服务器和用户名）；填入授权码 / 应用专用密码后才会检查
         "imap": [],
         # 也可以直接在设置页填单个账户（mail.imap 为空时才用）
+        "provider": "qq",      # qq / 163 / gmail：决定默认 IMAP 服务器和点开邮件时打开哪个网页
         "enabled": False,
-        "host": "",            # 例：imap.qq.com
+        "host": "",            # 留空则按 provider 取默认（imap.qq.com / imap.163.com / imap.gmail.com）
         "port": 993,
         "user": "",            # 例：you@qq.com
         "password": "",        # IMAP 授权码 / 应用专用密码，不是登录密码
+        "webmail": "",         # 自定义邮箱网址；留空按 provider 自动
     },
     "live": {
         "models_dir": "models",     # 识别模型与 silero_vad.onnx 所在目录

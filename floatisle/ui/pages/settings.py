@@ -14,6 +14,7 @@ from ...core import langs
 from ...core.bg import run_bg
 from ...core.config import CONFIG_PATH, cfg
 from ...live import models as live_models
+from ...services.notify import MAIL_ALIASES, MAIL_PROVIDERS, mail_provider
 from ..anim import Spring, clamp
 from ..theme import G, THEME_NAMES, W, icon_font, theme, ui_font
 from ..widgets import (Card, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented, Themed,
@@ -48,6 +49,13 @@ KEY_NAMES = {
     "weather.api_key": "OpenWeather Key",
     "weather.interval_min": "刷新间隔",
     "clipboard.max": "剪贴板上限",
+    "mail.provider": "邮箱类型",
+    "mail.host": "IMAP 服务器",
+    "mail.user": "邮件账号",
+    "mail.password": "邮件授权码",
+    "mail.webmail": "邮箱网址",
+    "mail.interval_s": "邮件检查间隔",
+    "mail.enabled": "邮件提醒",
     "hotkeys.toggle": "开关热键",
     "hotkeys.translate": "翻译热键",
     "hotkeys.clipboard": "剪贴板热键",
@@ -480,16 +488,39 @@ class SettingsPage(Page):
                 have = "未配置"
             mail_note.setText(f"当前账户：{have}")
 
+        def set_provider(_=None):
+            # 换邮箱类型时把服务器换成对应的默认值，省得用户自己记
+            host_key = str(cfg.get("mail.host") or "").strip().lower()
+            known = {p["host"] for p in MAIL_PROVIDERS.values()}
+            if not host_key or host_key in known:
+                cfg.set("mail.host", MAIL_PROVIDERS[mail_provider()]["host"])
+                host_edit.setText(cfg.get("mail.host"))
+            sync_mail()
+
+        def norm_provider(v) -> str:
+            # 配置里写的是域名 / 旧名字（foxmail、gmail.com…）时收敛成 qq / 163 / gmail
+            raw = str(v or "").strip().lower()
+            raw = MAIL_ALIASES.get(raw, raw)
+            return raw if raw in MAIL_PROVIDERS else "qq"
+
+        host_edit = self._text("mail.host", MAIL_PROVIDERS[mail_provider()]["host"], apply=sync_mail)
         mail = self._card(
             "邮件",
             Row("启用", self._switch("mail.enabled", apply=sync_mail),
                 "关掉后不再连服务器"),
-            Row("IMAP 服务器", self._text("mail.host", "imap.qq.com", apply=sync_mail)),
+            Row("邮箱类型", self._combo(
+                "mail.provider",
+                [("QQ 邮箱", "qq"), ("163 邮箱", "163"), ("Gmail", "gmail")],
+                apply=set_provider, normalize=norm_provider),
+                "点开邮件时用浏览器打开对应的网页版"),
+            Row("IMAP 服务器", host_edit, "留空按邮箱类型自动"),
             Row("端口", self._num("mail.port", 1, 65535), "SSL 一般 993"),
             Row("账号", self._text("mail.user", "you@qq.com", apply=sync_mail)),
             Row("授权码", self._text("mail.password", "IMAP 授权码", secret=True, apply=sync_mail),
-                "QQ 邮箱：设置 → 账户 → 开启 IMAP 后生成的授权码，不是登录密码"),
+                "QQ：设置 → 账户 → 开启 IMAP；163 同样要开 IMAP；Gmail 需应用专用密码"),
             Row("检查间隔", self._num("mail.interval_s", 30, 3600), "秒"),
+            Row("邮箱网址", self._text("mail.webmail", "留空按邮箱类型自动"),
+                "点开邮件时打开的网页，可填自己的企业邮箱"),
             Row("", mail_note))
         sync_mail()
 

@@ -625,7 +625,7 @@ class WindowService(QtCore.QObject):
     def summon(self, exe: str, hk: str = "") -> bool:
         """把已在运行的托盘应用唤到前台。
 
-        两级：可见窗口直接激活 → 发应用自己的「显示窗口」热键。
+        两级：任意可见窗口 → 发应用自己的「显示窗口」热键。
         热键那级只在应用确实在跑、且没有任何可见窗口时才发：QQ 的 Ctrl+Alt+Z 与微信的
         Ctrl+Alt+W 都是切换语义，对着已经开着的面板再发一次会把它收起来。
 

@@ -387,6 +387,7 @@ cd D:\wisland-src
 - **不建 Release**。仓库私有、无公开下载渠道，见[发版流程](#产物怎么处理)。
 - **不接微信消息**。微信 4.x 的库是 SQLCipher，key 绑定账号且无公开格式；原生应用无 CDP 入口；它也不往 Windows 通知库写 toast。只剩任务栏闪烁，拿不到正文，不再投入。
 - **不自动读 QQ / 微信的「显示窗口」热键**。微信 4.x 存 mmkv（`%APPDATA%\Tencent\xwechat\radium\users\<id>\mmkv\user_config_storage`，读时被 Weixin.exe 独占锁），QQ 的 `%APPDATA%\Tencent\QQ\PublicConfing\config.db` 不是 SQLite，注册表里也只有 `Install` / `InstallPath` 而没有热键。实测扫 10 099 个文件，370 处命中全是 webview / node_modules 噪声。所以走内置默认值（QQ `Ctrl+Alt+Z`、微信 `Ctrl+Alt+W`）+ `apps.restore_hotkey` 配置覆盖。
+- **不用 `ntqq-notification://…subcmd=openEmail` 开 QQ 邮箱**。这条 URI 确实能被 `timwp.exe` 收下（`%TEMP%\Timwp.log` 每次都记 `http send success:1`，`127.0.0.1:9210/tencent` 回 200），但它只是把 QQ 那个「QQ邮箱提醒」独立窗口**选中 / 取消未读**：窗口本来就存在时会被激活，托盘态下则根本不显形；而 `ShowWindow(SW_SHOW)` 强显出来是白屏（Chromium 外壳没走自己的显示流程，`PrintWindow(PW_RENDERFULLCONTENT)` 才读得到内容），并且 QQ 重启后那个窗口压根不存在。改成直接把通知里带的 `https://wx.mail.qq.com/login/login?...&mailid=...` 交给浏览器——落地窗口的标题就叫「QQ邮箱」，和 Windows 通知中心点它的观感一致。
 - **不破解 QQ / 微信本地库**。`nt_msg.db` 头部是 `SQLite header 3` + `QQ_NT DB` 的自定义封装，改 magic 读不出来；需要 QQ 进程里的 key，会引入 `cryptography` 这类依赖并显著撑大安装包。
 
 ---

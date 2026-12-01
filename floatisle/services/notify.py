@@ -71,8 +71,56 @@ _TAG_LABELS = frozenset((
 
 # 点一条消息要打开哪个应用：可执行文件名（按新旧版本依次尝试）
 _APP_EXES = {"qq": ("qq.exe",), "wechat": ("weixin.exe", "wechat.exe")}
-# QQ 自己注册的邮件命令：交给它，弹出来的就是 QQ 邮箱窗口（不是浏览器标签）
-QQ_MAIL_URI = "ntqq-notification://externalCommand?subcmd=openEmail"
+# 三种邮箱：IMAP 默认服务器 + 网页版入口
+# 点开邮件时统一开网页版：QQ 邮件通知里带的 url 直达那封邮件，163 / Gmail 开各自首页。
+MAIL_PROVIDERS = {
+    "qq": {"name": "QQ 邮箱", "host": "imap.qq.com", "port": 993,
+           "home": "https://mail.qq.com/"},
+    "163": {"name": "163 邮箱", "host": "imap.163.com", "port": 993,
+            "home": "https://mail.163.com/"},
+    "gmail": {"name": "Gmail", "host": "imap.gmail.com", "port": 993,
+              "home": "https://mail.google.com/mail/u/0/"},
+}
+# 用户在配置里写域名 / 旧名字也能认
+MAIL_ALIASES = {
+    "qqmail": "qq", "qq.com": "qq", "foxmail": "qq", "foxmail.com": "qq",
+    "163.com": "163", "126": "163", "126.com": "163", "netease": "163",
+    "google": "gmail", "gmail.com": "gmail", "googlemail": "gmail",
+}
+
+
+def mail_provider() -> str:
+    """当前选的是哪种邮箱（qq / 163 / gmail），认不出来按 qq 处理。"""
+    raw = str(cfg.get("mail.provider") or "qq").strip().lower()
+    raw = MAIL_ALIASES.get(raw, raw)
+    return raw if raw in MAIL_PROVIDERS else "qq"
+
+
+# 邮箱域名 → 邮箱类型（写地址就不用再选一次）
+_MAIL_DOMAINS = {
+    "qq.com": "qq", "foxmail.com": "qq", "vip.qq.com": "qq",
+    "163.com": "163", "126.com": "163", "yeah.net": "163",
+    "gmail.com": "gmail", "googlemail.com": "gmail",
+}
+
+
+def provider_of(addr: str) -> str:
+    """按邮箱地址的域名判断是哪家；认不出来返回空串。"""
+    addr = str(addr or "").strip().lower()
+    if "@" not in addr:
+        return ""
+    return _MAIL_DOMAINS.get(addr.rsplit("@", 1)[-1], "")
+
+
+def mail_host(addr: str = "") -> str:
+    """IMAP 服务器：地址能认出来就按地址，认不出按设置里选的邮箱类型。"""
+    return MAIL_PROVIDERS[provider_of(addr) or mail_provider()]["host"]
+
+
+def mail_home(addr: str = "") -> str:
+    """网页版入口：同上，地址优先。"""
+    return MAIL_PROVIDERS[provider_of(addr) or mail_provider()]["home"]
+
 
 # 应用装在哪：新版 QQ / 微信都只把自己的安装目录写在注册表里，没有 App Paths
 _HKLM = winreg.HKEY_LOCAL_MACHINE
@@ -354,7 +402,7 @@ class NotifyService(QtCore.QObject):
             self.counts_changed.emit(dict(self.counts))
 
     def open(self, kind: str, row: dict | None = None) -> bool:
-        """点开某类消息：QQ / 微信唤出各自的面板，邮件打开 QQ 邮箱窗口。
+        """点开某类消息：QQ / 微信唤出各自的面板，邮件打开对应邮箱的网页版。
 
         返回 True 表示已经交给目标应用（无论它最后有没有抢到前台）。
         """
@@ -406,16 +454,23 @@ class NotifyService(QtCore.QObject):
         return bool(path) and launch(expand(path))
 
     def _open_mail(self, row: dict) -> bool:
-        """邮件：交给 QQ 自己打开 QQ 邮箱窗口（走它注册的 ntqq-notification 协议）。
+        """邮件：开它对应的网页版。
 
-        QQ 的邮件通知里带 `ntqq-notification://externalCommand?subcmd=openEmail;url=…`，
-        QQ 装的那层 timwp.exe 会把这条 URI 转给自己的主进程，由 QQ 打开邮箱窗口。
-        没有 url（IMAP 那条）就走不带 url 的裸命令，QQ 同样会开邮箱首页。
+        消息里带着 QQ 给的直达链接（`https://wx.mail.qq.com/login/login?...&mailid=...`），
+        交给浏览器就是 Windows 通知中心点邮件时的效果——落地的窗口标题就叫「QQ邮箱」。
+        试过更"原生"的 `ntqq-notification://…subcmd=openEmail`：QQ 收到后只是把它自己那个
+        「QQ邮箱提醒」窗口选中/激活，托盘态下那个窗口是隐藏的，而且 `ShowWindow(SW_SHOW)`
+        强显出来是白屏（Chromium 外壳不走自己的显示流程），所以这条路不可靠，不用。
+        163 / Gmail 没有直达链接，开各自网页版。
         """
         url = str(row.get("url") or "").strip()
-        if url:
-            return launch(f"{QQ_MAIL_URI};url={urllib.parse.quote(url, safe='')}")
-        return launch(QQ_MAIL_URI)
+        return launch(url or self._webmail(row))
+
+    @staticmethod
+    def _webmail(row: dict | None = None) -> str:
+        """该开哪个网页版：配置里的自定义入口优先，否则按账号/设置推。"""
+        custom = str(cfg.get("mail.webmail") or "").strip()
+        return custom or mail_home(str((row or {}).get("account") or ""))
 
     def on_flash(self, hwnd: int):
         try:

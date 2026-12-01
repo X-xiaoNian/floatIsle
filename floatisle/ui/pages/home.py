@@ -567,12 +567,11 @@ class AppTile(Hoverable):
 
 
 class MessagePopup(QtWidgets.QWidget):
-    """点历史里的一条，弹出详情。邮件会按需去 IMAP 拉正文（只读，不标已读）。"""
+    """右键历史里的一条，弹出详情。只显示通知里带的那些字，不去连服务器。"""
 
-    def __init__(self, ctx=None, parent=None):
+    def __init__(self, parent=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
-        self.ctx = ctx
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.resize(420, 300)
@@ -652,33 +651,6 @@ class MessagePopup(QtWidgets.QWidget):
         self.show()
         self.raise_()
         self._watch.start()
-        if kind == "mail" and r.get("uid") and r.get("account"):
-            self._load_mail(r)
-
-    def _load_mail(self, r):
-        svc = getattr(self.ctx, "mailcheck", None) if self.ctx is not None else None
-        if svc is None:
-            return
-        self.status.setText("正在取正文…")
-
-        def done(res):
-            if not self.isVisible():
-                return
-            if res.get("error"):
-                self.status.setText(res["error"])
-                return
-            self.body.setPlainText(res.get("body") or "（正文为空）")
-            who = res.get("sender") or ""
-            if who and who != (r.get("sender") or ""):
-                self.meta.setText(self.meta.text() + f" · {who}")
-            self.status.setText("")
-
-        def bad(msg):
-            if self.isVisible():
-                self.status.setText(f"取正文失败：{msg}")
-
-        svc.fetch_body(r.get("account"), int(r["uid"]), r.get("uidvalidity"),
-                       on_done=done, on_error=bad)
 
     def _place(self, anchor):
         p = anchor if anchor is not None else QtGui.QCursor.pos()
@@ -825,7 +797,7 @@ class MessagesPage(Page):
         self.hist = HistoryList()
         self.hist.row_clicked.connect(self._open_row)
         self.hist.row_menu.connect(self._show_detail)
-        self.popup = MessagePopup(ctx)
+        self.popup = MessagePopup()
         sc = ScrollArea()
         lay = QtWidgets.QVBoxLayout(sc.inner)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -837,12 +809,16 @@ class MessagesPage(Page):
         self.setLayout(vbox(hbox(*self.tiles.values(), spacing=8), head, (sc, 1), spacing=8))
 
     def _show_detail(self, row: dict):
+        # 邮件不弹详情：通知里没有正文，弹出来只是重复一遍标题（右键也当作打开网页版）
         if not row:
+            return
+        if row.get("kind") == "mail":
+            self._open_row(row)
             return
         self.popup.show_for(row, QtGui.QCursor.pos())
 
     def _open_row(self, row: dict):
-        """点一条消息：直接打开它所属的应用（邮箱走 QQ 的 QQ 邮箱窗口）。"""
+        """点一条消息：直接打开它所属的应用（QQ / 微信唤出面板，邮件开对应网页版）。"""
         if not row:
             return
         kind = row.get("kind") or ""

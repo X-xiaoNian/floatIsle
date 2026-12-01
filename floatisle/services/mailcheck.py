@@ -24,7 +24,7 @@ from PySide6 import QtCore
 
 from ..core.bg import run_bg, ui
 from ..core.config import DATA_DIR, cfg
-from .notify import thunderbird_profile
+from .notify import mail_host, thunderbird_profile
 
 SEEN_PATH = DATA_DIR / "mail_seen.json"
 MAX_NEW = 20          # 一轮最多提醒几条，避免首次接入时刷屏
@@ -71,61 +71,6 @@ def _decode(raw) -> str:
         return re.sub(r"\s+", " ", "".join(out)).strip()
     except Exception:  # noqa: BLE001
         return ""
-
-
-_BLOCK_TAGS = re.compile(r"</?(?:p|div|br|tr|li|h[1-6]|table|blockquote)\b[^>]*>", re.I)
-_ANY_TAG = re.compile(r"<[^>]+>")
-_STYLE_JUNK = re.compile(r"<(?:style|script|head)\b.*?</(?:style|script|head)>", re.I | re.S)
-
-
-def _html_to_text(s: str) -> str:
-    """粗粒度 HTML → 文本：够看就行，不追求还原排版。"""
-    s = _STYLE_JUNK.sub(" ", s or "")
-    s = _BLOCK_TAGS.sub("\n", s)
-    s = _ANY_TAG.sub("", s)
-    s = (s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
-          .replace("&gt;", ">").replace("&quot;", '"').replace("&#39;", "'"))
-    s = re.sub(r"[ \t\u00a0]+", " ", s)
-    s = re.sub(r"\n\s*\n\s*\n+", "\n\n", s)
-    return s.strip()
-
-
-def _plain_text(msg) -> str:
-    """从 Message 里取最适合阅读的一段文本：优先 text/plain，退而 text/html。"""
-    plain = ""
-    html = ""
-    try:
-        for part in msg.walk():
-            ctype = part.get_content_type()
-            if part.get_content_maintype() == "multipart":
-                continue
-            if part.get("Content-Disposition", "").startswith("attachment"):
-                continue
-            if ctype not in ("text/plain", "text/html"):
-                continue
-            raw = part.get_payload(decode=True) or b""
-            charset = part.get_content_charset() or "utf-8"
-            try:
-                text = raw.decode(charset, "replace")
-            except LookupError:
-                text = raw.decode("utf-8", "replace")
-            if ctype == "text/plain" and not plain:
-                plain = text
-            elif ctype == "text/html" and not html:
-                html = text
-    except Exception:  # noqa: BLE001
-        pass
-    if not plain and not html:
-        # 单段邮件没走 walk 分支，直接取 payload
-        try:
-            raw = msg.get_payload(decode=True) or b""
-            text = raw.decode(msg.get_content_charset() or "utf-8", "replace")
-            plain = text if msg.get_content_type() != "text/html" else ""
-            html = text if msg.get_content_type() == "text/html" else ""
-        except Exception:  # noqa: BLE001
-            pass
-    body = plain.strip() or _html_to_text(html)
-    return re.sub(r"\n{3,}", "\n\n", body).strip()
 
 
 class MailCheckService(QtCore.QObject):
@@ -178,6 +123,9 @@ class MailCheckService(QtCore.QObject):
             host = str(cfg.get("mail.host") or "").strip()
             user = str(cfg.get("mail.user") or "").strip()
             pwd = str(cfg.get("mail.password") or "").strip()
+            if not host:
+                # 服务器留空就按选中的邮箱类型取默认（QQ / 163 / Gmail）
+                host = mail_host(user) if user else ""
             if host and user and pwd and cfg.get("mail.enabled", True):
                 out.append({"host": host, "port": int(cfg.get("mail.port") or 993),
                             "user": user, "password": pwd, "enabled": True})
@@ -282,55 +230,6 @@ class MailCheckService(QtCore.QObject):
                 print(f"IMAP 检查失败 {a.get('host')}: {str(e)[:80]}")
                 out.append((a, None))
         return out
-
-    # ---------- 按需取正文（消息页点开某一条时用） ----------
-    def _body_of(self, user: str, uid: int, uidvalidity: int | None = None) -> dict:
-        """只读拉一封邮件的正文，返回 {sender, subject, body, date}。
-
-        用 BODY.PEEK[]，不会把邮件标成已读。只取 text/plain（没有就看 text/html 去标签）。
-        """
-        accts = [a for a in self._accounts() if a.get("user") == user]
-        if not accts:
-            return {"error": "账户不在配置里"}
-        a = accts[0]
-        m = self._connect(a)
-        try:
-            m.select("INBOX", readonly=True)
-            typ, raw = m.uid("fetch", str(uid), "(BODY.PEEK[])")
-            if typ != "OK":
-                return {"error": f"fetch 失败 {typ}"}
-            blob = b""
-            for chunk in raw or []:
-                if isinstance(chunk, tuple) and len(chunk) > 1:
-                    blob = chunk[1] or b""
-                    break
-            if not blob:
-                return {"error": "邮件为空或已被删除"}
-            msg = email.message_from_bytes(blob)
-            return {"sender": _decode(msg.get("From"))[:120],
-                    "subject": _decode(msg.get("Subject"))[:200],
-                    "date": (msg.get("Date") or "")[:80],
-                    "body": _plain_text(msg)[:4000]}
-        finally:
-            try:
-                m.logout()
-            except Exception:  # noqa: BLE001
-                pass
-
-    def fetch_body(self, user: str, uid: int, uidvalidity=None, on_done=None, on_error=None):
-        """异步版：后台线程拉正文，回到主线程。"""
-        def work():
-            return self._body_of(user, int(uid), uidvalidity)
-
-        def done(r):
-            if on_done is not None:
-                on_done(r)
-
-        def bad(e):
-            if on_error is not None:
-                on_error(str(e)[:120])
-
-        run_bg(work, on_done=done, on_error=bad)
 
     def _done(self, res):
         self._busy = False

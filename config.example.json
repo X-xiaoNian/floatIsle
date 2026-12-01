@@ -140,11 +140,13 @@
   "mail": {
     "interval_s": 120,
     "imap": [],
+    "provider": "qq",
     "enabled": false,
     "host": "",
     "port": 993,
     "user": "",
-    "password": ""
+    "password": "",
+    "webmail": ""
   },
   "live": {
     "models_dir": "models",
