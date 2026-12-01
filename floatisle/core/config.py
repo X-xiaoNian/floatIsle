@@ -15,7 +15,7 @@ CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
-CONFIG_VERSION = 2              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
+CONFIG_VERSION = 3              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
 
 DEFAULTS: dict = {
     "_version": CONFIG_VERSION,
@@ -31,7 +31,7 @@ DEFAULTS: dict = {
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,
         "exclude_from_capture": False,  # False = 灵动岛出现在截图 / 录屏里（取背景时只临时排除自己）
-        "blur_fps": 30,             # 毛玻璃取背景帧率（设置页「毛玻璃帧率」）；越高越顺滑也越费电
+        "blur_fps": 12,             # 毛玻璃取背景帧率（设置页「毛玻璃帧率」）；越高越顺滑也越费电
         "scale": 1.0,
         "default_tab": "home",
         "expand_mode": "hover",     # hover = 悬停展开 / always = 常驻展开 / never = 保持收起
@@ -239,6 +239,9 @@ class Config(QtCore.QObject):
         # v2：单账户字段（mail.user/password/host/port）搬进 mail.imap 列表，
         #     让多邮箱在界面上同时生效；搬完把单账户字段清空，避免两处都算一遍。
         self._migrate_single_mail()
+        # v3：毛玻璃帧率默认 30 -> 12（省电；仍停在 30 的旧配置跟着降）
+        if island.get("blur_fps") == 30:
+            island["blur_fps"] = 12
         self.data["_version"] = CONFIG_VERSION
         return True
 

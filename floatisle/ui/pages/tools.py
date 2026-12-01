@@ -12,11 +12,16 @@ from ...core.config import cfg
 from ...live import models as live_models
 from ..anim import clamp
 from ..theme import G, W, icon_font, theme, ui_font
-from ..widgets import (Segmented, Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, TextEdit, hbox, painter,
-                       vbox)
+from ..widgets import (Card, Combo, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea,
+                       Segmented, TextEdit, hbox, painter, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
+
+
+def _lang_opts(for_source: bool) -> list[tuple[str, str]]:
+    """语言下拉的 (显示名, 代码)；「自动检测」只做源语言。"""
+    return [(l.name, l.code) for l in langs.LANGS if for_source or l.code != langs.AUTO]
 
 
 class ClipRow(Hoverable):
@@ -656,10 +661,14 @@ class TranslatePage(Page):
         self.book.want_focus(self.want_focus)
 
         self.mode = Segmented(["文本", "实时字幕", "单词本"])
-        self.mode.setFixedWidth(240)
-        self.pair_label = Label("", 11.5, level=3)
+        self.mode.setFixedWidth(228)
+        # 语言方向：和设置页那份是同一对配置键，两边改了互相回填
+        self.lang_from = Combo([], width=96)
+        self.lang_to = Combo([], width=96)
+        self.lang_from.changed.connect(lambda i: self._pick_lang("translate.from", i))
+        self.lang_to.changed.connect(lambda i: self._pick_lang("translate.to", i))
         # 翻译服务：点一下在 DeepSeek 与有道之间切换（写回 config.json → translate.provider）
-        self.prov = PillButton("", height=24)
+        self.prov = PillButton("", height=24, min_width=128)
         self.prov.clicked.connect(self._toggle_provider)
         self._sync_provider()
         self.modes = QtWidgets.QStackedWidget()
@@ -667,7 +676,9 @@ class TranslatePage(Page):
         self.modes.addWidget(live_w)
         self.modes.addWidget(self.book)
         self.mode.changed.connect(self.modes.setCurrentIndex)
-        self.setLayout(vbox(hbox(self.mode, None, self.pair_label, self.prov, spacing=8), (self.modes, 1), spacing=8))
+        self.setLayout(vbox(
+            hbox(self.mode, None, self.lang_from, Label("→", 12, level=3), self.lang_to, self.prov, spacing=6),
+            (self.modes, 1), spacing=8))
 
         lv = ctx.live
         lv.segment.connect(self.view.on_segment)
@@ -833,11 +844,35 @@ class TranslatePage(Page):
         src = langs.normalize(cfg.get("translate.from"), "ja")
         dst = langs.normalize(cfg.get("translate.to"), "zh")
         self.input.setPlaceholderText(f"输入{langs.prompt_name(src)}，回车翻译")
-        self.pair_label.setText(f"{langs.name(src)} → {langs.name(dst)}")
+        self._fill_lang_combos(src, dst)
         # 点词查词依赖 fugashi 分词 + Yomitan 日语词典，只有日语源能点；
         # 其他语言照常显示字幕，只是不做可点击切词（不假装支持）。
         self.view.tokens_fn = self.ctx.learn.tokens if src == "ja" else None
         self._sync_hint()
+
+    def _fill_lang_combos(self, src: str, dst: str):
+        """按配置回填顶部那两个语言下拉；emit=False，不会反过来改配置。"""
+        for cb, opts, cur in ((self.lang_from, _lang_opts(True), src),
+                              (self.lang_to, _lang_opts(False), dst)):
+            texts = [t for t, _ in opts]
+            if cb.items != texts:
+                cb.set_items(texts)
+            codes = [c for _, c in opts]
+            cb.set_index(codes.index(cur) if cur in codes else 0)
+
+    def _pick_lang(self, key: str, i: int):
+        opts = _lang_opts(key == "translate.from")
+        if not 0 <= i < len(opts):
+            return
+        code = opts[i][1]
+        if langs.normalize(cfg.get(key), "") == code:
+            return
+        cfg.set(key, code)
+        self._sync_langs()
+        # 设置页那两个下拉跟着变（它那边 set_index(emit=False)，不会绕回来）
+        page = (getattr(self.ctx, "pages", None) or {}).get("cfg")
+        if page is not None and hasattr(page, "_sync_dir_ui"):
+            page._sync_dir_ui()
 
     def _sync_hint(self):
         src = langs.normalize(cfg.get("translate.from"), "ja")

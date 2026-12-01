@@ -1026,7 +1026,7 @@ class Island(QtWidgets.QWidget):
         if moving:
             interval = 1 / 40
         else:
-            fps = max(2.0, float(cfg.get("island.blur_fps", 30)))
+            fps = max(2.0, float(cfg.get("island.blur_fps", 12)))
             interval = 1 / (fps if self.expanded else min(fps, 3.0))   # 收起静止时身后画面变化不敏感
             if self.capture_visible():
                 # 参与截图时，每次取背景都要临时把自己排除约 17ms：静止时降低频率，

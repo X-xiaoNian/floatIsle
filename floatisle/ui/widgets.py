@@ -8,7 +8,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .anim import Spring, clamp
-from .theme import W, icon_font, theme, ui_font
+from .theme import G, W, icon_font, theme, ui_font
 
 Qt = QtCore.Qt
 AA = QtGui.QPainter.RenderHint.Antialiasing
@@ -143,19 +143,21 @@ class IconButton(Hoverable):
 
 
 class PillButton(Hoverable):
-    """胶囊按钮：图标 + 文字。"""
-    def __init__(self, text: str, glyph: str = "", parent=None, height: int = 30, primary: bool = False):
+    """胶囊按钮：图标 + 文字。min_width 给文字留足空间，避免被布局挤压后省略。"""
+    def __init__(self, text: str, glyph: str = "", parent=None, height: int = 30, primary: bool = False,
+                 min_width: int = 0):
         super().__init__(parent)
         self.text = text
         self.glyph = glyph
         self.primary = primary
+        self._min_w = int(min_width)
         self.setFixedHeight(height)
         self._fit()
 
     def _fit(self):
         fm = QtGui.QFontMetrics(ui_font(12.5, W.Medium))
         w = fm.horizontalAdvance(self.text) + 26 + (20 if self.glyph else 0)
-        self.setMinimumWidth(min(w, self.maximumWidth()))
+        self.setMinimumWidth(max(self._min_w, min(w, self.maximumWidth())))
 
     def set_text(self, t: str):
         self.text = t
@@ -481,6 +483,76 @@ class Segmented(QtWidgets.QWidget, Themed):
         for i, t in enumerate(self.items):
             p.setPen(theme.pill_text() if i == self.index else theme.text(0.6))
             p.drawText(QtCore.QRectF(r.x() + cw * i, r.y(), cw, r.height()), Qt.AlignmentFlag.AlignCenter, t)
+
+
+class Combo(QtWidgets.QWidget, Themed):
+    """下拉选择：自绘圆角框，点开是主题化菜单（替代系统 QComboBox）。"""
+
+    changed = QtCore.Signal(int)
+
+    def __init__(self, items=(), parent=None, width: int = 240):
+        super().__init__(parent)
+        self.items = list(items)
+        self.index = 0
+        self.setFixedSize(width, 30)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hook_theme()
+        self.setToolTip(self.current())
+
+    def set_items(self, items, index: int = 0):
+        self.items = list(items)
+        self.index = int(clamp(index, 0, max(0, len(self.items) - 1)))
+        self.setToolTip(self.current())
+        self.update()
+
+    def set_index(self, i: int, emit: bool = False):
+        i = int(clamp(i, 0, max(0, len(self.items) - 1)))
+        if i != self.index:
+            self.index = i
+            self.setToolTip(self.current())
+            self.update()
+            if emit:
+                self.changed.emit(i)
+
+    def current(self) -> str:
+        return self.items[self.index] if self.items else ""
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton or not self.items:
+            return
+        menu = QtWidgets.QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
+        bg, fg, sel = theme.menu_qss()
+        menu.setStyleSheet(
+            f"QMenu{{background:{bg};border-radius:12px;padding:6px;color:{fg};"
+            "font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}"
+            "QMenu::item{padding:6px 18px 6px 12px;border-radius:8px}"
+            f"QMenu::item:selected{{background:{sel}}}"
+            "QMenu::indicator{width:0}")
+        for i, text in enumerate(self.items):
+            act = menu.addAction(("✓ " if i == self.index else "    ") + text)
+            act.setData(i)
+        picked = menu.exec(self.mapToGlobal(QtCore.QPoint(0, self.height() + 4)))
+        if picked is not None:
+            self.set_index(int(picked.data()), emit=True)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QtGui.QPen(theme.outline(), 1))
+        p.setBrush(theme.card(0.9))
+        p.drawRoundedRect(r, 9, 9)
+        p.setFont(ui_font(12, W.Medium))
+        p.setPen(theme.text())
+        box = r.adjusted(10, 0, -24, 0)
+        fm = QtGui.QFontMetrics(p.font())
+        p.drawText(box, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   fm.elidedText(self.current(), Qt.TextElideMode.ElideRight, int(box.width())))
+        p.setFont(icon_font(11))
+        p.setPen(theme.text(0.55))
+        p.drawText(r.adjusted(0, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, G.DOWN)
 
 
 class Sparkline(QtWidgets.QWidget, Themed):

@@ -17,9 +17,9 @@ from ...live import models as live_models
 from ...services.mailcheck import host_for
 from ...services.notify import MAIL_ALIASES, MAIL_PROVIDERS, mail_provider
 from ..anim import Spring, clamp
-from ..theme import G, THEME_NAMES, W, icon_font, theme, ui_font
-from ..widgets import (Card, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented, Themed,
-                       hbox, painter, vbox)
+from ..theme import G, THEME_NAMES, W, theme
+from ..widgets import (Card, Combo, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
+                       Themed, hbox, painter, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -117,71 +117,6 @@ class Switch(QtWidgets.QWidget, Themed):
 
 
 CTRL_W = 240      # 右列统一宽度：所有控件右边缘对齐
-
-
-class Combo(QtWidgets.QWidget, Themed):
-    """下拉选择：自绘圆角框，点开是主题化菜单（替代系统 QComboBox）。"""
-
-    changed = QtCore.Signal(int)
-
-    def __init__(self, items=(), parent=None, width: int = CTRL_W):
-        super().__init__(parent)
-        self.items = list(items)
-        self.index = 0
-        self.setFixedSize(width, 30)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hook_theme()
-
-    def set_items(self, items, index: int = 0):
-        self.items = list(items)
-        self.index = int(clamp(index, 0, max(0, len(self.items) - 1)))
-        self.update()
-
-    def set_index(self, i: int, emit: bool = False):
-        i = int(clamp(i, 0, max(0, len(self.items) - 1)))
-        if i != self.index:
-            self.index = i
-            self.update()
-            if emit:
-                self.changed.emit(i)
-
-    def current(self) -> str:
-        return self.items[self.index] if self.items else ""
-
-    def mouseReleaseEvent(self, e):
-        if e.button() != Qt.MouseButton.LeftButton or not self.items:
-            return
-        menu = QtWidgets.QMenu(self)
-        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
-        menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
-        bg, fg, sel = theme.menu_qss()
-        menu.setStyleSheet(
-            f"QMenu{{background:{bg};border-radius:12px;padding:6px;color:{fg};"
-            "font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}"
-            "QMenu::item{padding:6px 18px 6px 12px;border-radius:8px}"
-            f"QMenu::item:selected{{background:{sel}}}"
-            "QMenu::indicator{width:0}")
-        for i, text in enumerate(self.items):
-            act = menu.addAction(("✓ " if i == self.index else "    ") + text)
-            act.setData(i)
-        picked = menu.exec(self.mapToGlobal(QtCore.QPoint(0, self.height() + 4)))
-        if picked is not None:
-            self.set_index(int(picked.data()), emit=True)
-
-    def paintEvent(self, e):
-        p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QtGui.QPen(theme.outline(), 1))
-        p.setBrush(theme.card(0.9))
-        p.drawRoundedRect(r, 9, 9)
-        p.setFont(ui_font(12, W.Medium))
-        p.setPen(theme.text())
-        p.drawText(r.adjusted(10, 0, -24, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   self.current())
-        p.setFont(icon_font(11))
-        p.setPen(theme.text(0.55))
-        p.drawText(r.adjusted(0, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, G.DOWN)
 
 
 class MailAccounts(QtWidgets.QWidget, Themed):
@@ -477,6 +412,18 @@ class SettingsPage(Page):
             if hasattr(page, "_sync_models"):
                 page._sync_models()
 
+    def _sync_dir_ui(self):
+        """把「翻译方向」两个下拉按配置回填；翻译页改了语言时由它回调。"""
+        for cb, key, opts in ((getattr(self, "_dir_from", None), "translate.from",
+                               [(l.name, l.code) for l in langs.LANGS]),
+                              (getattr(self, "_dir_to", None), "translate.to",
+                               [(l.name, l.code) for l in langs.LANGS if l.code != langs.AUTO])):
+            if cb is None:
+                continue
+            cur = langs.normalize(cfg.get(key), langs.AUTO if key == "translate.from" else "")
+            codes = [c for _, c in opts]
+            cb.set_index(codes.index(cur) if cur in codes else 0)
+
     def _switch(self, key: str, apply=None, invert: bool = False) -> Switch:
         sw = Switch(bool(cfg.get(key)) != invert)
 
@@ -555,12 +502,12 @@ class SettingsPage(Page):
 
         b = self._card(
             "行为",
-            Row("位置固定", self._combo(
+            Row("位置固定", self._choice(
                 "island.position",
-                [("自由（可拖动）", "free"), ("中上", "top"), ("中下", "bottom"),
+                [("自由", "free"), ("中上", "top"), ("中下", "bottom"),
                  ("中左", "left"), ("中右", "right")],
                 lambda v: self.island and self.island.set_position_preset(v)),
-                "选定后钉在该边正中，不能再拖动"),
+                "自由 = 可以拖到任意位置；选其余四项则钉在那条边的正中，不能再拖动"),
             Row("全屏时隐藏", self._switch("island.hide_fullscreen"),
                 "游戏 / 视频全屏时把它藏起来"),
             Row("出现在截图里", self._switch("island.exclude_from_capture", invert=True),
@@ -580,12 +527,6 @@ class SettingsPage(Page):
         def label_of(key: str) -> str:
             return {"deepseek": "DeepSeek", "youdao": "有道智云"}.get(key, key)
 
-        def sync_provider(_=None):
-            page = (getattr(self.ctx, "pages", None) or {}).get("trans")
-            if page is not None and hasattr(page, "_sync_provider"):
-                page._sync_provider()
-            self._prov_note.setText(f"当前：{label_of(current_provider())}")
-
         test = PillButton("测试连接", G.BOLT, height=26)
         test.clicked.connect(self._test)
         self._prov_note = Label(f"当前：{label_of(current_provider())}", 10.5, level=3)
@@ -597,14 +538,12 @@ class SettingsPage(Page):
 
         src_langs = [(l.name, l.code) for l in langs.LANGS]
         dst_langs = [(l.name, l.code) for l in langs.LANGS if l.code != auto]
+        self._dir_from = self._combo("translate.from", src_langs, self._sync_trans, width=104,
+                                    normalize=as_code)
+        self._dir_to = self._combo("translate.to", dst_langs, self._sync_trans, width=104,
+                                   normalize=as_code)
         dir_w = QtWidgets.QWidget()
-        dir_w.setLayout(hbox(
-            self._combo("translate.from", src_langs, self._sync_trans, width=104,
-                        normalize=as_code),
-            Label("→", 12, level=3),
-            self._combo("translate.to", dst_langs, self._sync_trans, width=104,
-                        normalize=as_code),
-            spacing=4))
+        dir_w.setLayout(hbox(self._dir_from, Label("→", 12, level=3), self._dir_to, spacing=4))
 
         def sync_model(model_id):
             model = live_models.resolve(model_id)
@@ -622,6 +561,43 @@ class SettingsPage(Page):
         self._model_note = Label("", 10.5, level=3, wrap=True)
         model_opts = [(f"{m.name}（{m.size_mb}MB）", m.id) for m in live_models.MODELS.values()]
 
+        # 两家服务的密钥分两页，用上面的滑块切；「服务」那一项改了也一起翻页
+        def page_of(*rows) -> QtWidgets.QWidget:
+            pg = QtWidgets.QWidget()
+            pg.setLayout(vbox(*rows, spacing=9))
+            return pg
+
+        ds_page = page_of(
+            Row("DeepSeek Key", self._text("translate.api_key", "sk-…", secret=True)),
+            Row("DeepSeek 模型", self._text("translate.model", "deepseek-flash")))
+        yd_page = page_of(
+            Row("有道 app_key", self._text("translate.youdao.app_key", "应用 ID", secret=True),
+                "在 ai.youdao.com 建「API」类型应用后获得"),
+            Row("有道 app_secret", self._text("translate.youdao.app_secret", "应用密钥", secret=True)),
+            Row("有道模式", self._choice(
+                "translate.youdao.mode", [("文本翻译", "nmt"), ("大模型", "llm")]),
+                "nmt 按字符计费、更快；llm 流式、更通顺"),
+            Row("子曰模型", self._choice(
+                "translate.youdao.llm_option", [("pro 14B", 0), ("lite 1.5B", 3)])))
+        self._prov_tab = Segmented(["DeepSeek 设置", "有道设置"])
+
+        def show_provider_page(i: int):
+            ds_page.setVisible(i == 0)
+            yd_page.setVisible(i == 1)
+
+        self._prov_tab.changed.connect(show_provider_page)
+        show_provider_page(0 if current_provider() != "youdao" else 1)
+        self._prov_tab.set_index(0 if current_provider() != "youdao" else 1)
+
+        def sync_provider(_=None):
+            page = (getattr(self.ctx, "pages", None) or {}).get("trans")
+            if page is not None and hasattr(page, "_sync_provider"):
+                page._sync_provider()
+            self._prov_note.setText(f"当前：{label_of(current_provider())}")
+            which = 0 if current_provider() != "youdao" else 1
+            self._prov_tab.set_index(which)
+            show_provider_page(which)
+
         tr = self._card(
             "翻译",
             Row("翻译方向", dir_w, "文本翻译与实时字幕共用；源语言选「自动检测」时按文本判断"),
@@ -630,16 +606,9 @@ class SettingsPage(Page):
             Row("服务", self._choice(
                 "translate.provider", [("DeepSeek", "deepseek"), ("有道智云", "youdao")],
                 sync_provider), self._prov_note),
-            Row("DeepSeek Key", self._text("translate.api_key", "sk-…", secret=True)),
-            Row("DeepSeek 模型", self._text("translate.model", "deepseek-flash")),
-            Row("有道 app_key", self._text("translate.youdao.app_key", "应用 ID", secret=True),
-                "在 ai.youdao.com 建「API」类型应用后获得"),
-            Row("有道 app_secret", self._text("translate.youdao.app_secret", "应用密钥", secret=True)),
-            Row("有道模式", self._choice(
-                "translate.youdao.mode", [("文本翻译", "nmt"), ("大模型", "llm")]),
-                "nmt 按字符计费、更快；llm 流式、更通顺"),
-            Row("子曰模型", self._choice(
-                "translate.youdao.llm_option", [("pro 14B", 0), ("lite 1.5B", 3)])),
+            self._prov_tab,
+            ds_page,
+            yd_page,
             Row("", test))
         sync_model(live_models.selected().id)
 
@@ -737,7 +706,7 @@ class SettingsPage(Page):
             Row("悬停展开延迟", self._num("island.hover_expand_ms", 0, 2000), "毫秒"),
             Row("收起延迟", self._num("island.collapse_delay_ms", 0, 3000), "毫秒"),
             Row("毛玻璃帧率", self._num("island.blur_fps", 2, 60, apply=lambda v: self.island and self.island._kick()),
-                "默认 30；越高越顺滑，也越费电"),
+                "默认 12；越高越顺滑，也越费电"),
             Row("剪贴板保留条数", self._num("clipboard.max", 1, 200)))
 
         def set_privacy(on: bool):
