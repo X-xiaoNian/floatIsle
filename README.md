@@ -31,6 +31,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 - **液态外形**：与屏幕边缘以表面张力相连；按住拖动会拉丝、断开，松手吸附最近的边
 - **跨屏拖动**：从收起的胶囊或展开后的导航栏空白处拖，在目标屏松手
+- **位置固定**：外观设置里可把岛钉在中上 / 中下 / 中左 / 中右，选中后不能再拖动；选「自由」才拖到哪记到哪
 - **收起态**：时钟 / 小形象 / 正在播放，滚轮切换
 - **小形象**：发光双眼跟着鼠标看，靠近时随机换表情，按压会被挤歪
 - **极简细边**：收起后只在吸附边留 4 个逻辑像素、96 长，悬停即展开
@@ -62,7 +63,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 导航栏最右边那个齿轮，或右键菜单最上面的「设置…」。三组：
 
-- **外观**：主题、展开方式、收起态、自动轮换、全屏时隐藏、出现在截图里、鼠标穿透、收起时留细边
+- **外观**：主题、展开方式、收起态、自动轮换、位置固定、全屏时隐藏、出现在截图里、鼠标穿透、收起时留细边
 - **服务**：翻译服务商与密钥、翻译方向与识别模型、天气（城市 / OpenWeather Key / 刷新间隔）
 - **高级**：热键、截图（保存目录 / 贴图上限 / Enter 复制 / 截完释放内存）、手感（悬停延迟 / 收起延迟 / 毛玻璃帧率 / 剪贴板上限）、开机自启、重新加载配置、崩溃记录（打标记 / 打开日志目录）
 
@@ -112,9 +113,12 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
   "snip": { "save_dir": "", "max_pins": 3, "auto_copy": true, "trim_after_close": true },
   "apps": { "restore_hotkey": { "qq.exe": "Ctrl+Alt+Z",
                                 "weixin.exe": "Ctrl+Alt+W", "wechat.exe": "Ctrl+Alt+W" } },
-  "island": { "theme": "auto", "expand_mode": "hover", "compact_view": "clock", "autostart": false }
+  "island": { "theme": "auto", "expand_mode": "hover", "compact_view": "clock",
+              "position": "free", "autostart": false }
 }
 ```
+
+`island.position` 就是设置页「外观 → 位置固定」：`free` 自由拖动（拖到哪记到哪，落在 `island.edge` + `island.pos`），`top` / `bottom` / `left` / `right` 分别钉在中上、中下、中左、中右，此时位置由它决定、`edge` / `pos` 不再生效，岛也不能拖动。
 
 `apps.restore_hotkey` 是消息页点击时用的「显示窗口」热键：浮屿先找已经可见的窗口直接切过去，找不到就模拟发这个热键，让应用自己把面板展开（托盘里收着的也能唤出来）。QQ 默认 `Ctrl+Alt+Z`、微信默认 `Ctrl+Alt+W`；如果你在应用里改过，这里改成一样的即可。
 

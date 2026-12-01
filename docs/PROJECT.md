@@ -205,13 +205,13 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
-| `ui/island.py` | 1410 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
+| `ui/island.py` | 1457 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
 | `ui/widgets.py` | 728 | 全部自绘控件（`Segmented` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
 | `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
 | `ui/pages/tools.py` | 915 | 剪贴板页 + 翻译页（含实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 681 | 股票页 + 天气页 |
 | `ui/pages/home.py` | 649 | 主页 + 消息页 |
-| `ui/pages/settings.py` | 600 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件 |
+| `ui/pages/settings.py` | 685 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
 | `ui/pages/usage.py` | 104 | 用量页 |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
@@ -300,7 +300,7 @@ cd D:\wisland-src
 | `test_usage.py` | 6 | 用量解析、Codex 会话计数、错误映射 |
 | `test_lyrics.py` | 4 | 歌词时间轴、翻译合并 |
 | `test_codex_process.py` | 2 | Codex 进程识别 |
-| `test_desktop.py` | 2 | 屏幕 / 缩放换算 |
+| `test_desktop.py` | 4 | 屏幕 / 缩放换算、位置固定与禁拖 |
 | `test_edge_strip.py` | 1 | 收起态细边命中 |
 
 **测试注意事项**：
@@ -376,7 +376,7 @@ cd D:\wisland-src
 6. **`Config.changed` 是死信号**：`floatisle/core/config.py:167` 声明了 `changed = QtCore.Signal()`，全项目无人 `emit`、无人 `connect`。想让设置页改造后自动刷新其他页面时才会用到它。
 7. **`ui/pages/system.py` 里的 `TasksPage` / `PerfPage` 没注册**：`:269` 与 `:339` 定义了窗口页和性能页，但 `app.py:256` 的 `pages` 列表里没有它们，用户点不到。要么接进导航，要么删掉。
 8. **`app.py` 697 行且职责偏多**：页面装配、菜单、热键、自启、影像都在里面。真要拆，优先把「注册表 / 自启」（`_autostart_cmd` / `sync_autostart` / `set_autostart`）与「右键菜单」（`build_menu`）拆成 `core/startup.py` 和 `ui/menu.py`——但改动面大，收益只是好看，不急。
-9. **`ui/island.py` 1410 行**：走位、弹簧、绘制、命中、热键混在一起。同理，不急。
+9. **`ui/island.py` 1457 行**：走位、弹簧、绘制、命中、热键混在一起。同理，不急。
 10. **`data/floatisle.log` 只追加不轮转**：`run.pyw` 的 `_Tee` 没有上限，长期运行会一直长。量不大（正常一天几十 KB），但要知道它就在那儿。
 
 ### 明确不做的
