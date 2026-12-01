@@ -13,8 +13,8 @@ from ...core.config import cfg, expand
 from ...services.notify import mail_preview, mail_subject
 from ..anim import Spring, clamp
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
-from ..widgets import (Card, Hoverable, IconButton, Label, PillButton, ScrollArea, Themed, fmt_time, hbox,
-                       painter, rounded_pixmap, vbox)
+from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed, fmt_time,
+                       hbox, painter, rounded_pixmap, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -223,8 +223,9 @@ class MediaCard(Card):
         return
 
     def _open_player(self):
-        items = cfg.get("launcher") or []
-        it = next((i for i in items if "cloudmusic" in str(i.get("path", "")).lower()), items[0] if items else None)
+        items = [i for i in launcher_rows() if i.get("path")]
+        it = next((i for i in items if "cloudmusic" in str(i.get("path", "")).lower()),
+                  items[0] if items else None)
         if it:
             self.ctx.windows.open_or_focus(expand(it["path"]), it.get("exe"))
 
@@ -309,6 +310,35 @@ class Action(Hoverable):
         p.drawText(QtCore.QRectF(r.x(), r.y() + 32, r.width(), 18), Qt.AlignmentFlag.AlignCenter, self.title)
 
 
+# ======================================================================== 启动器
+# 配置里 launcher 是一个列表，每项要么 {"name","path"[,"icon","args","exe"]} 指向一个程序，
+# 要么 {"name","action"} 直接执行浮屿自己的动作 —— 后者不依赖任何 exe，换机器也能用。
+ACTIONS: dict[str, tuple[str, str]] = {
+    "translate": ("翻译剪贴板", G.TRANSLATE),
+    "snip": ("截图", G.SNIP),
+    "clipboard": ("剪贴板", G.CLIP),
+    "messages": ("消息", G.MESSAGE),
+    "usage": ("用量", G.PULSE),
+    "settings": ("设置", G.GEAR),
+}
+
+# 直接跳到某一页的动作：键 -> 导航栏的页面 key
+PAGE_ACTIONS = {"clipboard": "clip", "messages": "msg", "usage": "usage", "settings": "cfg"}
+
+
+def launcher_rows() -> list[dict]:
+    """配置里的启动器项（顺带过滤掉手改坏的非 dict 项）。"""
+    return [dict(i) for i in (cfg.get("launcher") or []) if isinstance(i, dict)]
+
+
+def launcher_name(item: dict) -> str:
+    act = str(item.get("action") or "")
+    if act:
+        return str(item.get("name") or (ACTIONS.get(act) or ("", ""))[0] or act)
+    base = os.path.basename(str(item.get("path") or ""))
+    return str(item.get("name") or base or "?")
+
+
 _icon_provider = None
 
 
@@ -346,32 +376,47 @@ def resolve_appx(spec: str, cb):
 
 
 class LaunchIcon(Hoverable):
-    def __init__(self, item: dict, opener=None, parent=None):
+    """启动器里的一格：程序（取 exe 图标）或浮屿动作（取码位图标）。右键出编辑菜单。"""
+
+    def __init__(self, item: dict, opener=None, parent=None, index: int = -1, page=None):
         super().__init__(parent)
         self.item = item
         self.opener = opener
+        self.index = index
+        self.page = page
         self.path = expand(item.get("path", ""))
+        self.glyph = ACTIONS.get(str(item.get("action") or ""), ("", ""))[1]
         icon_spec = item.get("icon", "")
         self.pm = None
-        if str(icon_spec).startswith("appx:"):
+        if self.glyph:
+            pass                          # 浮屿动作：固定用码位图标
+        elif str(icon_spec).startswith("appx:"):
             resolve_appx(icon_spec, self._set_icon)
         else:
             self.pm = file_icon(expand(icon_spec) or self.path)
+        if not self.glyph and self.pm is None and "://" in self.path:
+            self.glyph = G.GLOBE          # 网址没有文件图标，退一个地球
         self.setFixedSize(44, 44)
-        self.setToolTip(item.get("name", os.path.basename(self.path)))
+        self.setToolTip(f"{launcher_name(item)}\n右键：重命名 / 换图标 / 移动 / 移除")
         self.clicked.connect(self.run)
+        self.right_clicked.connect(self._menu)
 
     def _set_icon(self, path):
         self.pm = file_icon(path)
         self.update()
 
+    def _menu(self):
+        if self.page is not None:
+            self.page.icon_menu(self)
+
     def run(self):
         args = self.item.get("args") or []
         if isinstance(args, str):
             args = args.split()
+        act = str(self.item.get("action") or "")
         if self.opener is not None:
-            self.opener(self.path, self.item.get("exe"), args)
-        else:
+            self.opener(self.path, self.item.get("exe"), args, act)
+        elif not act:
             launch(self.path, args)
 
     def paintEvent(self, e):
@@ -387,13 +432,44 @@ class LaunchIcon(Hoverable):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(c)
             p.drawRoundedRect(r, 12, 12)
-        if self.pm is not None:
+        if self.glyph:
+            p.setFont(icon_font(20))
+            p.setPen(theme.text(0.85))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
+        elif self.pm is not None:
             ir = QtCore.QRectF(r.center().x() - 14, r.center().y() - 14, 28, 28)
             p.drawPixmap(ir.toRect(), self.pm)
         else:
             p.setFont(ui_font(15, W.Bold))
             p.setPen(theme.text(0.8))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, (self.item.get("name") or "?")[:1])
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, launcher_name(self.item)[:1])
+
+
+class AddTile(Hoverable):
+    """虚线小格：点一下加程序或浮屿动作。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(44, 44)
+        self.setToolTip("添加启动项")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(2.5, 2.5, -2.5, -2.5)
+        s = self.press_scale() * (1 + 0.04 * self._hover.x)
+        p.translate(r.center())
+        p.scale(s, s)
+        p.translate(-r.center())
+        pen = QtGui.QPen(theme.text3(0.42 + 0.4 * self._hover.x))
+        pen.setWidthF(1.2)
+        pen.setStyle(Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(r, 12, 12)
+        p.setFont(icon_font(15))
+        p.setPen(theme.text3(0.6 + 0.4 * self._hover.x))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, G.ADD)
 
 
 class PetWidget(QtWidgets.QWidget):
@@ -487,6 +563,10 @@ class HomePage(Page):
         gw.setFixedWidth(150)
         self.strip = LaunchStrip()
         self.launch_row = self.strip.row
+        self.rename_edit = None
+        self._rename_finish = None
+        self._excl_saved = False
+        self._excl_was = False
         self.build_launcher()
         self.pet = PetWidget()
         # 播放卡贴左、四个按钮贴右，各自收窄；中间整块留给小形象
@@ -499,14 +579,348 @@ class HomePage(Page):
             it = self.launch_row.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        for item in cfg.get("launcher") or []:
-            self.launch_row.addWidget(LaunchIcon(item, self._open))
+        rows = launcher_rows()
+        for i, item in enumerate(rows):
+            self.launch_row.addWidget(LaunchIcon(item, self.open_item, self, index=i, page=self))
+        self.add_tile = AddTile()
+        self.add_tile.clicked.connect(self.add_menu)
+        self.launch_row.addWidget(self.add_tile)
         self.launch_row.addStretch(1)
 
-    def _open(self, path, exe=None, args=None):
+    # ---------------- 启动器编辑 ----------------
+    def save_rows(self, rows: list[dict]):
+        cfg.set("launcher", rows)
+        self.build_launcher()
+        if self.island:
+            self.island.page_size_changed()
+
+    def _hold(self):
+        """弹出对话框 / 行内输入框期间按住展开态。
+
+        用独立的 "dlg" 锁：菜单那边会在 aboutToHide 之后 400ms 清掉 "menu"，
+        不能让它把还在填的输入框 / 还在选的对话框一起算进去。
+        """
+        isl = self.island
+        if isl:
+            isl.locks.add("dlg")
+            # 毛玻璃每帧都在 SetWindowDisplayAffinity 同一个 hwnd，和系统对话框抢 DWM 时容易出事；
+            # 对话框期间先摘掉这层自我排除，松手时按原值还回去。
+            bd = getattr(isl, "backdrop", None)
+            if bd is not None and not self._excl_saved:
+                self._excl_was = bool(bd.self_exclude)
+                self._excl_saved = True
+                bd.self_exclude = False
+        return isl
+
+    def _attach_menu_lock(self, m):
+        """菜单可能连着弹（添加菜单里再弹动作菜单）：最后一个关掉前都别松手。
+
+        锁在 aboutToShow 里才加，菜单要是没弹起来（异常 / 被取消）也不会把岛卡在展开态。
+        """
+        isl = self.island
+        if not isl:
+            return
+
+        def later():
+            alive = any(isinstance(w, QtWidgets.QMenu) and w.isVisible()
+                        for w in QtWidgets.QApplication.topLevelWidgets())
+            if not alive:
+                isl.locks.discard("menu")
+
+        m.aboutToShow.connect(lambda: isl.locks.add("menu"))
+        m.aboutToHide.connect(lambda: QtCore.QTimer.singleShot(400, later))
+
+    def _release(self, isl):
+        if isl:
+            isl.locks.discard("dlg")
+            if self._excl_saved:
+                bd = getattr(isl, "backdrop", None)
+                if bd is not None:
+                    bd.self_exclude = self._excl_was
+                self._excl_saved = False
+
+    def open_item(self, path, exe=None, args=None, action=""):
+        if action:
+            self.run_action(action)
+            return
         res = self.ctx.windows.open_or_focus(path, exe, args)
         if res == "focused" and self.island:
             self.island.collapse()
+
+    def run_action(self, key: str):
+        """启动器里的「浮屿动作」项：直接调内部能力，不依赖外部程序。"""
+        if key == "translate":
+            self.ctx.actions.translate_clipboard()
+        elif key == "snip":
+            self.ctx.actions.snip()
+        elif key and key in PAGE_ACTIONS and self.island:
+            self.island.expand(PAGE_ACTIONS[key])
+
+    def add_menu(self):
+        from .system import styled_menu
+        m = styled_menu(self)
+        m.addAction("添加程序…").triggered.connect(self.pick_program)
+        m.addAction("添加文件夹…").triggered.connect(self.pick_folder)
+        m.addAction("添加网址…").triggered.connect(self.pick_url)
+        m.addAction("添加浮屿动作…").triggered.connect(lambda: self._action_menu(self.add_tile))
+        self._attach_menu_lock(m)
+        m.popup(QtGui.QCursor.pos())
+
+    def _action_menu(self, anchor):
+        from .system import styled_menu
+        m = styled_menu(self)
+        used = {str(i.get("action") or "") for i in launcher_rows()}
+        for key, (label, _glyph) in ACTIONS.items():
+            a = m.addAction(label + ("   已添加" if key in used else ""))
+            a.setEnabled(key not in used)
+            a.triggered.connect(lambda _=False, k=key: self.add_action(k))
+        self._attach_menu_lock(m)
+        m.popup(anchor.mapToGlobal(QtCore.QPoint(0, anchor.height() + 4)))
+
+    def add_action(self, key: str):
+        label = (ACTIONS.get(key) or (key, ""))[0]
+        rows = launcher_rows()
+        rows.append({"name": label, "action": key})
+        self.save_rows(rows)
+
+    def pick_program(self):
+        isl = self._hold()
+        start = os.path.join(os.environ.get("ProgramData", "C:/ProgramData"),
+                            "Microsoft/Windows/Start Menu/Programs")
+        if not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        try:
+            dlg = QtWidgets.QFileDialog(None, "选择要加到主页的程序（可多选）", start,
+                                       "程序 (*.exe *.lnk *.bat *.cmd *.url);;所有文件 (*.*)")
+            dlg.setFileMode(QtWidgets.QFileDialog.FileMode.ExistingFiles)
+            # 一律用 Qt 自绘对话框：原生 IFileOpenDialog 会加载 shell 命名空间扩展，
+            # 和本进程的毛玻璃 / 分层窗口反复抢 DWM，实测能把进程打崩（0xC0000005）。
+            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
+            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
+            paths = dlg.selectedFiles() if dlg.exec() else []
+        finally:
+            self._release(isl)
+        if paths:
+            self.add_programs(paths)
+
+    def pick_folder(self):
+        isl = self._hold()
+        try:
+            dlg = QtWidgets.QFileDialog(None, "选择要加到主页的文件夹", os.path.expanduser("~"))
+            dlg.setFileMode(QtWidgets.QFileDialog.FileMode.Directory)
+            dlg.setOption(QtWidgets.QFileDialog.Option.ShowDirsOnly, True)
+            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
+            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
+            chosen = dlg.selectedFiles() if dlg.exec() else []
+        finally:
+            self._release(isl)
+        if chosen:
+            self.add_program(chosen[0])
+
+    def pick_url(self):
+        """网址 / 任意 URI：在条尾就地输入，回车添加。"""
+        self._inline_edit(len(launcher_rows()), "https://", "回车添加到主页，Esc 取消",
+                          self.add_url)
+
+    def add_url(self, url: str) -> bool:
+        url = url.strip()
+        if not url or url == "https://":
+            return False
+        if "://" not in url:
+            url = "https://" + url
+        rows = launcher_rows()
+        key = self._path_key(url)
+        if any(self._path_key(r.get("path") or "") == key for r in rows if r.get("path")):
+            if self.island:
+                self.island.activity({"glyph": G.CHECK, "title": "这个网址已经在主页了"}, 2.0)
+            return False
+        host = url.split("://", 1)[1].split("/")[0] or url
+        rows.append({"name": host, "path": url})
+        self.save_rows(rows)
+        return True
+
+    def _inline_edit(self, at: int, text: str, tip: str, commit):
+        """在启动器条里就地插入一个输入框：回车 / 失焦把内容交给 commit，Esc 放弃。
+
+        岛屿是 WS_EX_NOACTIVATE 的分层窗口，输入期间要临时要焦点（want_focus），
+        同时用 locks 按住展开态；收尾一律 build_launcher() 重建，别手工维护下标。
+        commit 自己写过配置就返回 True，省掉这里的一次重复重建。
+        """
+        prev = self._rename_finish          # 上一个还没收尾的输入框先取消，别让它被覆盖
+        if prev is not None:
+            prev()
+            self.rename_edit = None
+        isl = self._hold()
+        edit = LineEdit(text)
+        edit.setText(text)
+        edit.setFixedWidth(150 if len(text) < 10 else 190)
+        edit.setToolTip(tip)
+        edit.focus_wanted.connect(self.want_focus)
+        edit.installEventFilter(self)
+        self.rename_edit = edit
+        at = max(0, min(at, self.launch_row.count()))
+        self.launch_row.insertWidget(at, edit)
+        done = {"v": False}
+
+        def finish(apply_text: bool):
+            if done["v"]:
+                return
+            done["v"] = True
+            value = edit.text().strip()
+            try:
+                self.rename_edit = None
+                self._rename_finish = None
+                edit.deleteLater()
+                self._release(isl)
+                changed = bool(apply_text and value and commit(value))
+                if not changed:
+                    self.build_launcher()
+                    if self.island:
+                        self.island.page_size_changed()
+            except RuntimeError:
+                # 页面已经随窗口一起销毁（退出程序时编辑框还会发一次 editingFinished）
+                return
+
+        edit.editingFinished.connect(lambda: finish(True))
+        self._rename_finish = lambda: finish(False)
+        edit.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.want_focus()
+
+    def rename_row(self, i: int):
+        """右键「重命名」：编辑框插在被改那格右边，格子先藏起来。"""
+        rows = launcher_rows()
+        if not (0 <= i < len(rows)):
+            return
+        holder = self.launch_row.itemAt(i)
+
+        def apply(text: str) -> bool:
+            cur = launcher_rows()
+            if 0 <= i < len(cur) and cur[i].get("name") != text:
+                cur[i]["name"] = text
+                self.save_rows(cur)
+                return True
+            return False
+
+        if holder is not None and holder.widget() is not None:
+            holder.widget().hide()
+        self._inline_edit(i + 1, launcher_name(rows[i]), "回车确认，Esc 取消", apply)
+
+    @staticmethod
+    def _norm_path(path: str) -> str:
+        """统一成 / 分隔、去尾部斜杠，好存也好看；盘符根（C:/）保持原样。"""
+        raw = str(path)
+        norm = raw.replace("\\", "/").rstrip("/")
+        if not norm:
+            return raw
+        return norm + "/" if norm.endswith(":") else norm
+
+    @classmethod
+    def _path_key(cls, path: str) -> str:
+        """去重用的键：Windows 路径不分大小写，网址的协议与域名同样不分。"""
+        return cls._norm_path(path).lower()
+
+    def add_program(self, path: str, name: str = "") -> bool:
+        path = self._norm_path(path)
+        key = path.lower()
+        rows = launcher_rows()
+        if any(self._path_key(r.get("path") or "") == key for r in rows if r.get("path")):
+            if self.island:
+                self.island.activity({"glyph": G.CHECK, "title": "这个已经在主页了"}, 2.0)
+            return False
+        stem = os.path.splitext(os.path.basename(path))[0] or os.path.basename(path)
+        rows.append({"name": name or stem, "path": path})
+        self.save_rows(rows)
+        return True
+
+    def add_programs(self, paths: list[str]):
+        """一次选多个：合并成一次写配置 + 一次重建，别一个个刷。"""
+        rows = launcher_rows()
+        have = {self._path_key(r.get("path") or "") for r in rows if r.get("path")}
+        added = 0
+        for raw in paths:
+            path = self._norm_path(raw)
+            key = path.lower()
+            if not path or key in have:
+                continue
+            have.add(key)
+            stem = os.path.splitext(os.path.basename(path))[0] or os.path.basename(path)
+            rows.append({"name": stem, "path": path})
+            added += 1
+        if not added:
+            if self.island:
+                self.island.activity({"glyph": G.CHECK, "title": "这些都已经在主页了"}, 2.0)
+            return
+        self.save_rows(rows)
+        if self.island and added > 1:
+            self.island.activity({"glyph": G.CHECK, "title": f"已添加 {added} 项"}, 1.8)
+
+    def icon_menu(self, tile: LaunchIcon):
+        from .system import styled_menu
+        i = tile.index
+        rows = launcher_rows()
+        if not (0 <= i < len(rows)):
+            return
+        m = styled_menu(self)
+        m.addAction("重命名…").triggered.connect(lambda: self.rename_row(i))
+        if not rows[i].get("action"):
+            m.addAction("更换图标…").triggered.connect(lambda: self.pick_icon(i))
+        m.addSeparator()
+        a = m.addAction("上移")
+        a.setEnabled(i > 0)
+        a.triggered.connect(lambda: self.move_row(i, -1))
+        a = m.addAction("下移")
+        a.setEnabled(i < len(rows) - 1)
+        a.triggered.connect(lambda: self.move_row(i, 1))
+        m.addSeparator()
+        m.addAction("从主页移除").triggered.connect(lambda: self.remove_row(i))
+        self._attach_menu_lock(m)
+        m.popup(QtGui.QCursor.pos())
+
+    def move_row(self, i: int, delta: int):
+        rows = launcher_rows()
+        j = i + delta
+        if not (0 <= i < len(rows) and 0 <= j < len(rows)):
+            return
+        rows[i], rows[j] = rows[j], rows[i]
+        self.save_rows(rows)
+
+    def remove_row(self, i: int):
+        rows = launcher_rows()
+        if 0 <= i < len(rows):
+            rows.pop(i)
+            self.save_rows(rows)
+
+    def pick_icon(self, i: int):
+        isl = self._hold()
+        try:
+            rows = launcher_rows()
+            if not (0 <= i < len(rows)):
+                return
+            default = expand(str(rows[i].get("icon") or rows[i].get("path") or ""))
+            dlg = QtWidgets.QFileDialog(None, "选择图标", os.path.dirname(default) or os.path.expanduser("~"),
+                                        "图片与程序 (*.png *.ico *.jpg *.jpeg *.exe *.lnk *.dll);;所有文件 (*.*)")
+            dlg.setFileMode(QtWidgets.QFileDialog.FileMode.ExistingFile)
+            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
+            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
+            chosen = dlg.selectedFiles() if dlg.exec() else []
+            path = chosen[0] if chosen else ""
+        finally:
+            self._release(isl)
+        if not path:
+            return
+        rows = launcher_rows()
+        if 0 <= i < len(rows):
+            rows[i]["icon"] = str(path).replace("\\", "/")
+            self.save_rows(rows)
+
+    def eventFilter(self, obj, ev):
+        if obj is getattr(self, "rename_edit", None) and ev.type() == QtCore.QEvent.Type.KeyPress:
+            if ev.key() == Qt.Key.Key_Escape:
+                fn = getattr(self, "_rename_finish", None)
+                if fn is not None:
+                    fn()
+                return True
+        return super().eventFilter(obj, ev)
 
     def _toggle_live(self):
         self.ctx.live.toggle()
