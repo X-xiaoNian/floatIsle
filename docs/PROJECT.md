@@ -183,7 +183,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
 
-15 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `live` `learn`，外加动作总线 `actions`。
+16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
 9 个页面（`app.py:256` 的 `pages` 列表，key / 标题 / 默认高度）：
 
@@ -230,6 +230,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/media.py` | 388 | 媒体会话 | SMTC (`winrt`) |
 | `services/stocks.py` | 370 | 自选股行情与分时 | 腾讯财经公开接口 |
 | `services/notify.py` | 360 | QQ / 微信 / 邮件提醒 | `wpndatabase.db`、HSHELL_FLASH |
+| `services/feishu.py` | 470 | 飞书消息提醒：用户身份搜索接口轮询，不依赖客户端 | `open.feishu.cn` |
 | `services/clipboard.py` | 338 | 剪贴板历史（跳过密码管理器标记） | Win32 |
 | `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
 | `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |

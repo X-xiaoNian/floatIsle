@@ -78,7 +78,8 @@
     "open": {
       "qq": "",
       "wechat": "",
-      "mail": ""
+      "mail": "",
+      "feishu": ""
     },
     "privacy": false,
     "store": true,
@@ -148,6 +149,15 @@
     "user": "",
     "password": "",
     "webmail": ""
+  },
+  "feishu": {
+    "enabled": false,
+    "app_id": "",
+    "app_secret": "",
+    "interval_s": 20,
+    "redirect_port": 8917,
+    "skip_self": true,
+    "mute_chats": []
   },
   "live": {
     "models_dir": "models",

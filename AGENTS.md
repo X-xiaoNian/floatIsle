@@ -124,7 +124,7 @@ D:\wisland-src\
 | 包 | 模块 |
 | --- | --- |
 | `core/` | `bg config crash langs __init__` |
-| `services/` | `audio clash clipboard lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` |
+| `services/` | `audio clash clipboard feishu lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` |
 | `ui/` | `anim compact glass island lookup nav shape theme widgets __init__` |
 | `ui/pages/` | `base home info settings system tools usage __init__` |
 | `live/` | `asr audio download http_util models paths pipeline segment service translate __init__` |
@@ -133,9 +133,9 @@ D:\wisland-src\
 
 关键约定：
 
-- **15 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。
+- **16 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck feishu live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。
 - **9 个页面**是 `app.py:256` 的 `pages` 列表。新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key/glyph/title/height`）+ 加进这个列表，导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 自动生成。
-- 页面构造**需要 `ctx` 上全套服务**已就绪。想单独把某个页面拉起来验证，必须先把 15 个服务按 `main()` 的顺序都建出来，否则属性缺失。
+- 页面构造**需要 `ctx` 上全套服务**已就绪。想单独把某个页面拉起来验证，必须先把 16 个服务按 `main()` 的顺序都建出来，否则属性缺失。
 - `floatisle/ui/pages/__init__.py` 是**空文件**，`from floatisle.ui.pages import HomePage` 一定失败。按模块导入：`from floatisle.ui.pages.home import HomePage`。
 - 设置页的 key 是 **`cfg`**，不是 `set`。
 
@@ -156,6 +156,7 @@ D:\wisland-src\
 | `lyrics` | `services/lyrics.py:70` `LyricsService` | `ready(str)` | 无 |
 | `clipboard` | `services/clipboard.py:121` `ClipboardService` | `changed()` | 无 |
 | `mailcheck` | `services/mailcheck.py:76` `MailCheckService` | `new_mail(dict)` | 无 |
+| `feishu` | `services/feishu.py` `FeishuService` | `state_changed(str, str)` | 无（`QTimer` 轮询 + 授权时临时起 `floatisle-feishu-auth`） |
 | `live` | `live/service.py:50` `LiveService` | `status error partial segment live_zh final_zh level running_changed downloading_changed models_changed` | `live/pipeline.py:30` `Pipeline(QtCore.QThread)` + 4 个池 |
 | `learn` | `learn/service.py:84` `LearnService` | `notice(str)` `changed()` | 无 |
 
@@ -254,7 +255,7 @@ D:\wisland-src\
 
 ### 2.6 `ctx` 是什么
 
-`main()` 里建的是 `ctx = SimpleNamespace()`（`app.py`），然后把 15 个服务、`actions`、`pages`、`island` 逐个挂上去；`P = ctx.pages` 是页面字典的短别名。页面构造签名统一是 `XxxPage(ctx)`，**页面里不要读全局 `cfg` 之外的外部状态，一切走 `self.ctx`**。
+`main()` 里建的是 `ctx = SimpleNamespace()`（`app.py`），然后把 16 个服务、`actions`、`pages`、`island` 逐个挂上去；`P = ctx.pages` 是页面字典的短别名。页面构造签名统一是 `XxxPage(ctx)`，**页面里不要读全局 `cfg` 之外的外部状态，一切走 `self.ctx`**。
 
 `ctx.island` 在 `Island` 造出来之前是 `None`（`app.py:254` 先占位），所以服务的信号回调里访问岛要写 `ctx.island and ctx.island.activity(...)`。
 
