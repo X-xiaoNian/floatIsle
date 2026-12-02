@@ -115,7 +115,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 86 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 110 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -210,7 +210,9 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
 | `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 681 | 股票页 + 天气页 |
-| `ui/pages/home.py` | 1200 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
+| `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
+| `ui/icons.py` | 145 | 图标取用：图片 / SVG / 程序与快捷方式的系统图标，带缓存；`load_icon()` 统一处理「网络图片 → 本地文件 → 站点图标 → 程序图标」 |
+| `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
 | `ui/pages/usage.py` | 104 | 用量页 |
@@ -266,6 +268,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `data/messages.json` | 消息历史（**明文**，含 QQ 正文；隐私模式下只留发送者） | 可 |
 | `data/mail_seen.json` | IMAP 已读水位（UIDVALIDITY + 最后 UID），删了会重新建基线、不重复提醒 | 可 |
 | `data/floatisle.lock` | 单实例锁 | 可（退出后自动释放） |
+| `data/favicons/` | 启动器里的站点 / 网络图标缓存（保留 240 个，按 mtime 淘汰） | 可 |
 | `data/floatisle.log` | stdout/stderr 重定向 | 可 |
 
 `data/` 整个目录在 `.gitignore` 里——里面有 API Key 附近的上下文、剪贴板全文、截图。**任何时候都不要把 `data/` 或 `config.json` 提交上去**，也不要贴进 issue。

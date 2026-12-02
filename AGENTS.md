@@ -329,6 +329,7 @@ cd D:\wisland-src
 | `tests/test_mail_accounts.py` | 16 | 多邮箱迁移（**不许销毁授权码**）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
 | `tests/test_mail_dedupe.py` | 12 | 邮件标题 / mailid 提取、同题不同信各自提醒、QQ toast 与 IMAP 跨来源合并 |
 | `tests/test_longshot.py` | 10 | 长截图拼接、工具栏按钮与滚轮方向 |
+| `tests/test_favicon.py` | 12 | 站点地址归一 / 图片格式嗅探 / 占位图识别 / `<link rel=icon>` 挑选 / 深色图标判定 / 图标缓存 / 对话框主题色（`_solid` 收 QColor、`_blend` 不留 alpha、四套色板下输入框不是纯黑） |
 | `tests/test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 | `tests/test_usage.py` | 6 | 用量统计 + SSE 流式 token 累加 |
 | `tests/test_lyrics.py` | 4 | `parse_lrc` 与 `Lyrics.at()` 的时间轴 |
