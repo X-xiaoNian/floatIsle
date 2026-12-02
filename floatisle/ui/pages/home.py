@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes
 import os
 import time
 
@@ -10,11 +11,14 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.bg import launch
 from ...core.config import cfg, expand
+from ...services.favicon import (cached_image, cached_site, fetch_image_async, fetch_site_async,
+                                 is_web, site_of)
 from ...services.notify import mail_preview, mail_subject
 from ..anim import Spring, clamp
+from ..icons import any_pixmap, is_dark, load_icon, load_image
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
-from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed, fmt_time,
-                       hbox, painter, rounded_pixmap, vbox)
+from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed,
+                       fmt_time, glyph_pixmap, hbox, painter, rounded_pixmap, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -339,20 +343,6 @@ def launcher_name(item: dict) -> str:
     return str(item.get("name") or base or "?")
 
 
-_icon_provider = None
-
-
-def file_icon(path: str, size: int = 64) -> QtGui.QPixmap | None:
-    global _icon_provider
-    if _icon_provider is None:
-        _icon_provider = QtWidgets.QFileIconProvider()
-    if not path or not os.path.exists(path):
-        return None
-    ic = _icon_provider.icon(QtCore.QFileInfo(path))
-    pm = ic.pixmap(size, size)
-    return None if pm.isNull() else pm
-
-
 _appx_cache: dict[str, str] = {}
 
 
@@ -375,6 +365,379 @@ def resolve_appx(spec: str, cb):
     run_bg(q, on_done=done)
 
 
+# ======================================================================== 弹窗公用
+# 岛是 顶置 + 分层 的 Tool 窗口，任何「父窗口为 None 且自身不置顶」的对话框都会沉到它下面，
+# 看起来就是「点了没反应 / 窗口被浮窗挡住」。所有自己的对话框统一走这里加置顶 + 主题化。
+def _parse(css) -> QtGui.QColor:
+    """把调色板给的东西（rgba() 串或 QColor）解析成 QColor，**保留 alpha**。
+
+    调色板里两种写法混着来：`text()` 返回 QColor，`menu_qss()` 返回 "rgba(...)" 串。
+    早先 `_solid()` 只认字符串，拿 QColor 去 `QColor(str(c))` 会得到
+    `PySide6.QtGui.QColor.fromRgbF(1, 1, 1, 0.05)` 这种非法串，一路掉进兜底值——
+    浅色主题下输入框因此变成纯黑条（同一个坑踩过一次，见 commit 说明）。
+    """
+    if isinstance(css, QtGui.QColor):
+        return QtGui.QColor(css)
+    s = str(css or "").strip()
+    c = QtGui.QColor()
+    try:
+        if s.startswith("rgba("):
+            p = s[5:-1].split(",")
+            c = QtGui.QColor(int(float(p[0])), int(float(p[1])), int(float(p[2])),
+                             int(float(p[3])))
+        elif s.startswith("rgb("):
+            p = s[4:-1].split(",")
+            c = QtGui.QColor(int(float(p[0])), int(float(p[1])), int(float(p[2])))
+        else:
+            c = QtGui.QColor(s)
+    except (ValueError, IndexError):
+        c = QtGui.QColor(0, 0, 0, 0)
+    if not c.isValid():
+        c = QtGui.QColor(24, 24, 28, 255)
+    return c
+
+
+def _solid(css) -> QtGui.QColor:
+    """解析并去掉 alpha：对话框 / 菜单都是不透明实心窗，半透明底会漏出后面的东西。"""
+    c = _parse(css)
+    c.setAlpha(255)
+    return c
+
+
+def _blend(fg, bg) -> QtGui.QColor:
+    """把带 alpha 的前景色压在实心底色上，得到不透明结果。
+
+    对话框里的输入框 / 按钮底色在调色板里都是半透明（white/26、black/14 这种），
+    而 QSS 不会替我们跟父窗口底色合成（部分子控件会直接画成透明再漏白），
+    所以先在 Python 里算好。
+    """
+    f = _parse(fg)
+    b = _solid(bg)
+    a = max(0.0, min(1.0, f.alphaF()))
+    out = QtGui.QColor(
+        round(f.red() * a + b.red() * (1 - a)),
+        round(f.green() * a + b.green() * (1 - a)),
+        round(f.blue() * a + b.blue() * (1 - a)),
+    )
+    out.setAlpha(255)
+    return out
+
+
+def dialog_qss() -> str:
+    """文件选择框 / 输入框的统一外观：跟着主题走，别让系统灰皮跳出来。
+
+    对话框是不透明实心窗，所有颜色都得先跟底色合成为不透明再交给 QSS。调色板里的
+    `card()` / `hover()` / `rim_top()` 都带 alpha，而 alpha 是相对「岛上的毛玻璃」调的：
+    深色下 `card()` 是白色 10% 左右，浅色下是白色 90%，直接拼进 QSS 会出两种毛病——
+    深色主题里输入框黑成一条、浅色主题里按钮和底完全同色。
+    这里改成按明暗各取一个固定的对比度台阶，不依赖调色板的 alpha 值。
+    """
+    base = _solid(theme.menu_qss()[0])
+    white = QtGui.QColor(255, 255, 255)
+    black = QtGui.QColor(0, 0, 0)
+    if theme.dark:
+        field = _blend(QtGui.QColor(255, 255, 255, 40), base)
+        btn = _blend(QtGui.QColor(255, 255, 255, 58), base)
+        hot = _blend(QtGui.QColor(255, 255, 255, 82), base)
+        line = _blend(QtGui.QColor(255, 255, 255, 46), base)
+        bar = _blend(QtGui.QColor(255, 255, 255, 110), base)
+    else:
+        field = _blend(white, base)
+        btn = _blend(QtGui.QColor(0, 0, 0, 22), base)
+        hot = _blend(QtGui.QColor(0, 0, 0, 36), base)
+        line = _blend(QtGui.QColor(0, 0, 0, 46), base)
+        bar = _blend(QtGui.QColor(0, 0, 0, 90), base)
+    bg = theme.qss_color(base)
+    fg = theme.qss_color(theme.text())
+    fg3 = theme.qss_color(theme.text3(0.85))
+    sel = theme.menu_qss()[2]
+    accent = theme.qss_color(theme.accent)
+    q_field = theme.qss_color(field)
+    q_btn = theme.qss_color(btn)
+    q_hot = theme.qss_color(hot)
+    q_line = theme.qss_color(line)
+    q_bar = theme.qss_color(bar)
+    font = "'HarmonyOS Sans','Microsoft YaHei UI'"
+    return (
+        f"QDialog{{background:{bg};}}"
+        f"QWidget{{font-family:{font};font-size:13px;color:{fg};}}"
+        f"QLabel{{color:{fg};background:transparent;}}"
+        f"QLabel#hint{{color:{fg3};font-size:12px;}}"
+        f"QLineEdit,QComboBox,QAbstractSpinBox{{background:{q_field};color:{fg};"
+        f"border:1px solid {q_line};border-radius:9px;padding:5px 9px;min-height:20px;"
+        f"selection-background-color:{sel};}}"
+        f"QLineEdit:focus,QComboBox:focus{{border-color:{accent};}}"
+        "QComboBox::drop-down{border:none;width:18px;}"
+        f"QComboBox QAbstractItemView{{background:{q_field};color:{fg};border:1px solid {q_line};"
+        f"selection-background-color:{sel};outline:none;}}"
+        f"QPushButton{{background:{q_btn};color:{fg};border:none;border-radius:9px;"
+        "padding:6px 16px;min-width:66px;min-height:20px;}"
+        f"QPushButton:hover{{background:{q_hot};}}"
+        f"QPushButton:disabled{{color:{fg3};}}"
+        f"QToolButton{{background:transparent;border:none;border-radius:8px;padding:4px;color:{fg};}}"
+        f"QToolButton:hover{{background:{q_hot};}}"
+        f"QListView,QTreeView{{background:{bg};color:{fg};border:1px solid {q_line};"
+        "border-radius:10px;outline:none;padding:4px;}"
+        # 列表 / 树的可视区是 QAbstractScrollArea 的 viewport，它自己不去取上面的 background，
+        # 不显式指定就会留下一块系统白底（透明背景更糟，直接漏出白底）。
+        f"QWidget#qt_scrollarea_viewport{{background:{bg};}}"
+        "QListView::item,QTreeView::item{padding:4px 6px;border-radius:6px;}"
+        f"QListView::item:selected,QTreeView::item:selected{{background:{sel};color:{fg};}}"
+        f"QListView::item:hover,QTreeView::item:hover{{background:{q_hot};}}"
+        f"QHeaderView{{background:{bg};border:none;}}"
+        f"QHeaderView::section{{background:{bg};color:{fg3};border:none;"
+        f"border-bottom:1px solid {q_line};padding:5px 6px;}}"
+        f"QTableCornerButton::section{{background:{bg};border:none;}}"
+        "QSplitter::handle{background:transparent;}"
+        "QScrollBar:vertical{width:8px;background:transparent;margin:2px;}"
+        f"QScrollBar::handle:vertical{{background:{q_bar};border-radius:4px;min-height:24px;}}"
+        "QScrollBar:horizontal{height:8px;background:transparent;margin:2px;}"
+        f"QScrollBar::handle:horizontal{{background:{q_bar};border-radius:4px;min-width:24px;}}"
+        "QScrollBar::add-line,QScrollBar::sub-line{width:0;height:0;}"
+        "QScrollBar::add-page,QScrollBar::sub-page{background:transparent;}"
+    )
+
+
+def _menu_icon(glyph: str) -> QtGui.QIcon:
+    """菜单项前面的 Fluent 码位图标（QMenu 只吃 QIcon）。"""
+    return QtGui.QIcon(glyph_pixmap(glyph, 14, theme.text(0.85)))
+
+
+def topmost(dlg: QtWidgets.QDialog) -> QtWidgets.QDialog:
+    """让对话框压过岛：置顶标志 + 打开后立刻抢一次前台。"""
+    dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+    dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+    dlg.setStyleSheet(dialog_qss())
+    _front_later(dlg, center=True)
+    return dlg
+
+
+_LAST_DIR: dict[str, str] = {}      # 上一次在「添加程序 / 添加文件夹 / 换图标」里停过的目录
+
+
+def _dark_title(widget: QtWidgets.QWidget) -> None:
+    """让系统标题栏跟着主题走：深色主题下白标题栏配黑对话框，看着像两块拼的。
+
+    DWMWA_USE_IMMERSIVE_DARK_MODE 在 20H1 之前是 19，之后是 20，两边都试一次；
+    调用失败（老系统、无 DWM）就算了，标题栏保持系统默认。
+    """
+    flag = 1 if theme.dark else 0
+    try:
+        hwnd = ctypes.wintypes.HWND(int(widget.winId()))
+    except (RuntimeError, ValueError):
+        return
+    value = ctypes.c_int(flag)
+    try:
+        dwm = ctypes.windll.dwmapi
+        # 不声明 argtypes 的话 64 位下 HWND 会被当成 int 截成 32 位，属性写不进去。
+        dwm.DwmSetWindowAttribute.argtypes = (ctypes.wintypes.HWND, ctypes.wintypes.DWORD,
+                                             ctypes.c_void_p, ctypes.wintypes.DWORD)
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+    except (AttributeError, OSError):
+        return
+    for attr in (20, 19):
+        try:
+            if dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(value),
+                                         ctypes.sizeof(value)) == 0:
+                return
+        except Exception:  # noqa: BLE001
+            return
+
+
+def _front_later(widget: QtWidgets.QWidget, center: bool = False) -> None:
+    """等窗口真正建出来再抢前台。
+
+    岛是 WS_EX_NOACTIVATE 的分层窗口，系统默认不肯把焦点交给同进程的第二个顶层窗，
+    于是输入框拿不到键盘、还会被岛压在下面。这里照 `Island.request_focus()` 的原生
+    调用链自己顶一次：临时 AttachThreadInput 到当前前台线程再 SetForegroundWindow。
+    """
+    def bump():
+        try:
+            hwnd = int(widget.winId())
+        except RuntimeError:
+            return
+        if not hwnd:
+            return
+        if center:
+            _center_on_cursor(widget)
+        _dark_title(widget)
+        widget.raise_()
+        widget.activateWindow()
+        try:
+            u = ctypes.windll.user32
+            k = ctypes.windll.kernel32
+            fg = u.GetForegroundWindow()
+            cur = k.GetCurrentThreadId()
+            fg_tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
+            joined = bool(fg_tid and fg_tid != cur)
+            if joined:
+                u.AttachThreadInput(cur, fg_tid, True)
+            u.SetForegroundWindow(hwnd)
+            u.SetFocus(hwnd)
+            if joined:
+                u.AttachThreadInput(cur, fg_tid, False)
+        except Exception:  # noqa: BLE001
+            widget.activateWindow()      # 拿不到原生调用就退回 Qt 这一层
+
+    QtCore.QTimer.singleShot(0, bump)
+
+
+def _center_on_cursor(widget: QtWidgets.QWidget) -> None:
+    """把窗口摆到鼠标所在屏幕的中间：岛常贴在屏幕边缘，对话框跟着岛会露出屏幕外。"""
+    screen = QtGui.QGuiApplication.screenAt(QtGui.QCursor.pos()) or widget.screen()
+    if screen is None:
+        return
+    g = screen.availableGeometry()
+    w, h = widget.width() or 780, widget.height() or 520
+    x = g.center().x() - w // 2
+    y = g.center().y() - h // 2
+    widget.move(max(g.left() + 8, min(x, g.right() - w - 8)),
+                max(g.top() + 8, min(y, g.bottom() - h - 8)))
+
+
+class _Preview(QtWidgets.QWidget):
+    """对话框左侧的方形预览：抓到图就画图，没抓到画码位。"""
+
+    def __init__(self, glyph: str = G.GLOBE, size: int = 44, parent=None):
+        super().__init__(parent)
+        self.glyph = glyph
+        self.pm = None
+        self.setFixedSize(size, size)
+
+    def set_pixmap(self, pm: QtGui.QPixmap | None):
+        self.pm = pm
+        self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QtGui.QPen(theme.rim_top(), 1))
+        p.setBrush(theme.card(0.55))
+        p.drawRoundedRect(r, 14, 14)
+        if self.pm is not None and not self.pm.isNull():
+            box = QtCore.QRectF(r.center().x() - r.width() / 2 + 7, r.center().y() - r.height() / 2 + 7,
+                                r.width() - 14, r.height() - 14)
+            p.drawPixmap(box.toRect(), self.pm)
+        else:
+            p.setFont(icon_font(18))
+            p.setPen(theme.text3(0.7))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
+
+
+class LinkDialog(QtWidgets.QDialog):
+    """网址 / 网络图片地址的输入框：左边实时预览，回车即添加。
+
+    岛是置顶窗口，所以这里必须自带 WindowStaysOnTopHint，否则会被压在浮窗下面。
+    """
+
+    def __init__(self, title: str, hint: str, initial: str = "", with_name: bool = False,
+                 kind: str = "site", parent=None):
+        super().__init__(parent)
+        self.kind = kind if kind in ("site", "image") else "site"
+        self._token = 0
+        self._value: tuple[str, str] = ("", "")
+        self.setWindowTitle(title)
+        self.setMinimumWidth(430)
+        topmost(self)
+
+        self._preview = _Preview(G.GLOBE if self.kind == "site" else G.IMAGE)
+        self.addr = LineEdit("", self)
+        self.addr.setText(initial)
+        self.addr.setFixedHeight(32)
+        self.addr.setMinimumWidth(340)
+        self.name = None
+        if with_name:
+            self.name = LineEdit("", self)
+            self.name.setFixedHeight(32)
+        self._tip = QtWidgets.QLabel(hint)
+        self._tip.setObjectName("hint")
+        self.cancel_btn = PillButton("取消", "", self, height=30, min_width=66)
+        self.ok_btn = PillButton("添加", "", self, height=30, primary=True, min_width=66)
+        self.cancel_btn.clicked.connect(self.reject)
+        self.ok_btn.clicked.connect(self._accept)
+
+        rows = QtWidgets.QVBoxLayout()
+        rows.setContentsMargins(16, 14, 16, 14)
+        rows.setSpacing(10)
+        head = hbox(self._preview, self.addr, spacing=10)
+        rows.addLayout(head)
+        if self.name is not None:
+            rows.addWidget(self.name)
+        rows.addWidget(self._tip)
+        rows.addLayout(hbox(None, self.cancel_btn, self.ok_btn, spacing=8))
+        self.setLayout(rows)
+
+        self._deb = QtCore.QTimer(self, singleShot=True, interval=360, timeout=self._refresh)
+        self.addr.textChanged.connect(lambda _t: self._deb.start())
+        self.addr.returnPressed.connect(self._accept)
+        if self.name is not None:
+            self.name.returnPressed.connect(self._accept)
+        self._refresh()
+
+    # ---------- 预览 ----------
+    def _url(self) -> str:
+        text = self.addr.text().strip()
+        if self.kind == "image":
+            return text if is_web(text) else ""
+        if text and "://" not in text:
+            text = "https://" + text
+        return text if is_web(text) else ""
+
+    def _refresh(self):
+        url = self._url()
+        if not url:
+            self._preview.set_pixmap(None)
+            return
+        self._token += 1
+        tok = self._token
+
+        def got(path):
+            if tok != self._token or not path:
+                return
+            try:
+                pm = load_image(path, 32)
+                if pm is not None:
+                    self._preview.set_pixmap(pm)
+            except RuntimeError:
+                return
+
+        if self.kind == "image":
+            hit = cached_image(url)
+            if hit:
+                got(hit)
+                return
+
+            def as_page(path):
+                # 贴的是网页地址而不是图片直链：退回该站点的图标，别让预览一直空着
+                if path:
+                    got(path)
+                else:
+                    fetch_site_async(url, got)
+
+            fetch_image_async(url, as_page)
+            return
+        hit = cached_site(url)
+        if hit:
+            got(hit)
+            return
+        fetch_site_async(url, got)
+
+    # ---------- 收尾 ----------
+    def _accept(self):
+        url = self._url()
+        if not url:
+            self._tip.setText("填一个 http / https 地址，例：https://github.com")
+            return
+        name = self.name.text().strip() if self.name is not None else ""
+        if not name and self.kind == "site":
+            name = site_of(url).split("://", 1)[-1]
+        self._value = (url, name)
+        self.accept()
+
+    def value(self) -> tuple[str, str]:
+        return self._value
+
+
 class LaunchIcon(Hoverable):
     """启动器里的一格：程序（取 exe 图标）或浮屿动作（取码位图标）。右键出编辑菜单。"""
 
@@ -386,24 +749,47 @@ class LaunchIcon(Hoverable):
         self.page = page
         self.path = expand(item.get("path", ""))
         self.glyph = ACTIONS.get(str(item.get("action") or ""), ("", ""))[1]
-        icon_spec = item.get("icon", "")
+        icon_spec = str(item.get("icon", "") or "")
         self.pm = None
+        self._dark_cache: tuple[int, bool] | None = None
         if self.glyph:
             pass                          # 浮屿动作：固定用码位图标
-        elif str(icon_spec).startswith("appx:"):
+        elif icon_spec.startswith("appx:"):
             resolve_appx(icon_spec, self._set_icon)
         else:
-            self.pm = file_icon(expand(icon_spec) or self.path)
-        if not self.glyph and self.pm is None and "://" in self.path:
-            self.glyph = G.GLOBE          # 网址没有文件图标，退一个地球
+            # 网址项没配 icon 时，这里会顺带后台抓一次站点图标，抓到了回调自己重绘
+            self.pm = load_icon(expand(icon_spec) if icon_spec and not is_web(icon_spec) else icon_spec,
+                                self.path, self._set_icon)
+            if self.pm is None and is_web(self.path):
+                self.glyph = G.GLOBE      # 抓取期间先顶一个地球，别让格子空着
         self.setFixedSize(44, 44)
-        self.setToolTip(f"{launcher_name(item)}\n右键：重命名 / 换图标 / 移动 / 移除")
+        self.setToolTip(launcher_name(item))
         self.clicked.connect(self.run)
         self.right_clicked.connect(self._menu)
 
     def _set_icon(self, path):
-        self.pm = file_icon(path)
-        self.update()
+        pm = any_pixmap(path, 28)
+        if pm is None:
+            return
+        self.glyph = ""
+        self.pm = pm
+        self._dark_cache = None
+        try:
+            self.update()
+        except RuntimeError:
+            pass
+
+    def _needs_plate(self) -> bool:
+        """深色主题里的深色图标要垫一层浅底片，否则黑图形糊在深毛玻璃上几乎看不见。"""
+        pm = self.pm
+        if pm is None or not theme.dark:
+            return False
+        key = (id(pm), bool(theme.dark))
+        if self._dark_cache is not None and self._dark_cache[0] == key:
+            return self._dark_cache[1]
+        dark = is_dark(pm, 0.42)
+        self._dark_cache = (key, dark)
+        return dark
 
     def _menu(self):
         if self.page is not None:
@@ -438,6 +824,11 @@ class LaunchIcon(Hoverable):
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
         elif self.pm is not None:
             ir = QtCore.QRectF(r.center().x() - 14, r.center().y() - 14, 28, 28)
+            if self._needs_plate():
+                plate = ir.adjusted(-1.5, -1.5, 1.5, 1.5)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QtGui.QColor(255, 255, 255, 236))
+                p.drawRoundedRect(plate, 7, 7)
             p.drawPixmap(ir.toRect(), self.pm)
         else:
             p.setFont(ui_font(15, W.Bold))
@@ -659,10 +1050,12 @@ class HomePage(Page):
     def add_menu(self):
         from .system import styled_menu
         m = styled_menu(self)
-        m.addAction("添加程序…").triggered.connect(self.pick_program)
-        m.addAction("添加文件夹…").triggered.connect(self.pick_folder)
-        m.addAction("添加网址…").triggered.connect(self.pick_url)
-        m.addAction("添加浮屿动作…").triggered.connect(lambda: self._action_menu(self.add_tile))
+        for label, glyph, fn in (("添加程序…", G.APPS, self.pick_program),
+                                 ("添加文件夹…", G.OPEN, self.pick_folder),
+                                 ("添加网址…", G.GLOBE, self.pick_url)):
+            m.addAction(_menu_icon(glyph), label).triggered.connect(fn)
+        a = m.addAction(_menu_icon(G.ADD), "添加浮屿动作…")
+        a.triggered.connect(lambda: self._action_menu(self.add_tile))
         self._attach_menu_lock(m)
         m.popup(QtGui.QCursor.pos())
 
@@ -670,8 +1063,8 @@ class HomePage(Page):
         from .system import styled_menu
         m = styled_menu(self)
         used = {str(i.get("action") or "") for i in launcher_rows()}
-        for key, (label, _glyph) in ACTIONS.items():
-            a = m.addAction(label + ("   已添加" if key in used else ""))
+        for key, (label, glyph) in ACTIONS.items():
+            a = m.addAction(_menu_icon(glyph), label + ("   已添加" if key in used else ""))
             a.setEnabled(key not in used)
             a.triggered.connect(lambda _=False, k=key: self.add_action(k))
         self._attach_menu_lock(m)
@@ -683,21 +1076,49 @@ class HomePage(Page):
         rows.append({"name": label, "action": key})
         self.save_rows(rows)
 
+    def _file_dialog(self, title: str, start: str, filters: str, mode,
+                     kind: str = "") -> list[str]:
+        """自己的文件选择框：非原生 + 置顶 + 主题化 + 记住上次目录。
+
+        原生 IFileOpenDialog 会加载 shell 命名空间扩展，和本进程的毛玻璃 / 分层窗口
+        反复抢 DWM，实测能把进程打崩（0xC0000005）；再叠加岛是顶置 Tool 窗口这一点，
+        对话框不给 WindowStaysOnTopHint 就会被压在浮窗下面。
+        """
+        if kind and _LAST_DIR.get(kind):
+            start = _LAST_DIR[kind]
+        dlg = QtWidgets.QFileDialog(None, title, start, filters)
+        dlg.setFileMode(mode)
+        dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
+        dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
+        dlg.setStyleSheet(dialog_qss())
+        dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        # 默认尺寸是「能塞下按钮就行」，列表只露三四行；给个像样的窗口再居中。
+        dlg.resize(780, 520)
+        _front_later(dlg, center=True)
+        picked: list = []
+        here = ""
+        try:
+            picked = [p for p in (dlg.selectedFiles() if dlg.exec() else []) if p]
+            here = dlg.directory().absolutePath() if dlg.directory() else ""
+        finally:
+            dlg.deleteLater()
+        if kind:
+            near = os.path.dirname(picked[0]) if picked else ""
+            keep = near if near and os.path.isdir(near) else here
+            if keep and os.path.isdir(keep):
+                _LAST_DIR[kind] = keep
+        return picked
+
     def pick_program(self):
         isl = self._hold()
         start = os.path.join(os.environ.get("ProgramData", "C:/ProgramData"),
-                            "Microsoft/Windows/Start Menu/Programs")
+                             "Microsoft/Windows/Start Menu/Programs")
         if not os.path.isdir(start):
             start = os.path.expanduser("~")
         try:
-            dlg = QtWidgets.QFileDialog(None, "选择要加到主页的程序（可多选）", start,
-                                       "程序 (*.exe *.lnk *.bat *.cmd *.url);;所有文件 (*.*)")
-            dlg.setFileMode(QtWidgets.QFileDialog.FileMode.ExistingFiles)
-            # 一律用 Qt 自绘对话框：原生 IFileOpenDialog 会加载 shell 命名空间扩展，
-            # 和本进程的毛玻璃 / 分层窗口反复抢 DWM，实测能把进程打崩（0xC0000005）。
-            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
-            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
-            paths = dlg.selectedFiles() if dlg.exec() else []
+            paths = self._file_dialog("选择要加到主页的程序（可多选）", start,
+                                      "程序 (*.exe *.lnk *.bat *.cmd *.url);;所有文件 (*.*)",
+                                      QtWidgets.QFileDialog.FileMode.ExistingFiles, kind="program")
         finally:
             self._release(isl)
         if paths:
@@ -706,23 +1127,20 @@ class HomePage(Page):
     def pick_folder(self):
         isl = self._hold()
         try:
-            dlg = QtWidgets.QFileDialog(None, "选择要加到主页的文件夹", os.path.expanduser("~"))
-            dlg.setFileMode(QtWidgets.QFileDialog.FileMode.Directory)
-            dlg.setOption(QtWidgets.QFileDialog.Option.ShowDirsOnly, True)
-            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
-            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
-            chosen = dlg.selectedFiles() if dlg.exec() else []
+            chosen = self._file_dialog("选择要加到主页的文件夹", os.path.expanduser("~"),
+                                       "文件夹", QtWidgets.QFileDialog.FileMode.Directory,
+                                       kind="folder")
         finally:
             self._release(isl)
         if chosen:
             self.add_program(chosen[0])
 
     def pick_url(self):
-        """网址 / 任意 URI：在条尾就地输入，回车添加。"""
-        self._inline_edit(len(launcher_rows()), "https://", "回车添加到主页，Esc 取消",
-                          self.add_url)
+        """网址：小弹窗里输入，左边实时预览站点图标。"""
+        self._link_dialog("添加网址", "回车添加；图标会自动从网站抓取", "https://",
+                          with_name=True, kind="site", commit=self.add_url)
 
-    def add_url(self, url: str) -> bool:
+    def add_url(self, url: str, name: str = "") -> bool:
         url = url.strip()
         if not url or url == "https://":
             return False
@@ -735,9 +1153,21 @@ class HomePage(Page):
                 self.island.activity({"glyph": G.CHECK, "title": "这个网址已经在主页了"}, 2.0)
             return False
         host = url.split("://", 1)[1].split("/")[0] or url
-        rows.append({"name": host, "path": url})
+        rows.append({"name": (name or "").strip() or host, "path": url})
         self.save_rows(rows)
         return True
+
+    def _link_dialog(self, title: str, hint: str, initial: str, with_name: bool, kind: str, commit):
+        isl = self._hold()
+        dlg = LinkDialog(title, hint, initial, with_name=with_name, kind=kind, parent=self)
+        try:
+            ok = dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            url, name = dlg.value()
+        finally:
+            dlg.deleteLater()
+            self._release(isl)
+        if ok and url:
+            commit(url, name)
 
     def _inline_edit(self, at: int, text: str, tip: str, commit):
         """在启动器条里就地插入一个输入框：回车 / 失焦把内容交给 commit，Esc 放弃。
@@ -860,19 +1290,26 @@ class HomePage(Page):
         rows = launcher_rows()
         if not (0 <= i < len(rows)):
             return
+
+        def act(label: str, glyph: str, fn):
+            a = m.addAction(_menu_icon(glyph), label)
+            a.triggered.connect(fn)
+            return a
+
         m = styled_menu(self)
-        m.addAction("重命名…").triggered.connect(lambda: self.rename_row(i))
+        act("重命名…", G.IMAGE, lambda: self.rename_row(i))
         if not rows[i].get("action"):
-            m.addAction("更换图标…").triggered.connect(lambda: self.pick_icon(i))
+            act("本地图标…", G.IMAGE, lambda: self._icon_from_file(i))
+            act("网络图标…", G.GLOBE, lambda: self._icon_from_url(i))
+            if rows[i].get("icon"):
+                act("恢复默认图标", G.REFRESH, lambda: self._icon_reset(i))
         m.addSeparator()
-        a = m.addAction("上移")
+        a = act("上移", G.UP, lambda: self.move_row(i, -1))
         a.setEnabled(i > 0)
-        a.triggered.connect(lambda: self.move_row(i, -1))
-        a = m.addAction("下移")
+        a = act("下移", G.DOWN, lambda: self.move_row(i, 1))
         a.setEnabled(i < len(rows) - 1)
-        a.triggered.connect(lambda: self.move_row(i, 1))
         m.addSeparator()
-        m.addAction("从主页移除").triggered.connect(lambda: self.remove_row(i))
+        act("从主页移除", G.TRASH, lambda: self.remove_row(i))
         self._attach_menu_lock(m)
         m.popup(QtGui.QCursor.pos())
 
@@ -890,28 +1327,41 @@ class HomePage(Page):
             rows.pop(i)
             self.save_rows(rows)
 
-    def pick_icon(self, i: int):
+    def _icon_from_file(self, i: int):
+        rows = launcher_rows()
+        if not (0 <= i < len(rows)):
+            return
+        default = expand(str(rows[i].get("icon") or rows[i].get("path") or ""))
         isl = self._hold()
         try:
-            rows = launcher_rows()
-            if not (0 <= i < len(rows)):
-                return
-            default = expand(str(rows[i].get("icon") or rows[i].get("path") or ""))
-            dlg = QtWidgets.QFileDialog(None, "选择图标", os.path.dirname(default) or os.path.expanduser("~"),
-                                        "图片与程序 (*.png *.ico *.jpg *.jpeg *.exe *.lnk *.dll);;所有文件 (*.*)")
-            dlg.setFileMode(QtWidgets.QFileDialog.FileMode.ExistingFile)
-            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseNativeDialog, True)
-            dlg.setOption(QtWidgets.QFileDialog.Option.DontUseCustomDirectoryIcons, True)
-            chosen = dlg.selectedFiles() if dlg.exec() else []
-            path = chosen[0] if chosen else ""
+            chosen = self._file_dialog(
+                "选择图标", os.path.dirname(default) or os.path.expanduser("~"),
+                "图片与程序 (*.png *.ico *.jpg *.jpeg *.bmp *.svg *.exe *.lnk *.dll)"
+                ";;所有文件 (*.*)",
+                QtWidgets.QFileDialog.FileMode.ExistingFile, kind="icon")
         finally:
             self._release(isl)
-        if not path:
-            return
+        if chosen:
+            self._set_icon_spec(i, chosen[0])
+
+    def _icon_from_url(self, i: int):
+        self._link_dialog("使用网络图标", "贴图片直链或网页地址（https://…/logo.png）；只有网页地址时会取该站图标",
+                          "https://", with_name=False, kind="image",
+                          commit=lambda url, _name: self._set_icon_spec(i, url))
+
+    def _icon_reset(self, i: int):
+        self._set_icon_spec(i, "")
+
+    def _set_icon_spec(self, i: int, spec: str):
         rows = launcher_rows()
-        if 0 <= i < len(rows):
-            rows[i]["icon"] = str(path).replace("\\", "/")
-            self.save_rows(rows)
+        if not (0 <= i < len(rows)):
+            return
+        spec = str(spec or "").strip()
+        if spec:
+            rows[i]["icon"] = spec.replace("\\", "/")
+        else:
+            rows[i].pop("icon", None)
+        self.save_rows(rows)
 
     def eventFilter(self, obj, ev):
         if obj is getattr(self, "rename_edit", None) and ev.type() == QtCore.QEvent.Type.KeyPress:
