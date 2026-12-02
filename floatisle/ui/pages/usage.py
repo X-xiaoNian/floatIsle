@@ -47,8 +47,9 @@ class UsagePage(Page):
         self._style()
 
     def _style(self):
+        # 带选择器：无选择器的 QSS 会连子控件一起改，QToolTip 调色板会被解析成全透明
         for label in self.fields.values():
-            label.setStyleSheet(f"background:transparent;color:{theme.qss_color(theme.text2())}")
+            label.setStyleSheet(f"QLabel{{background:transparent;color:{theme.qss_color(theme.text2())}}}")
 
     def on_show(self):
         super().on_show()

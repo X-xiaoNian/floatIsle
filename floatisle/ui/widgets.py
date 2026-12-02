@@ -631,7 +631,10 @@ class ScrollArea(QtWidgets.QScrollArea):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.viewport().setAutoFillBackground(False)
         self.setStyleSheet("QScrollArea{background:transparent;border:none}")
-        self.viewport().setStyleSheet("background:transparent")
+        # 必须带选择器：无选择器的 QSS 会连子控件一起改，包括 QToolTip 的调色板，
+        # 表现就是悬停提示变成黑底黑字（ToolTipBase 被解析成全透明）。
+        self.viewport().setObjectName("scrollViewport")
+        self.viewport().setStyleSheet("#scrollViewport{background:transparent}")
         self.inner = QtWidgets.QWidget()
         self.inner.setAutoFillBackground(False)
         self.inner.setObjectName("scrollInner")

@@ -237,6 +237,15 @@ def main():
     from .ui.widgets import glyph_pixmap
 
     theme.set_mode(cfg.get("island.theme", "auto"))
+
+    def apply_tooltip_style():
+        """QToolTip 是独立顶层窗口，父控件的 QSS 传不到它；只在 app 级兜一层，
+        否则深色主题下会退回到系统默认的黑底黑字。
+        （带选择器，不会波及其它控件。）"""
+        app.setStyleSheet(theme.tooltip_qss())
+
+    apply_tooltip_style()
+    theme.changed.connect(apply_tooltip_style)
     ctx = SimpleNamespace()
     ctx.media = MediaService()
     ctx.audio = AudioService()

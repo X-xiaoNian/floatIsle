@@ -37,7 +37,10 @@ class ClipRow(Hoverable):
         th = item.get("thumb")
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
         self.setMinimumHeight(150)
-        self.setToolTip("点击复制 · ↑ 置顶 · 图钉 钉到屏幕上 · × 删除")
+        self._hot = None
+        self.setToolTip("点击复制这条内容")
+        # 提示按格给（见 _tip）：整行一句「点击复制 · 置顶 · 图钉 · 删除」挤在一起，
+        # 鼠标指到哪个按钮上也看不出那个按钮干嘛。
 
     def resizeEvent(self, e):
         # 接近正方形：高度跟随宽度
@@ -55,6 +58,23 @@ class ClipRow(Hoverable):
 
     def _del_rect(self):
         return QtCore.QRectF(self.width() - 36, self.height() - 34, 26, 26)
+
+    def _tip(self, pos: QtCore.QPointF) -> str:
+        """按鼠标落在哪一格给提示：指到图钉就说图钉，指到空白处才说整行。"""
+        if self._top_rect().contains(pos):
+            return "置顶这条"
+        if self._screen_rect().contains(pos):
+            return "钉到屏幕上"
+        if self._del_rect().contains(pos):
+            return "删除这条"
+        return "点击复制这条内容"
+
+    def event(self, e):
+        # 整行只有一条提示时，指到「图钉」上也只会说「点击复制…」——按钮各说各的才看得懂。
+        if e.type() == QtCore.QEvent.Type.ToolTip:
+            QtWidgets.QToolTip.showText(e.globalPos(), self._tip(e.pos()), self, self.rect())
+            return True
+        return super().event(e)
 
     def mouseMoveEvent(self, e):
         if self._top_rect().contains(e.position()):
@@ -926,7 +946,8 @@ class TranslatePage(Page):
         self._sync_models()
 
     def _style(self):
-        self.out.setStyleSheet(f"color:{theme.qss_color(theme.text())};background:transparent")
+        # 带选择器：无选择器的 QSS 会连子控件一起改，QToolTip 调色板会被解析成全透明
+        self.out.setStyleSheet(f"QLabel{{color:{theme.qss_color(theme.text())};background:transparent}}")
 
     def go(self):
         txt = self.input.toPlainText().strip()

@@ -9,6 +9,42 @@ NUM_FAMILIES = ["HarmonyOS Sans", "Segoe UI Variable Display", "Segoe UI"]
 ICON_FAMILIES = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 
 
+def _opaque(css: str) -> str:
+    """把 rgba(r,g,b,a) 的 alpha 拉到 255。QToolTip 浮在桌面/其它窗口上，
+    半透明会让底下的颜色透出来，看着还是黑底。"""
+    s = str(css).strip()
+    if not s.startswith("rgba(") or not s.endswith(")"):
+        return s
+    parts = [p.strip() for p in s[5:-1].split(",")]
+    if len(parts) != 4:
+        return s
+    return f"rgba({parts[0]},{parts[1]},{parts[2]},255)"
+
+
+def css_color(css: str, fallback: str = "#000000") -> QtGui.QColor:
+    """把色板里的 CSS 颜色串转成 QColor。
+
+    色板（尤其 `menu` 三项）用的是 CSS 写法 `rgba(r,g,b,a)`，而 `QColor(str)`
+    **不认 rgba()**：解析失败不抛错，静默退化成 `(0,0,0,255)`。自绘弹层如果直接
+    `QColor(theme.menu_qss()[0])`，浅色主题下就是黑底黑字。凡是拿色板串画图都走这里。
+    """
+    s = str(css or "").strip()
+    if s.startswith("rgba(") and s.endswith(")"):
+        try:
+            r, g, b, a = (int(float(x)) for x in s[5:-1].split(","))
+            return QtGui.QColor(r, g, b, a)
+        except ValueError:
+            pass
+    elif s.startswith("rgb(") and s.endswith(")"):
+        try:
+            r, g, b = (int(float(x)) for x in s[4:-1].split(","))
+            return QtGui.QColor(r, g, b)
+        except ValueError:
+            pass
+    c = QtGui.QColor(s)
+    return c if c.isValid() else QtGui.QColor(fallback)
+
+
 class G:
     """Segoe Fluent Icons 码位。"""
     HOME = "\uE80F"
@@ -259,6 +295,26 @@ class Theme(QtCore.QObject):
 
     def menu_qss(self) -> tuple[str, str, str]:
         return self.pal["menu"]
+
+    def menu_bg(self) -> QtGui.QColor:
+        """菜单 / 弹层底色（不透明的 QColor）。
+
+        色板里 `menu` 存的是 CSS 写法 `rgba(r,g,b,a)`，而 `QColor(str)` **不认
+        rgba()** —— 解析失败会静默返回 `(0,0,0,255)`，浅色主题下就成了黑底黑字。
+        凡是自绘弹层要底色，都从这里取，别自己 `QColor(menu_qss()[0])`。
+        """
+        c = css_color(self.menu_qss()[0], "#1c1c20")
+        return c if c.isValid() else QtGui.QColor(28, 28, 32, 255)
+
+    def tooltip_qss(self) -> str:
+        """悬停提示样式（QToolTip 是独立顶层窗口，不吃任何父控件的 QSS）。
+        底色强制不透明：提示浮在桌面/其它窗口上，半透明会让底下的深色透出来，
+        看起来还是「黑底黑字」。"""
+        bg, fg, _sel = self.menu_qss()
+        gc = self.qss_color(self.rim_top())
+        return (f"QToolTip{{background-color:{_opaque(bg)};color:{fg};"
+                f"border:1px solid {gc};border-radius:6px;"
+                "padding:5px 8px;font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:12px}")
 
     def qss_color(self, c: QtGui.QColor) -> str:
         return f"rgba({c.red()},{c.green()},{c.blue()},{c.alpha()})"

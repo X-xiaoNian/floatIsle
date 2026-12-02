@@ -901,7 +901,9 @@ class LaunchStrip(QtWidgets.QScrollArea):
         self.setFixedHeight(46)
         self.viewport().setAutoFillBackground(False)
         self.setStyleSheet("QScrollArea{background:transparent;border:none}")
-        self.viewport().setStyleSheet("background:transparent")
+        # 带选择器，否则 QSS 会连同子控件的调色板一起改，悬停提示变成黑底黑字
+        self.viewport().setObjectName("stripViewport")
+        self.viewport().setStyleSheet("#stripViewport{background:transparent}")
         self.inner = QtWidgets.QWidget()
         self.inner.setObjectName("stripInner")
         self.inner.setStyleSheet("#stripInner{background:transparent}")
@@ -1465,9 +1467,10 @@ class MessagePopup(QtWidgets.QWidget):
         fg = theme.qss_color(theme.text())
         fg2 = theme.qss_color(theme.text2())
         fg3 = theme.qss_color(theme.text3())
-        self.head.setStyleSheet(f"color:{fg};background:transparent")
-        self.meta.setStyleSheet(f"color:{fg3};background:transparent")
-        self.status.setStyleSheet(f"color:{fg2};background:transparent")
+        # 带选择器：无选择器的 QSS 会连子控件一起改，QToolTip 的调色板会被解析成全透明
+        self.head.setStyleSheet(f"QLabel{{color:{fg};background:transparent}}")
+        self.meta.setStyleSheet(f"QLabel{{color:{fg3};background:transparent}}")
+        self.status.setStyleSheet(f"QLabel{{color:{fg2};background:transparent}}")
         self.body.setStyleSheet(
             f"QTextBrowser{{background:transparent;color:{fg};border:none;"
             f"font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"

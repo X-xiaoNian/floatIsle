@@ -58,8 +58,9 @@ class LookupPopup(QtWidgets.QWidget):
     def _style(self):
         fg = theme.qss_color(theme.text())
         fg2 = theme.qss_color(theme.text2())
-        self.header.setStyleSheet(f"color:{fg};background:transparent")
-        self.status.setStyleSheet(f"color:{fg2};background:transparent")
+        # 带选择器：无选择器的 QSS 会连子控件一起改，QToolTip 调色板会被解析成全透明
+        self.header.setStyleSheet(f"QLabel{{color:{fg};background:transparent}}")
+        self.status.setStyleSheet(f"QLabel{{color:{fg2};background:transparent}}")
         self.body.setStyleSheet(
             f"QTextBrowser{{background:transparent;color:{fg};border:none;font-family:'HarmonyOS Sans','Microsoft YaHei UI';font-size:13px}}"
             "QScrollBar:vertical{width:6px;background:transparent}"
