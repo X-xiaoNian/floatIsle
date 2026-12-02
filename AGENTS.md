@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                10 个 unittest 文件，86 个用例
+├─ tests\                12 个 unittest 文件，142 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 18 张截图
@@ -115,7 +115,7 @@ D:\wisland-src\
 | `ui/widgets.py` | 728 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit`…） |
 | `ui/compact.py` | 719 | 收起态三视图（时钟 / 形象 / 音乐）与表情 |
 | `snip/overlay.py` | 702 | 截图覆盖层与标注 |
-| `ui/pages/info.py` | 681 | 股票页 + 天气页 |
+| `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
 | `ui/pages/home.py` | 679 | 主页 + 消息页 |
 | `ui/pages/settings.py` | 647 | 设置页（外观 / 服务 / 高级三组，`Row` 统一右对齐） |
 
@@ -307,7 +307,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**86 个用例全过**（`test_youdao` 23 / `test_mail_accounts` 16 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_clip_pin` 8 / `test_usage` 6 / `test_lyrics` 4 / `test_desktop` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 4.3 秒。
+当前基线：**142 个用例全过**（`test_weather_geo` 44 / `test_youdao` 23 / `test_mail_accounts` 16 / `test_mail_dedupe` 12 / `test_favicon` 12 / `test_longshot` 10 / `test_clip_pin` 8 / `test_usage` 6 / `test_lyrics` 4 / `test_desktop` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 35 秒。
 
 测试五条纪律：
 
@@ -336,6 +336,7 @@ cd D:\wisland-src
 | `tests/test_desktop.py` | 4 | `Island` 的导航栏过滤（`hidden_pages`）、页面切换、`last_tab` 回填 |
 | `tests/test_codex_process.py` | 2 | `services/usage.py` 里解析 codex 进程命令行 |
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
+| `tests/test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村 / 山）、Photon 摊平与 503 降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、查询缓存、页面候选面板回归、候选面板底色跟随主题（四套色板实测像素）、`add_place` 判重、`relocate()` 覆写坐标 |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。
 
@@ -695,7 +696,7 @@ Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { (Get-Content $_
 
 另有 6 个文件缺 `# -*- coding: utf-8 -*-` 头（`core/__init__.py`、`services/usage.py`、`services/__init__.py`、`ui/__init__.py`、`ui/pages/usage.py`、`ui/pages/__init__.py`）——Python 3 默认 UTF-8，不影响运行，不要为这个单独改。
 
-外部网络端点（改代理 / 抓包 / 排查失败时先查这张表）：`qt.gtimg.cn` 与 `web.ifzq.gtimg.cn` 与 `smartbox.gtimg.cn`（股票）、`music.163.com/api` 与 `lrclib.net/api/search`（歌词）、`openapi.youdao.com/api`（有道）、`api.deepseek.com`（翻译 / 用量）、OpenWeatherMap 与 open-meteo（天气）、`www.gstatic.com/generate_204`（Clash 测延迟）、`github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`（VAD）、`huggingface.co`（识别模型，失败退 `hf-mirror.com`）、`api.github.com/repos/<repo>/releases/latest`（词典）。
+外部网络端点（改代理 / 抓包 / 排查失败时先查这张表）：`qt.gtimg.cn` 与 `web.ifzq.gtimg.cn` 与 `smartbox.gtimg.cn`（股票）、`music.163.com/api` 与 `lrclib.net/api/search`（歌词）、`openapi.youdao.com/api`（有道）、`api.deepseek.com`（翻译 / 用量）、OpenWeatherMap 与 open-meteo（天气数据）、photon.komoot.io 与 nominatim.openstreetmap.org（城市名查经纬度）、`www.gstatic.com/generate_204`（Clash 测延迟）、`github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`（VAD）、`huggingface.co`（识别模型，失败退 `hf-mirror.com`）、`api.github.com/repos/<repo>/releases/latest`（词典）。
 
 ### 9.3 症状 → 先看哪里
 

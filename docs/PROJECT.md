@@ -33,7 +33,7 @@
 
 - **能验证的才写**。README 和本文里出现的每个函数名、行号、配置键，都要能在源码里对上。
   写完一遍用 `grep` 抽查——这个仓库出过「README 说有滚轮翻历史、代码里根本没接 UI」的事。
-- 数字给区间不给精确值（「约 146 MB」），除非它是契约（「86 个测试」）。
+- 数字给区间不给精确值（「约 146 MB」），除非它是契约（「142 个测试」）。
 - 中文。「装 / 用 / 改 / 坏」四个字能说清的，不写「安装 / 使用 / 修改 / 故障排查」。
 
 ---
@@ -115,7 +115,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 110 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 142 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -209,7 +209,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ui/widgets.py` | 800 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
 | `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
 | `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
-| `ui/pages/info.py` | 681 | 股票页 + 天气页 |
+| `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
 | `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
 | `ui/icons.py` | 145 | 图标取用：图片 / SVG / 程序与快捷方式的系统图标，带缓存；`load_icon()` 统一处理「网络图片 → 本地文件 → 站点图标 → 程序图标」 |
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
@@ -225,7 +225,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | --- | ---: | --- | --- |
 | `services/system.py` | 893 | 音频设备、无线电、窗口枚举、性能采样 | `pycaw`, `winrt` |
 | `services/audio.py` | 557 | 音量 / 亮度（WASAPI、DDC-CI） | `pycaw`, `comtypes` |
-| `services/weather.py` | 433 | 天气（8 个 3 小时步长 + 最多 5 天） | Open-Meteo / OpenWeather |
+| `services/weather.py` | 819 | 天气（8 个 3 小时步长 + 最多 5 天）+ 候选地点搜索 | Open-Meteo / OpenWeather / Photon / Nominatim |
 | `services/clash.py` | 406 | Clash Verge Rev 状态、切节点、系统代理 | mihomo REST |
 | `services/media.py` | 388 | 媒体会话 | SMTC (`winrt`) |
 | `services/stocks.py` | 370 | 自选股行情与分时 | 腾讯财经公开接口 |
@@ -241,7 +241,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 86 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 142 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -295,7 +295,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**86 个用例全过**，`compileall` 返回 0。
+当前基线：**142 个用例全过**，`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -309,6 +309,7 @@ cd D:\wisland-src
 | `test_mail_accounts.py` | 16 | 多邮箱迁移（不销毁授权码）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
 | `test_longshot.py` | 10 | 长截图拼接、工具栏与滚轮方向 |
 | `test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
+| `test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村/山）、Photon 摊平与限流降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、缓存、`add_place` 判重、`relocate()` 覆写坐标 |
 
 **测试注意事项**：
 

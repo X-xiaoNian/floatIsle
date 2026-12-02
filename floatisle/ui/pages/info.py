@@ -440,6 +440,109 @@ def _wind_dir(deg):
     return ["北", "东北", "东", "东南", "南", "西南", "西", "西北"][int(((deg + 22.5) % 360) // 45)] + "风"
 
 
+class CandidateList(QtWidgets.QWidget, Themed):
+    """城市候选下拉：一行一个地点，右侧给上级行政区（省 / 地级市），供用户认清同名地。
+
+    键盘可用（↑↓ 移动、Enter 选中、Esc 取消），鼠标也行。空列表时显示一句话。
+    """
+    picked = QtCore.Signal(dict)
+    cancelled = QtCore.Signal()
+    ROW = 34
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setMouseTracking(True)
+        self.items: list[dict] = []
+        self.hover = -1
+        self.hint = ""
+        self._hook_theme()
+
+    def set_items(self, items: list[dict], hint: str = ""):
+        self.items = list(items or [])
+        self.hint = hint
+        self.hover = 0 if self.items else -1
+        rows = max(1, len(self.items))
+        self.setFixedHeight(min(rows, 8) * self.ROW + 10)
+        self.setFixedWidth(330)
+        self.update()
+
+    def _row_at(self, y: int) -> int:
+        if not self.items:
+            return -1
+        i = int((y - 5) // self.ROW)
+        return i if 0 <= i < len(self.items) else -1
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        bg = theme.menu_bg()
+        p.setPen(QtGui.QPen(theme.rim_top(), 1))
+        p.setBrush(bg)
+        p.drawRoundedRect(r, 12, 12)
+        if not self.items:
+            p.setFont(ui_font(12))
+            p.setPen(theme.text3())
+            p.drawText(r.adjusted(12, 0, -12, 0), Qt.AlignmentFlag.AlignVCenter,
+                       self.hint or "没有匹配的地点")
+            return
+        for i, it in enumerate(self.items):
+            y = 5 + i * self.ROW
+            row = QtCore.QRectF(r.x() + 4, y, r.width() - 8, self.ROW)
+            if i == self.hover:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(theme.hover())
+                p.drawRoundedRect(row, 9, 9)
+            p.setFont(ui_font(13, W.DemiBold))
+            p.setPen(theme.pill_text() if i == self.hover else theme.text())
+            label = it.get("label") or it.get("name") or "?"
+            p.drawText(QtCore.QRectF(row.x() + 10, row.y(), row.width() - 20, self.ROW),
+                       Qt.AlignmentFlag.AlignVCenter, label)
+            region = it.get("region") or ""
+            if region:
+                p.setFont(ui_font(11))
+                p.setPen(theme.pill_text(0.7) if i == self.hover else theme.text3())
+                fm = QtGui.QFontMetrics(ui_font(11))
+                w = min(fm.horizontalAdvance(region), row.width() * 0.5)
+                p.drawText(QtCore.QRectF(row.right() - w - 10, row.y(), w, self.ROW),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                           fm.elidedText(region, Qt.TextElideMode.ElideLeft, int(w)))
+            if it.get("approx"):
+                p.setFont(ui_font(10))
+                p.setPen(theme.text3(0.8))
+                p.drawText(QtCore.QRectF(row.x() + 10, row.y() + self.ROW - 13, 40, 12),
+                           Qt.AlignmentFlag.AlignLeft, "小地名")
+
+    def mouseMoveEvent(self, e):
+        i = self._row_at(int(e.position().y()))
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        i = self._row_at(int(e.position().y()))
+        if 0 <= i < len(self.items):
+            self.picked.emit(self.items[i])
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key.Key_Down, Qt.Key.Key_Up) and self.items:
+            step = 1 if k == Qt.Key.Key_Down else -1
+            self.hover = (self.hover + step) % len(self.items)
+            self.update()
+            return
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and 0 <= self.hover < len(self.items):
+            self.picked.emit(self.items[self.hover])
+            return
+        if k == Qt.Key.Key_Escape:
+            self.cancelled.emit()
+            return
+        super().keyPressEvent(e)
+
+
 class WeatherPage(Page):
     key, glyph, title, height = "weather", G.CLOUD, "天气", 318
 
@@ -448,6 +551,17 @@ class WeatherPage(Page):
         self.sel = 0
         self.data: list[dict] = []
         self.chips: list[CityChip] = []
+        self._pending_add = False
+        self._cand = CandidateList()
+        self._cand.picked.connect(self._pick)
+        self._cand.cancelled.connect(self._end_add)
+        self._cand_q = ""                       # 当前在等的查询词，用来丢弃过期结果
+        self._cand_timer = QtCore.QTimer(self, singleShot=True, interval=320)
+        self._cand_timer.timeout.connect(self._query_candidates)
+        self._cand_wait = QtCore.QTimer(self, singleShot=True, interval=10000)
+        self._cand_wait.timeout.connect(self._cand_timeout)
+        self._add_watch = None                  # 添加框的「点外面就收起」监听，首次展开时建
+        self._add_armed = False
         # 顶部：城市胶囊 + 添加
         self.chip_row = QtWidgets.QHBoxLayout()
         self.chip_row.setSpacing(4)
@@ -460,6 +574,7 @@ class WeatherPage(Page):
         self.add_edit.hide()
         self.add_edit.focus_wanted.connect(self.want_focus)
         self.add_edit.returnPressed.connect(self._do_add)
+        self.add_edit.textChanged.connect(self._text_changed)
         self.add_edit.installEventFilter(self)
         refresh = IconButton(G.REFRESH, 28, 12, "刷新")
         refresh.clicked.connect(lambda: ctx.weather.refresh())
@@ -492,6 +607,7 @@ class WeatherPage(Page):
         self.setLayout(vbox(head, (self.body, 1), self.err, spacing=8))
         ctx.weather.cities_updated.connect(self.set_cities)
         ctx.weather.city_added.connect(self._added)
+        ctx.weather.candidates.connect(self._candidates)
 
     # ---------- 城市 ----------
     def set_data(self, d: dict):
@@ -567,6 +683,7 @@ class WeatherPage(Page):
         m = styled_menu(self)
         if i > 0:
             m.addAction("设为默认").triggered.connect(lambda: self._default(i))
+        m.addAction("重新定位该城市").triggered.connect(lambda: self._relocate(i))
         a = m.addAction("删除该城市")
         a.setEnabled(len(self.data) > 1)
         a.triggered.connect(lambda: self._remove(i))
@@ -584,63 +701,164 @@ class WeatherPage(Page):
             self.sel -= 1
         self.ctx.weather.remove_city(i)
 
+    def _relocate(self, i):
+        """按城市名重新定位：修掉旧版本把「昆山」定位到福建昆山村的坐标。"""
+        cs = self.ctx.weather.cities()
+        if not (0 <= i < len(cs)):
+            return
+        self.msg.setText(f"正在重新定位 {cs[i].get('name', '')}…")
+        self.ctx.weather.relocate(i)
+
     def _start_add(self):
         self.add_btn.hide()
         self.add_edit.clear()
         self.add_edit.show()
         self.want_focus()
         self.add_edit.setFocus()
-        # 点到输入框以外的任何地方就取消（灵动岛内外都算）
+        # 点到输入框（和候选列表）以外的任何地方就取消（灵动岛内外都算）
         import ctypes
         u32 = ctypes.WinDLL("user32")
-        st = {"armed": False}
+        self._add_armed = False
         if getattr(self, "_add_watch", None) is None:
+            # 只连一次。反复 connect/disconnect 会让 PySide 每次打出
+            # 「Failed to disconnect (None) from signal timeout()」污染日志。
             self._add_watch = QtCore.QTimer(self, interval=25)
-
-        def tick():
-            if not self.add_edit.isVisible():
-                self._add_watch.stop()
-                return
-            down = any(u32.GetAsyncKeyState(k) & 0x8000 for k in (0x01, 0x02))
-            if not st["armed"]:
-                st["armed"] = not down
-                return
-            if down:
-                r = QtCore.QRect(self.add_edit.mapToGlobal(QtCore.QPoint(0, 0)), self.add_edit.size())
-                if not r.contains(QtGui.QCursor.pos()):
-                    self._end_add()
-        try:
-            self._add_watch.timeout.disconnect()
-        except (RuntimeError, TypeError):
-            pass
-        self._add_watch.timeout.connect(tick)
+            self._add_watch.timeout.connect(lambda: self._add_tick(u32))
         self._add_watch.start()
+
+    def _add_tick(self, u32):
+        """每 25 ms 瞄一眼：鼠标按在输入框和候选列表之外，就收起添加框。"""
+        if not self.add_edit.isVisible():
+            self._add_watch.stop()
+            return
+        down = any(u32.GetAsyncKeyState(k) & 0x8000 for k in (0x01, 0x02))
+        if not self._add_armed:
+            self._add_armed = not down      # 先等按键松手，避免识别到「点开按钮」那一下
+            return
+        if not down:
+            return
+        r = QtCore.QRect(self.add_edit.mapToGlobal(QtCore.QPoint(0, 0)), self.add_edit.size())
+        pos = QtGui.QCursor.pos()
+        if r.contains(pos):
+            return
+        if self._cand.isVisible() and self._cand.geometry().contains(pos):
+            return                          # 点在候选条目上：交给 CandidateList 处理
+        self._end_add()
 
     def _end_add(self):
         self.add_edit.hide()
         self.add_btn.show()
+        self._cand.hide()
+        self._cand_timer.stop()
+        self._cand_wait.stop()
+        self._cand_q = ""                       # 作废正在飞的查询
         if getattr(self, "_add_watch", None) is not None:
             self._add_watch.stop()
         if self.island is not None:
             self.island.release_focus()
 
-    def _do_add(self):
+    def _text_changed(self, text: str):
+        """输入停顿 320 ms 后再查，避免每敲一个字发一次请求。"""
+        self._cand_q = ""                       # 文字变了，之前那次查询作废
+        self._cand_wait.stop()
+        q = (text or "").strip()
+        if len(q) < 2:
+            self._cand.hide()
+            return
+        self._cand_timer.start()
+
+    def _query_candidates(self):
         q = self.add_edit.text().strip()
-        if q:
-            self.msg.setText(f"正在查找 {q}…")
-            self.ctx.weather.add_city(q)
+        if not q:
+            return
+        self._cand_q = q
+        self.msg.setText(f"正在查找 {q}…")
+        self._cand_wait.start()                 # 兜底：10 s 还没回话就别一直挂着
+        self.ctx.weather.search_candidates(q)
+
+    def _cand_timeout(self):
+        if not self._cand_q:
+            return
+        self._cand_q = ""
+        self.msg.setText("")
+        self._cand.set_items([], hint="查询没有响应，按回车重试或换个写法")
+        self._place_cand()
+
+    def _place_cand(self):
+        """把候选面板贴到输入框正下方；贴近屏幕底部时翻到上方。"""
+        g = self.add_edit.mapToGlobal(QtCore.QPoint(0, self.add_edit.height() + 4))
+        scr = self.screen().availableGeometry() if self.screen() else None
+        h = self._cand.sizeHint().height()
+        if scr and g.y() + h > scr.bottom():
+            g = self.add_edit.mapToGlobal(QtCore.QPoint(0, -h - 4))
+        self._cand.move(g)
+        self._cand.show()
+        self._cand.raise_()
+        self.want_focus()
+        self.add_edit.setFocus()
+
+    def _candidates(self, seq: int, query: str, rows: list, err: str = ""):
+        # 按「查询词」判断是不是当前这次的结果。service 的 seq 是它自己的计数器，
+        # 和页面上的序号永远不会相等——早先按 seq 比会把所有结果都丢掉，
+        # 界面就永远停在「正在查找」。
+        if query != self._cand_q or not self.add_edit.isVisible():
+            return
+        self._cand_q = ""
+        self._cand_wait.stop()
+        self.msg.setText("")
+        if err:
+            # 限流 / 网络问题时列表是空的，但**不能说「找不到」**——用户会以为名字写错了。
+            why = "查询太频繁被地图服务限流，等一两秒再试" if err == "限流" else "网络不通，稍后再试"
+            self._cand.set_items([], hint=why)
+        else:
+            self._cand.set_items(rows, hint=f"找不到「{query}」，换个写法试试（如「昆山 江苏」）")
+        self._place_cand()
+
+    def _pick(self, item: dict):
+        """用户在候选列表里点中了某一条：把它落库，不再走「按名字猜」那条路。"""
+        self._cand.hide()
+        name = str(item.get("name") or "").strip()
+        region = str(item.get("region") or "").strip()
+        shown = f"{name}（{region}）" if region else name
+        self.msg.setText(f"正在添加 {shown}…")
+        self._pending_add = True
+        self.ctx.weather.add_place(name, item.get("lat"), item.get("lon"), item.get("country", ""))
         self._end_add()
+
+    def _do_add(self):
+        """回车：列表里已经有候选就直接选中，否则立刻查一次。"""
+        if self._cand.isVisible() and self._cand.items:
+            i = self._cand.hover if self._cand.hover >= 0 else 0
+            self._pick(self._cand.items[i])
+            return
+        q = self.add_edit.text().strip()
+        if not q:
+            return
+        self._cand_q = q
+        self.msg.setText(f"正在查找 {q}…")
+        self._cand_wait.start()
+        self.ctx.weather.search_candidates(q)
 
     def _added(self, ok: bool, text: str):
         self.msg.setText(text)
-        if ok:
+        adding = getattr(self, "_pending_add", False)
+        self._pending_add = False
+        if ok and adding:
             self.sel = len(self.data)       # 新城市在末尾，刷新后选中它
         QtCore.QTimer.singleShot(4000, lambda: self.msg.setText(""))
 
     def eventFilter(self, obj, ev):
-        if obj is self.add_edit and ev.type() == QtCore.QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape:
-            self._end_add()
-            return True
+        if obj is self.add_edit and ev.type() == QtCore.QEvent.Type.KeyPress:
+            k = ev.key()
+            if k == Qt.Key.Key_Escape:
+                self._end_add()
+                return True
+            # 候选列表开着时，方向键由它接管，输入框别动光标
+            if self._cand.isVisible() and k in (Qt.Key.Key_Down, Qt.Key.Key_Up) and self._cand.items:
+                step = 1 if k == Qt.Key.Key_Down else -1
+                self._cand.hover = (self._cand.hover + step) % len(self._cand.items)
+                self._cand.update()
+                return True
         if obj is self.add_edit and ev.type() == QtCore.QEvent.Type.FocusOut and not self.add_edit.text().strip():
             self._end_add()
         return False
