@@ -1498,7 +1498,8 @@ class MessagePopup(QtWidgets.QWidget):
         self._armed = False
         r = self._row
         kind = r.get("kind", "")
-        name = r.get("name") or {"qq": "QQ", "wechat": "微信", "mail": "邮件"}.get(kind, "消息")
+        name = r.get("name") or {"qq": "QQ", "wechat": "微信", "mail": "邮件",
+                                 "feishu": "飞书"}.get(kind, "消息")
         col = KIND_COLORS.get(kind, KIND_COLORS["other"])
         tag = r.get("tag") or ""
         sender = r.get("sender") or ""
@@ -1508,6 +1509,11 @@ class MessagePopup(QtWidgets.QWidget):
             head += f'&nbsp;&nbsp;<span style="font-size:12px;color:#ff8a3d">[{tag}]</span>'
         self.head.setText(head)
         bits = [when]
+        if kind == "feishu":
+            where = r.get("chat_name") or ("单聊" if r.get("p2p") else "")
+            # 单聊的会话名就是对方，和 sender 重复时只留一个
+            if where and where != sender:
+                bits.append(where)
         if sender:
             bits.append(sender)
         if r.get("count"):
@@ -1549,32 +1555,182 @@ class MessagePopup(QtWidgets.QWidget):
             self.hide()
 
 
+def row_desc(r: dict) -> str:
+    """一条通知在列表里显示的那行描述（不含最左列的分类名与右侧时间）。
+
+    抽成模块级函数是为了让探针脚本能复用同一份逻辑——探针里另抄一份的话，
+    改了一边另一边还是老的，看起来像没修好。
+    """
+    kind = r.get("kind") or ""
+    sender = r.get("sender") or ""
+    body = r.get("body") or ""
+    if kind == "mail":
+        # 邮件的 body 是 toast 那整段多行 blob（标题 + 发件人摘要），列表只要标题
+        subj = r.get("subject") or mail_subject(body)
+        return f"{sender}: {subj}" if sender and subj else (subj or "新邮件")
+    if kind == "feishu":
+        # 最左列是分类「飞书」，群名 / 单聊对象就放在描述里，
+        # 否则一排「飞书」看不出这条是哪个会话来的。
+        # 单聊的 chat_name 就是对方名字，和 sender 一模一样，别重复成「X · X: …」
+        where = r.get("chat_name") or ("单聊" if r.get("p2p") else "")
+        if where == sender:
+            where = ""
+        if sender and body:
+            return f"{where} · {sender}: {body}" if where else f"{sender}: {body}"
+        if body:
+            return f"{where} · {body}" if where else body
+        return f"{where} 有新消息" if where else "新消息"
+    if body:
+        return f"{sender}: {body}" if sender else body
+    if sender:
+        return f"{sender} 发来消息"
+    return "新消息"
+
+
 class HistoryList(QtWidgets.QWidget, Themed):
     row_clicked = QtCore.Signal(dict)
     row_menu = QtCore.Signal(dict)
+
+    ROW_H = 30.0        # 单行时的最小行高
+    TEXT_X = 100.0      # 描述列左边界（分类名列之后）
+    NAME_X = 24.0
+    NAME_W = 80.0
+    TIME_W = 64.0
+    MAX_LINES = 3       # 最多铺三行，超出在第三行末尾省略
+    PAD_Y = 5.0         # 多行时正文块上下留白
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows: list[dict] = []
         self.privacy = False
         self._hover = -1
+        self._tops: list[float] = []
+        self._heights: list[float] = []
+        self._lines: list[list[str]] = []
+        self._total = self.ROW_H
+        self._line_h = 14.0
+        self._step = 17.0
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setMouseTracking(True)
         self._hook_theme()
 
+    # ---------- 排版 ----------
+    def _desc_of(self, r: dict) -> str:
+        kind = r.get("kind")
+        if self.privacy and kind in ("qq", "wechat", "feishu"):
+            return "已隐藏（隐私模式）"
+        return row_desc(r)
+
+    def _text_x(self, r: dict) -> float:
+        """描述列起点。带 tag 时向右让出标签的宽度。"""
+        x = self.TEXT_X
+        tag = r.get("tag") or ""
+        if tag and (r.get("body") or "") and not self.privacy:
+            fm = QtGui.QFontMetrics(ui_font(12.5))
+            x += fm.horizontalAdvance(f"[{tag}]") + 6
+        return x
+
+    # 折行时优先在这些字符之后断开，避免把英文单词从中间劈开
+    BREAK_AFTER = frozenset(" \t-/，。、；：！？）】》,.)]")
+
+    def _wrap(self, text: str, width: float, font) -> list[str]:
+        """按宽度折行，最多 MAX_LINES 行；最后一行放不下的部分用省略号收尾。
+
+        自己按字符宽度累加，不用 QTextLayout —— 后者在中文 + 中英混排时
+        `setLineWidth` 不总生效（实测第一行会远超宽度不折），结果就是行长短不一、
+        画出来互相压。这里的贪心折行是纯算术，行宽严格不超过 width。
+
+        断点优先取「最后一个可断字符」（空格 / 连字符 / 中文标点等），
+        找不到才硬切，免得把 `lock-minutes` 劈成 `lock-mini` + `nutes`。
+        """
+        fm = QtGui.QFontMetrics(font)
+        if not text:
+            return [""]
+        width = max(width, 8.0)
+        lines: list[str] = []
+        start = 0
+        n = len(text)
+        while start < n:
+            # 从 start 起尽量多塞字符
+            cur_w = 0.0
+            i = start
+            while i < n:
+                w = float(fm.horizontalAdvance(text[i]))
+                if i > start and cur_w + w > width:
+                    break
+                cur_w += w
+                i += 1
+            if i >= n:
+                lines.append(text[start:].rstrip())
+                break
+            # i 是要断的位置：往回找最后一个可断字符（最多回退 16 个字符）
+            cut = i
+            for k in range(i - 1, max(start, i - 17), -1):
+                if text[k] in self.BREAK_AFTER:
+                    cut = k + 1
+                    break
+            if cut <= start:        # 一整段都没有断点（超长 URL 之类），硬切
+                cut = i
+            lines.append(text[start:cut].rstrip())
+            start = cut
+            while start < n and text[start] == " ":
+                start += 1
+        if not lines:
+            return [""]
+        if len(lines) <= self.MAX_LINES:
+            return lines
+        # 超出上限：前面几行原样，最后一行把剩下的全吃进来再省略
+        head = lines[:self.MAX_LINES - 1]
+        tail = "".join(lines[self.MAX_LINES - 1:]).lstrip()
+        return head + [fm.elidedText(tail, Qt.TextElideMode.ElideRight, int(width))]
+
+    def _relayout(self):
+        font = ui_font(12.5)
+        fm = QtGui.QFontMetrics(font)
+        # 行盒高度 = 字体其实占的高度（ascent+descent），往下走的步进再加 3px 呼吸位。
+        # 不能用 lineSpacing 当盒子：它已经包含了 leading，盒子再等于它、步进也等于它，
+        # 字形上下沿就会贴到一起（实测 DPR 1.5 下 height=16 / lineSpacing=16）。
+        self._line_h = float(max(1, fm.ascent() + fm.descent()))
+        self._step = self._line_h + 3.0
+        right = max(10.0, self.width() - 70.0)
+        self._tops, self._heights, self._lines = [], [], []
+        y = 0.0
+        for r in self.rows:
+            lines = self._wrap(self._desc_of(r), right - self._text_x(r), font)
+            n = len(lines)
+            need = self._line_h + (n - 1) * self._step
+            # 多行时才加留白；单行就保持原来的 30，别让整页突然变高
+            h = max(self.ROW_H, need + self.PAD_Y * 2) if n > 1 else self.ROW_H
+            self._tops.append(y)
+            self._heights.append(h)
+            self._lines.append(lines)
+            y += h
+        self._total = y if self.rows else self.ROW_H
+        want = int(round(max(self.ROW_H, self._total)))
+        if self.height() != want:      # 高度没变就别动，免得 resizeEvent 自我递归
+            self.setFixedHeight(want)
+        self.update()
+
     def set_rows(self, rows):
         self.rows = rows[:30]
-        self.setFixedHeight(max(30, len(self.rows) * 30))
+        self._relayout()
         self.update()
 
     def set_privacy(self, on: bool):
         self.privacy = bool(on)
+        self._relayout()
         self.update()
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._relayout()
+
     # ---------- 命中 ----------
-    def _row_at(self, y: int) -> int:
-        i = int(y) // 30
-        return i if 0 <= i < len(self.rows) else -1
+    def _row_at(self, y: float) -> int:
+        for i, top in enumerate(self._tops):
+            if top <= y < top + self._heights[i]:
+                return i
+        return -1
 
     def mouseMoveEvent(self, e):
         i = self._row_at(e.position().y())
@@ -1612,50 +1768,50 @@ class HistoryList(QtWidgets.QWidget, Themed):
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无")
             return
         for i, r in enumerate(self.rows):
-            y = i * 30
+            y = self._tops[i]
+            h = self._heights[i]
             if i == self._hover:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(theme.hover())
-                p.drawRoundedRect(QtCore.QRectF(0, y + 1, self.width(), 28), 7, 7)
+                p.drawRoundedRect(QtCore.QRectF(0, y + 1, self.width(), h - 2), 7, 7)
             col = KIND_COLORS.get(r.get("kind"), KIND_COLORS["other"])
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
-            p.drawEllipse(QtCore.QPointF(10, y + 15), 4, 4)
+            p.drawEllipse(QtCore.QPointF(10, y + h / 2), 4, 4)
+            # 分类名 / 时间都在整行里垂直居中，行变高时跟着落到中间
             p.setFont(ui_font(12.5, W.Medium))
             p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(24, y, 80, 30), Qt.AlignmentFlag.AlignVCenter, r.get("name", ""))
+            p.drawText(QtCore.QRectF(self.NAME_X, y, self.NAME_W, h),
+                       Qt.AlignmentFlag.AlignVCenter, r.get("name", ""))
             kind = r.get("kind")
-            sender = r.get("sender") or ""
             body = r.get("body") or ""
             tag = r.get("tag") or ""
-            if kind == "mail":
-                # 邮件的 body 是 toast 那整段多行 blob（标题 + 发件人摘要），列表只要标题
-                subj = r.get("subject") or mail_subject(body)
-                desc = f"{sender}: {subj}" if sender and subj else (subj or "新邮件")
-            elif body:
-                desc = f"{sender}: {body}" if sender else body
-            elif sender:
-                desc = f"{sender} 发来消息"
-            else:
-                desc = "新消息"
-            if self.privacy and kind in ("qq", "wechat"):
-                desc = "已隐藏（隐私模式）"
-            x = 100.0
+            x = self.TEXT_X
             right = self.width() - 70
             p.setFont(ui_font(12.5))
             fm = QtGui.QFontMetrics(p.font())
             if tag and body and not self.privacy:
                 label = f"[{tag}]"
                 p.setPen(QtGui.QColor("#ff8a3d"))
-                p.drawText(QtCore.QRectF(x, y, right - x, 30), Qt.AlignmentFlag.AlignVCenter, label)
+                p.drawText(QtCore.QRectF(x, y, right - x, h), Qt.AlignmentFlag.AlignVCenter, label)
                 x += fm.horizontalAdvance(label) + 6
             p.setPen(theme.text2())
+            lines = self._lines[i] if i < len(self._lines) else [self._desc_of(r)]
             room = max(10.0, right - x)
-            p.drawText(QtCore.QRectF(x, y, room, 30), Qt.AlignmentFlag.AlignVCenter,
-                       fm.elidedText(desc, Qt.TextElideMode.ElideRight, int(room)))
+            lh = self._line_h
+            step = self._step
+            # 文本块整体在行内垂直居中。每行的绘制框高 = 字体行高（装得下字），
+            # 但向下走 step = 行高 + 行间距 —— 盒子若等于行距、步进也等于行距，
+            # 字形上下会顶在一起；盒子若用 ROW_H(30)、步进用行距，相邻行直接重叠。
+            block = lh + (len(lines) - 1) * step
+            top = y + (h - block) / 2
+            for li, ln in enumerate(lines):
+                p.drawText(QtCore.QRectF(x, top + li * step, room, lh),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, ln)
             p.setFont(ui_font(11.5, num=True))
             p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(self.width() - 64, y, 60, 30), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            p.drawText(QtCore.QRectF(self.width() - self.TIME_W, y, self.TIME_W - 4, h),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                        time.strftime("%H:%M", time.localtime(r.get("time", 0))))
 
 
@@ -1668,6 +1824,7 @@ class MessagesPage(Page):
             "qq": AppTile("qq", "QQ", G.CHAT),
             "wechat": AppTile("wechat", "微信", G.MESSAGE),
             "mail": AppTile("mail", "邮件", G.MAIL),
+            "feishu": AppTile("feishu", "飞书", G.SEND),
         }
         for k, t in self.tiles.items():
             t.clicked.connect(lambda k=k: self._open(k))
@@ -1693,7 +1850,6 @@ class MessagesPage(Page):
             self._open_row(row)
             return
         self.popup.show_for(row, QtGui.QCursor.pos())
-
     def _open_row(self, row: dict):
         """点一条消息：直接打开它所属的应用（QQ / 微信唤出面板，邮件开对应网页版）。"""
         if not row:

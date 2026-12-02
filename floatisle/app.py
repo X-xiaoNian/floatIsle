@@ -260,6 +260,8 @@ def main():
     ctx.lyrics = LyricsService()
     ctx.clipboard = ClipboardService()
     ctx.mailcheck = MailCheckService()
+    from .services.feishu import FeishuService
+    ctx.feishu = FeishuService(ctx)
     from .live.service import LiveService
     ctx.live = LiveService()
     from .learn.service import LearnService
@@ -393,9 +395,19 @@ def main():
             if P["msg"].active:
                 P["msg"].refresh()
             return
-        glyph = {"mail": G.MAIL, "qq": G.CHAT, "wechat": G.MESSAGE}.get(kind, G.BELL)
+        glyph = {"mail": G.MAIL, "qq": G.CHAT, "wechat": G.MESSAGE,
+                 "feishu": G.SEND}.get(kind, G.BELL)
         if kind == "mail":
             sub = n.get("subject") or "新邮件"
+        elif kind == "feishu":
+            # 「飞书」是标题，气泡副标题要能看出谁在哪个会话里说了什么
+            who, txt = n.get("sender") or "", n.get("body") or ""
+            where = n.get("chat_name") or ("单聊" if n.get("p2p") else "")
+            if where and where == who:
+                # 单聊的会话名就是对方，别拼成「X · X」
+                where = ""
+            head = f"{where} · {who}" if where and who else (who or where)
+            sub = f"{head}: {txt}" if head and txt else (txt or head or "新消息")
         else:
             sub = n.get("body") or n.get("sender") or "新消息"
         compact.pet.react("surprise")
@@ -423,6 +435,15 @@ def main():
                           "count": cnt, "uid": m.get("uid"), "uidvalidity": m.get("uidvalidity"),
                           "account": m.get("user") or ""})
     ctx.mailcheck.new_mail.connect(on_mail)
+
+    # ---------------- 飞书 ----------------
+    # 飞书只负责拉取与解析，消息本身走 NotifyService._emit 那条链：
+    # 导航徽标、气泡、历史列表、隐私门全都复用，不用另起一套。
+    def on_feishu_state(state, note):
+        if state in ("need_auth", "error"):
+            island.activity({"glyph": G.SEND, "color": KIND_COLORS.get("feishu"),
+                             "title": "飞书", "sub": note}, 5.0)
+    ctx.feishu.state_changed.connect(on_feishu_state)
 
     # ---------------- 股票 ----------------
     ctx.stocks.updated.connect(P["stock"].set_data)
@@ -717,7 +738,8 @@ def main():
     # ---------------- 启动 ----------------
     island.show()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
-              ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
+              ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.feishu,
+              ctx.learn):
         try:
             if hasattr(s, "start"):
                 s.start()
@@ -736,7 +758,8 @@ def main():
         except Exception as e:  # noqa: BLE001
             crash.warn(f"停止实时字幕失败：{e}")
         for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.notify, ctx.stocks,
-                  ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.learn):
+                  ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck,
+                  ctx.feishu, ctx.learn):
             try:
                 s.stop()
             except Exception as e:  # noqa: BLE001

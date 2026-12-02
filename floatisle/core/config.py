@@ -72,6 +72,9 @@ DEFAULTS: dict = {
             "qq": "",          # 例：C:/Program Files/Tencent/QQNT/QQ.exe
             "wechat": "",      # 例：C:/Program Files/Tencent/Weixin/Weixin.exe
             "mail": "",        # 例：C:/Program Files/Mozilla Thunderbird/thunderbird.exe
+            # 飞书的网页版会话页，例：https://xxxx.feishu.cn/next/messenger
+            # 留空则点消息只清计数，不打开任何窗口
+            "feishu": "",
         },
         # 隐私：true = 不记录也不显示消息正文（只留谁发的）。QQ 自己也有「通知显示消息摘要」开关，
         # 它关掉时 toast 里只有发送者，这里开着或关掉都拿不到正文。
@@ -142,6 +145,18 @@ DEFAULTS: dict = {
         "user": "",            # 例：you@qq.com
         "password": "",        # IMAP 授权码 / 应用专用密码，不是登录密码
         "webmail": "",         # 自定义邮箱网址；留空按 provider 自动
+    },
+    "feishu": {
+        # 不装飞书客户端也能收消息：走开放平台的「搜索消息」接口（用户身份）。
+        # 在 open.feishu.cn 建一个企业自建应用，拿 App ID / App Secret 填这里，
+        # 然后去设置页点「去授权」由本人点一次授权页。
+        "enabled": False,
+        "app_id": "",
+        "app_secret": "",
+        "interval_s": 20,          # 检查间隔（秒）；search 接口限额 100 次/分钟
+        "redirect_port": 8917,     # 授权回跳的本地端口，需与开放平台的「重定向 URL」一致
+        "skip_self": True,         # 自己发的消息不提醒
+        "mute_chats": [],          # 不提醒的会话：群名或 oc_ 开头的 chat_id，逐条精确匹配
     },
     "live": {
         "models_dir": "models",     # 识别模型与 silero_vad.onnx 所在目录

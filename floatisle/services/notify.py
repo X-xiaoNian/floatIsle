@@ -467,6 +467,8 @@ class NotifyService(QtCore.QObject):
         done = False
         if kind == "mail":
             done = self._open_mail(row)
+        elif kind == "feishu":
+            done = self._open_feishu(row)
         elif kind in _APP_EXES:
             done = self._open_chat(kind)
         if not done:
@@ -528,6 +530,15 @@ class NotifyService(QtCore.QObject):
         """该开哪个网页版：配置里的自定义入口优先，否则按账号/设置推。"""
         custom = str(cfg.get("mail.webmail") or "").strip()
         return custom or mail_home(str((row or {}).get("account") or ""))
+
+    def _open_feishu(self, row: dict) -> bool:
+        """飞书：开配置里的网页版入口。
+
+        消息本身来自开放平台 API，没有「本地客户端窗口」可唤；点消息最合理的落点
+        就是网页版会话页。配置留空时只清计数，不做别的。
+        """
+        url = str(cfg.get("notify.open.feishu") or "").strip()
+        return launch(expand(url)) if url else False
 
     def on_flash(self, hwnd: int):
         try:

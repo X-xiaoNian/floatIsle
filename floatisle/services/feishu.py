@@ -1,0 +1,576 @@
+# -*- coding: utf-8 -*-
+"""飞书消息提醒：不解密本地库、不依赖飞书客户端，直接走开放平台 API 拿消息。
+
+为什么不用长连接 / 事件订阅：那些只能收到「发给机器人」的消息，个人会话根本进不来。
+这里用的是**用户身份**（user_access_token）的搜索接口：
+
+    每 interval_s 秒：POST im/v1/messages/search   空 query + 时间窗 [水位, now]
+      → 翻页到 has_more=false，按 message_id 去重
+      → 只对新消息 GET im/v1/messages/:id 取完整正文
+      → 交给 NotifyService._emit()，与 QQ / 微信 / 邮件走同一条展示链
+
+群名与发送人不需要通讯录权限：search 返回的 display_info 第一行是会话名、第二行是
+「发送人: 内容」，直接解析即可（单聊时第一行就是对方的名字）。
+
+授权：飞书不能只给 app_secret 就代表某个人，必须由本人点一次授权页换取
+user_access_token（2 小时）+ refresh_token（30 天、一次性）。授权一次之后靠
+refresh 续期，令牌存 data/feishu_token.json。授权满 365 天需重新授权。
+
+配额：search 100 次/分钟（20 秒一次 = 3 次），im/v1/messages/:id 1000 次/分钟。
+"""
+from __future__ import annotations
+
+import http.server
+import json
+import secrets
+import threading
+import time
+import urllib.parse
+import webbrowser
+from datetime import datetime, timedelta, timezone
+
+import httpx
+from PySide6 import QtCore
+
+from floatisle.core import crash
+from floatisle.core.bg import run_bg
+from floatisle.core.config import DATA_DIR, cfg
+
+API = "https://open.feishu.cn/open-apis"
+AUTH_PAGE = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
+TOKEN_URL = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
+
+TOKEN_FILE = DATA_DIR / "feishu_token.json"
+
+SCENES = [
+    "offline_access",                    # 换 refresh_token 的前提
+    "search:message",                    # 搜索消息（主通道）
+    "im:message:readonly",               # 读消息内容
+    "im:message.p2p_msg:get_as_user",    # 以本人身份读单聊
+    "im:message.group_msg:get_as_user",  # 以本人身份读群聊
+    "contact:user.base:readonly",        # 取自己的 open_id，用来跳过自己发的消息
+]
+
+POLL_DEFAULT_S = 20
+SEEN_MAX = 600          # 去重窗口：记住最近多少条 message_id
+PAGE_MAX = 10           # 单次最多翻几页搜索结果（30 条/页）
+WINDOW_MAX_S = 7200     # 单次最多回看多久；机器睡了一夜醒来也不会一次拉几百条
+BODY_MAX = 400          # 与 NotifyService._emit 的截断保持一致
+STATE_OK = "ok"
+STATE_OFF = "off"
+STATE_NEED_AUTH = "need_auth"
+STATE_ERROR = "error"
+
+
+def _text_of(msg_type: str, raw: str) -> str:
+    """把 body.content 的 JSON 还原成能读的一段文字。"""
+    try:
+        d = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return str(raw or "")[:BODY_MAX]
+    if not isinstance(d, dict):
+        return str(raw or "")[:BODY_MAX]
+
+    t = (msg_type or "").lower()
+
+    if t == "text":
+        return str(d.get("text") or "")
+
+    if t in ("post", "rich_text"):
+        # {"title": "...", "content": [[{"tag":"text","text":"a"}, …], …]}
+        bits = [str(d.get("title") or "")]
+        for line in d.get("content") or []:
+            if not isinstance(line, list):
+                continue
+            seg = []
+            for node in line:
+                if not isinstance(node, dict):
+                    continue
+                if node.get("tag") in ("text", "a", "at", "code_block"):
+                    seg.append(str(node.get("text") or ""))
+                elif node.get("tag") == "img":
+                    seg.append("[图片]")
+                elif node.get("tag") == "emotion":
+                    seg.append("[表情]")
+            if seg:
+                bits.append("".join(seg))
+        return "\n".join(x for x in bits if x.strip())
+
+    if t == "image":
+        return "[图片]"
+    if t in ("file", "audio", "media"):
+        name = str(d.get("file_name") or "").strip()
+        return f"[文件] {name}" if name else "[文件]"
+    if t == "sticker":
+        return "[表情]"
+    if t in ("interactive", "card"):
+        # 卡片消息没有纯文本形态，把标题捞出来就够了
+        head = str(d.get("header") or "")
+        if isinstance(d.get("header"), dict):
+            title = (d.get("header") or {}).get("title") or {}
+            head = str((title or {}).get("content") or "")
+        return head or "[卡片消息]"
+    if t == "share_chat":
+        return "[群名片]"
+    if t == "share_user":
+        return "[个人名片]"
+    if t == "merge_forward":
+        return "[合并转发]"
+    if t == "location":
+        return f"[位置] {d.get('name') or ''}".strip()
+
+    # 认不出的类型：把能读的字段拼一拼，别整段 JSON 倒给用户
+    for key in ("text", "content", "title", "file_name"):
+        v = d.get(key)
+        if isinstance(v, str) and v.strip():
+            return v
+    return f"[{t or '消息'}]"
+
+
+def _parse_display(info: str) -> tuple[str, str]:
+    """display_info → (会话名, '发送人: 摘要')。
+
+    群聊是「群名\\n发送人: 内容」，单聊是「发送人\\n发送人: 内容」；命中关键词的片段
+    会被 <h></h> 包起来，解析前先摘掉。
+    """
+    text = (info or "").replace("<h>", "").replace("</h>", "")
+    lines = [x for x in text.split("\n") if x.strip()]
+    if len(lines) >= 2:
+        return lines[0].strip(), lines[1].strip()
+    return "", (lines[0].strip() if lines else "")
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def _ts(v) -> float:
+    """把飞书的时间字段换成 epoch 秒。
+
+    两种格式都见过，必须都认：
+      - search 接口的 meta_data.create_time 是 ISO8601 字符串（'2026-12-02T08:06:39Z'）
+      - im/v1/messages 列表里的是毫秒时间戳字符串（'1796176495666'）
+    """
+    if isinstance(v, (int, float)):
+        n = float(v)
+    else:
+        s = str(v or "").strip()
+        if not s:
+            return time.time()
+        if s[0].isdigit() and s.isdigit():
+            n = float(s)
+        else:
+            # ISO8601：把结尾的 Z 换成 +00:00，兼容 Python 3.10 及以前的 fromisoformat
+            try:
+                return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return time.time()
+    # 13 位是毫秒，10 位是秒；2026 年的秒级时间戳在 1.7e9 量级
+    return n / 1000.0 if n > 1e11 else n
+
+
+class _Callback(http.server.BaseHTTPRequestHandler):
+    """承接授权页回跳，把 code 塞进 server.holder。只监听 127.0.0.1。"""
+
+    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 的接口
+        q = urllib.parse.urlparse(self.path)
+        if q.path != "/callback":
+            self.send_error(404)
+            return
+        params = urllib.parse.parse_qs(q.query)
+        code = (params.get("code") or [""])[0]
+        err = (params.get("error") or [""])[0]
+        self.server.holder["code"] = code          # type: ignore[attr-defined]
+        self.server.holder["error"] = err          # type: ignore[attr-defined]
+        self.server.found.set()                    # type: ignore[attr-defined]
+        ok = bool(code) and not err
+        body = (
+            "<!doctype html><meta charset='utf-8'>"
+            "<body style=\"font-family:'Microsoft YaHei UI',sans-serif;padding:56px;text-align:center\">"
+            f"<h2>{'授权完成' if ok else '授权未完成'}</h2>"
+            f"<p style='color:#666'>{'可以关掉这个页面，回到浮屿。' if ok else (err or '没有拿到授权码')}</p>"
+            "</body>"
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class FeishuService(QtCore.QObject):
+    """飞书消息源。只做「拉取 + 解析」，展示完全交给 NotifyService。"""
+
+    state_changed = QtCore.Signal(str, str)   # (state, 给人看的一句话)
+
+    def __init__(self, ctx, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.state = STATE_OFF
+        self.note = ""
+        self._token = ""
+        self._refresh = ""
+        self._expires_at = 0.0
+        self._open_id = ""
+        self._since = 0.0
+        self._seen: dict[str, None] = {}          # 有序去重窗口（dict 保插入序）
+        self._busy = False
+        self._running = False
+        self._lock = threading.Lock()
+        self._authing = False
+        self._server: http.server.HTTPServer | None = None
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(POLL_DEFAULT_S * 1000)
+        self._timer.timeout.connect(self._tick)
+        self._load_token()
+
+    # ---------------------------------------------------------------- 生命周期
+    def start(self):
+        self._running = True
+        if not cfg.get("feishu.enabled"):
+            self._set_state(STATE_OFF, "未启用")
+            return
+        if not self._app_id() or not self._secret():
+            self._set_state(STATE_NEED_AUTH, "还没填 App ID / App Secret")
+            return
+        if not self._token and not self._refresh:
+            self._set_state(STATE_NEED_AUTH, "还没授权，去设置页点「去授权」")
+            return
+        self._timer.setInterval(max(5, int(cfg.get("feishu.interval_s") or POLL_DEFAULT_S)) * 1000)
+        self._since = time.time() - 30        # 首次只回看半分钟，不把历史全弹一遍
+        self._timer.start()
+        self._set_state(STATE_OK, "已连接")
+        self._tick()
+
+    def stop(self):
+        self._running = False
+        self._timer.stop()
+        self._stop_server()
+
+    def rearm(self):
+        """设置改过之后重新起定时器（间隔 / 开关 / 凭据都可能变了）。"""
+        was = self._running
+        self._timer.stop()
+        self._running = False
+        self._seen.clear()
+        if was:
+            self.start()
+
+    # ---------------------------------------------------------------- 授权
+    def _app_id(self) -> str:
+        return str(cfg.get("feishu.app_id") or "").strip()
+
+    def _secret(self) -> str:
+        return str(cfg.get("feishu.app_secret") or "").strip()
+
+    def _redirect(self) -> str:
+        port = int(cfg.get("feishu.redirect_port") or 8917)
+        return f"http://127.0.0.1:{port}/callback"
+
+    def _load_token(self):
+        try:
+            d = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return
+        if not isinstance(d, dict):
+            return
+        self._token = str(d.get("access_token") or "")
+        self._refresh = str(d.get("refresh_token") or "")
+        try:
+            self._expires_at = float(d.get("expires_at") or 0)
+        except (TypeError, ValueError):
+            self._expires_at = 0.0
+
+    def _save_token(self, d: dict):
+        try:
+            TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+            TOKEN_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError as e:
+            crash.warn(f"飞书令牌保存失败：{e}")
+
+    def authorize(self):
+        """打开浏览器走 OAuth。阻塞在后台线程里，结果通过 state_changed 回到界面。"""
+        if self._authing:
+            return
+        if not self._app_id() or not self._secret():
+            self._set_state(STATE_NEED_AUTH, "先填 App ID 和 App Secret")
+            return
+        self._authing = True
+        self._set_state(STATE_NEED_AUTH, "正在等待浏览器授权 …")
+        run_bg(self._do_authorize, on_done=self._on_authorized,
+               on_error=lambda e: self._auth_failed(str(e)))
+
+    def _do_authorize(self) -> dict:
+        port = int(cfg.get("feishu.redirect_port") or 8917)
+        state = secrets.token_urlsafe(12)
+        srv = http.server.HTTPServer(("127.0.0.1", port), _Callback)
+        srv.holder = {"code": "", "error": ""}     # type: ignore[attr-defined]
+        srv.found = threading.Event()              # type: ignore[attr-defined]
+        self._server = srv
+        threading.Thread(target=srv.serve_forever, daemon=True, name="floatisle-feishu-auth").start()
+        try:
+            url = (
+                f"{AUTH_PAGE}?client_id={urllib.parse.quote(self._app_id())}"
+                f"&redirect_uri={urllib.parse.quote(self._redirect(), safe='')}"
+                f"&scope={urllib.parse.quote(' '.join(SCENES), safe='')}"
+                f"&state={state}"
+            )
+            webbrowser.open(url)
+            if not srv.found.wait(300):            # type: ignore[attr-defined]
+                raise TimeoutError("等了 5 分钟没收到授权回调，可能是浏览器没打开或回调地址没登记")
+            holder = srv.holder                       # type: ignore[attr-defined]
+            if holder.get("error"):
+                raise RuntimeError(f"授权页返回错误：{holder['error']}")
+            code = str(holder.get("code") or "")
+            if not code:
+                raise RuntimeError("授权页没有带回 code")
+        finally:
+            self._stop_server()
+
+        with httpx.Client(timeout=20.0, follow_redirects=True) as c:
+            r = c.post(TOKEN_URL, json={
+                "grant_type": "authorization_code",
+                "client_id": self._app_id(),
+                "client_secret": self._secret(),
+                "code": code,
+                "redirect_uri": self._redirect(),
+            })
+            d = r.json()
+        if not d.get("access_token"):
+            raise RuntimeError(d.get("error_description") or d.get("msg") or str(d)[:300])
+        return d
+
+    def _stop_server(self):
+        srv = self._server
+        self._server = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_authorized(self, d: dict):
+        self._authing = False
+        self._adopt(d)
+        self._set_state(STATE_OK, "授权完成，开始接收")
+        self.rearm()
+
+    def _auth_failed(self, text: str):
+        self._authing = False
+        crash.warn(f"飞书授权失败：{text}")
+        self._set_state(STATE_NEED_AUTH, text[:120])
+
+    def _adopt(self, d: dict):
+        """把 token 响应收进内存并落盘。expires_in 是秒，这里换成绝对时间。"""
+        with self._lock:
+            self._token = str(d.get("access_token") or "")
+            self._refresh = str(d.get("refresh_token") or self._refresh)
+            try:
+                ttl = float(d.get("expires_in") or 7200)
+            except (TypeError, ValueError):
+                ttl = 7200.0
+            self._expires_at = time.time() + ttl - 60      # 提前一分钟换，别卡在边界
+            payload = dict(d)
+            payload["expires_at"] = self._expires_at
+            self._save_token(payload)
+
+    def _ensure_token(self) -> str:
+        """返回可用的 access_token；快过期就先用 refresh_token 续。"""
+        with self._lock:
+            if self._token and time.time() < self._expires_at:
+                return self._token
+            rt = self._refresh
+        if not rt:
+            raise PermissionError("没有 refresh_token，需要重新授权")
+        with httpx.Client(timeout=20.0, follow_redirects=True) as c:
+            r = c.post(TOKEN_URL, json={
+                "grant_type": "refresh_token",
+                "client_id": self._app_id(),
+                "client_secret": self._secret(),
+                "refresh_token": rt,
+            })
+            d = r.json()
+        if not d.get("access_token"):
+            # refresh_token 是一次性的：这次失败往往意味着它已经被用过或过期
+            raise PermissionError(d.get("error_description") or d.get("msg") or "续期失败")
+        self._adopt(d)
+        return self._token
+
+    # ---------------------------------------------------------------- 轮询
+    def _tick(self):
+        if not self._running or self._busy:
+            return
+        if not cfg.get("feishu.enabled"):
+            self._timer.stop()
+            self._set_state(STATE_OFF, "未启用")
+            return
+        self._busy = True
+        run_bg(self._poll, on_done=self._on_poll, on_error=self._on_poll_error)
+
+    def _poll(self) -> dict:
+        token = self._ensure_token()
+        h = {"Authorization": f"Bearer {token}"}
+        now = time.time()
+        start = self._since or (now - 30)
+        if now - start > WINDOW_MAX_S:
+            # 机器休眠 / 用户关了很久：别把积压全倒出来，回看一段就够
+            start = now - WINDOW_MAX_S
+        found: list[dict] = []
+        page_token = ""
+        pages = 0
+        truncated = False
+        with httpx.Client(timeout=25.0, follow_redirects=True) as c:
+            while pages < PAGE_MAX:
+                pages += 1
+                params = {"page_size": 30}
+                if page_token:
+                    params["page_token"] = page_token
+                r = c.post(
+                    f"{API}/im/v1/messages/search",
+                    params=params,
+                    headers={**h, "Content-Type": "application/json; charset=utf-8"},
+                    json={"query": "", "filter": {"time_range": {
+                        "start_time": _iso(start), "end_time": _iso(now)}}},
+                )
+                d = r.json()
+                if d.get("code") != 0:
+                    raise RuntimeError(f"search 失败 {d.get('code')}: {d.get('msg')}")
+                data = d.get("data") or {}
+                found.extend(data.get("items") or [])
+                page_token = str(data.get("page_token") or "")
+                if not data.get("has_more") or not page_token:
+                    break
+            else:
+                truncated = True       # while 正常走完 = 还有下一页没取
+
+            # 新消息才去取正文：一次几百条全拉正文会把配额和延迟都吃掉
+            fresh = [x for x in found if self._is_new(x)]
+            bodies: dict[str, str] = {}
+            for it in fresh[:40]:
+                mid = str(((it.get("meta_data") or {}).get("message_id")) or "")
+                if not mid:
+                    continue
+                try:
+                    rb = c.get(f"{API}/im/v1/messages/{urllib.parse.quote(mid, safe='')}",
+                               headers=h, params={"user_id_type": "open_id"})
+                    db = rb.json()
+                    if db.get("code") == 0:
+                        body = (db.get("data") or {}).get("items") or []
+                        if body:
+                            b = body[0].get("body") or {}
+                            bodies[mid] = _text_of(str(body[0].get("msg_type") or ""),
+                                                   str(b.get("content") or ""))
+                except Exception:  # noqa: BLE001
+                    continue
+
+        me = ""
+        try:
+            with httpx.Client(timeout=10.0, follow_redirects=True) as c:
+                r = c.get(f"{API}/authen/v1/user_info", headers=h)
+                d = r.json()
+                if d.get("code") == 0:
+                    me = str((d.get("data") or {}).get("open_id") or "")
+        except Exception:  # noqa: BLE001
+            pass
+
+        return {"items": fresh, "bodies": bodies, "until": now, "me": me,
+                "truncated": truncated}
+
+    def _is_new(self, it: dict) -> bool:
+        mid = str(((it.get("meta_data") or {}).get("message_id")) or "")
+        if not mid:
+            return False
+        if mid in self._seen:
+            return False
+        self._seen[mid] = None
+        while len(self._seen) > SEEN_MAX:
+            self._seen.pop(next(iter(self._seen)))
+        return True
+
+    def _on_poll(self, res: dict):
+        self._busy = False
+        if not self._running:
+            return
+        if res.get("me"):
+            self._open_id = str(res["me"])
+        if res.get("truncated"):
+            crash.warn("飞书：一轮内的消息超过翻页上限，可能有遗漏；把检查间隔调小一些")
+        self._since = float(res.get("until") or time.time()) - 5   # 留 5 秒重叠，靠 message_id 去重
+        items = res.get("items") or []
+        bodies = res.get("bodies") or {}
+        skip_self = bool(cfg.get("feishu.skip_self", True))
+        mute = {str(x).strip() for x in (cfg.get("feishu.mute_chats") or []) if str(x).strip()}
+
+        got = 0
+        for it in items:
+            m = it.get("meta_data") or {}
+            mid = str(m.get("message_id") or "")
+            if not mid:
+                continue
+            sender_id = str(m.get("from_id") or "")
+            if skip_self and self._open_id and sender_id == self._open_id:
+                continue
+            chat_name, line = _parse_display(str(it.get("display_info") or ""))
+            chat_id = str(m.get("chat_id") or "")
+            if chat_id in mute or chat_name in mute:
+                continue
+            sender = line.split(":", 1)[0].strip() if ":" in line else ""
+            body = bodies.get(mid) or ""
+            if not body:
+                # 取不到正文时用 display_info 里的摘要顶上，至少让用户知道有事
+                body = line.split(":", 1)[1].strip() if ":" in line else line
+            elif body.startswith("[") and body.endswith("]") and ":" in line:
+                # 卡片 / 图片这类取不到纯文本的，display_info 往往有更好的摘要
+                # （「授权操作通知 授权应用：浮屿 …」比「[卡片消息]」有用得多）
+                alt = line.split(":", 1)[1].strip()
+                if alt and len(alt) > len(body):
+                    body = alt
+            try:
+                self.ctx.notify._emit({
+                    "kind": "feishu",
+                    # name 是「分类名」，和 QQ / 微信 / 邮件 一致，消息页最左列画的就是它。
+                    # 群名单独放 chat_name，别塞进 name —— 否则最左列会显示成某个群的名称。
+                    "name": "飞书",
+                    "source": "feishu",
+                    "time": _ts(m.get("create_time")),
+                    "sender": sender,
+                    "body": body[:BODY_MAX],
+                    "chat": chat_id,
+                    "chat_name": chat_name,
+                    "message_id": mid,
+                    "p2p": bool(m.get("is_p2p_chat")),
+                })
+                got += 1
+            except Exception as e:  # noqa: BLE001
+                crash.warn(f"飞书消息投递失败：{e}")
+        self._set_state(STATE_OK, f"已连接 · 本次 {got} 条" if got else "已连接")
+
+    def _on_poll_error(self, e: Exception):
+        self._busy = False
+        if isinstance(e, PermissionError):
+            self._token = ""
+            self._set_state(STATE_NEED_AUTH, f"{e}，去设置页重新授权")
+            return
+        crash.warn(f"飞书轮询失败：{e}")
+        self._set_state(STATE_ERROR, str(e)[:120])
+        # 出错了别把水位推走，下一轮从同一位置重试
+
+    # ---------------------------------------------------------------- 状态
+    def _set_state(self, state: str, note: str):
+        self.state = state
+        self.note = note
+        self.state_changed.emit(state, note)
+
+    def status_text(self) -> str:
+        return self.note or "未启用"
+
+    def summary(self) -> str:
+        """设置页用的一句人话。"""
+        if not cfg.get("feishu.enabled"):
+            return "未启用"
+        if not self._token:
+            return "需要授权"
+        return f"已连接 · 每 {cfg.get('feishu.interval_s')} 秒检查一次"
