@@ -77,6 +77,9 @@ _TAG_LABELS = frozenset((
 
 # 点一条消息要打开哪个应用：可执行文件名（按新旧版本依次尝试）
 _APP_EXES = {"qq": ("qq.exe",), "wechat": ("weixin.exe", "wechat.exe")}
+# 飞书本地客户端：国内版 Feishu.exe，国际版 Lark.exe；没装才退回网页版会话页
+_FEISHU_EXES = ("feishu.exe", "lark.exe")
+_FEISHU_WEB = "https://www.feishu.cn/messenger/"
 # 三种邮箱：IMAP 默认服务器 + 网页版入口
 # 点开邮件时统一开网页版：QQ 邮件通知里带的 url 直达那封邮件，163 / Gmail 开各自首页。
 MAIL_PROVIDERS = {
@@ -138,6 +141,7 @@ _APP_REG = {
     "wechat.exe": ((_HKCU, r"Software\Tencent\WeChat", "InstallPath", "WeChat.exe"),),
 }
 _APP_CACHE: dict[str, str] = {}
+_FEISHU_CACHE: dict[str, str] = {}
 
 
 def _clean_root(root: str) -> str:
@@ -185,6 +189,115 @@ def _exe_running(exe: str) -> bool:
     except Exception:  # noqa: BLE001
         pass
     return False
+
+
+def _running_exe_path(exe: str) -> str:
+    """进程在跑时直接问它自己的路径——安装目录被改过、注册表里没写也能拿到。"""
+    exe = os.path.basename(str(exe or "")).lower()
+    if not exe:
+        return ""
+    try:
+        import psutil
+        for p in psutil.process_iter(["name"]):
+            if (p.info["name"] or "").lower() != exe:
+                continue
+            try:
+                return p.exe() or ""
+            except (psutil.Error, OSError):
+                return ""
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _first_exe(root: Path, names: tuple[str, ...], depth: int = 3) -> str:
+    """在 root 下（含子目录）找名字在 names 里的 exe，最多下钻 depth 层。"""
+    if not root.is_dir():
+        return ""
+    base = len(root.parts)
+    try:
+        for dirpath, dirs, files in os.walk(root):
+            if len(Path(dirpath).parts) - base >= depth:
+                dirs[:] = []
+            for f in files:
+                if f.lower() in names:
+                    return str(Path(dirpath) / f)
+    except OSError:
+        return ""
+    return ""
+
+
+def _exe_from_uninstall(key, names: tuple[str, ...]) -> str:
+    """从卸载项的 DisplayIcon / InstallLocation 里挖出 exe 路径。"""
+    for val in ("DisplayIcon", "InstallLocation"):
+        try:
+            raw = str(winreg.QueryValueEx(key, val)[0] or "")
+        except OSError:
+            continue
+        p = raw.strip().split(",")[0].strip().strip('"')
+        if not p:
+            continue
+        cand = Path(os.path.expandvars(p))
+        if cand.is_file() and cand.name.lower() in names:
+            return str(cand)
+        if cand.is_dir():
+            hit = _first_exe(cand, names, 2)
+            if hit:
+                return hit
+    return ""
+
+
+def _uninstall_exe(names: tuple[str, ...]) -> str:
+    """卸载项兜底：自定义安装目录（装在 Program Files 等）走这条。"""
+    keys = ((_HKCU, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (_HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (_HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"))
+    for hive, key in keys:
+        try:
+            root = winreg.OpenKey(hive, key)
+        except OSError:
+            continue
+        with root:
+            try:
+                total = winreg.QueryInfoKey(root)[0]
+            except OSError:
+                continue
+            for i in range(total):
+                try:
+                    with winreg.OpenKey(root, winreg.EnumKey(root, i)) as k:
+                        name = str(winreg.QueryValueEx(k, "DisplayName")[0] or "")
+                        if not re.search(r"feishu|lark|飞书", name, re.I):
+                            continue
+                        hit = _exe_from_uninstall(k, names)
+                        if hit:
+                            return hit
+                except OSError:
+                    continue
+    return ""
+
+
+def feishu_exe() -> str:
+    """本机飞书客户端的 exe 路径；没装返回空串。
+
+    官方默认装在 %LOCALAPPDATA%\\Feishu（国际版是 Lark），有时还带 app-<版本>
+    子目录；私有化版本可能落在 Program Files。正结果缓存，负结果不缓存——
+    用户装完客户端不用重启浮屿。
+    """
+    cached = _FEISHU_CACHE.get("exe")
+    if cached:
+        return cached
+    names = _FEISHU_EXES
+    roots = []
+    for var in ("LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(var)
+        if base:
+            roots.extend((Path(base) / "Feishu", Path(base) / "Lark"))
+    found = next((hit for hit in (_first_exe(r, names) for r in roots) if hit), "")
+    if not found:
+        found = _uninstall_exe(names)
+    if found:
+        _FEISHU_CACHE["exe"] = found
+    return found
 
 
 _ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&apos;", "'"), ("&amp;", "&"))
@@ -532,13 +645,26 @@ class NotifyService(QtCore.QObject):
         return custom or mail_home(str((row or {}).get("account") or ""))
 
     def _open_feishu(self, row: dict) -> bool:
-        """飞书：开配置里的网页版入口。
+        """飞书：装了本地客户端就打开它，没装才开网页版会话页。
 
-        消息本身来自开放平台 API，没有「本地客户端窗口」可唤；点消息最合理的落点
-        就是网页版会话页。配置留空时只清计数，不做别的。
+        客户端在托盘里收着时没有可见窗口，`summon()` 那套「找窗口 / 发显示热键」
+        可能都落空；飞书是单实例，再拉一次 exe 会把已有主窗口顶到前台，所以最后
+        用这条路兜底。网页版地址优先用 `notify.open.feishu`，留空用官方入口。
         """
-        url = str(cfg.get("notify.open.feishu") or "").strip()
-        return launch(expand(url)) if url else False
+        running = next((n for n in _FEISHU_EXES if _exe_running(n)), "")
+        if running:
+            summoner = getattr(self, "summoner", None)
+            if summoner is not None and summoner(running):
+                return True
+            exe = _running_exe_path(running) or feishu_exe()
+            if exe and launch(exe):
+                return True
+        else:
+            exe = feishu_exe()
+            if exe and launch(exe):
+                return True
+        url = str(cfg.get("notify.open.feishu") or "").strip() or _FEISHU_WEB
+        return launch(expand(url))
 
     def on_flash(self, hwnd: int):
         try:

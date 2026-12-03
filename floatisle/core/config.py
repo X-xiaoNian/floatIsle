@@ -72,8 +72,8 @@ DEFAULTS: dict = {
             "qq": "",          # 例：C:/Program Files/Tencent/QQNT/QQ.exe
             "wechat": "",      # 例：C:/Program Files/Tencent/Weixin/Weixin.exe
             "mail": "",        # 例：C:/Program Files/Mozilla Thunderbird/thunderbird.exe
-            # 飞书的网页版会话页，例：https://xxxx.feishu.cn/next/messenger
-            # 留空则点消息只清计数，不打开任何窗口
+            # 飞书网页版会话页：只在没装本地客户端时用，例：https://xxxx.feishu.cn/next/messenger
+            # 留空则用官方入口 https://www.feishu.cn/messenger/
             "feishu": "",
         },
         # 隐私：true = 不记录也不显示消息正文（只留谁发的）。QQ 自己也有「通知显示消息摘要」开关，

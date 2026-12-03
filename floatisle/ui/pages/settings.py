@@ -64,7 +64,7 @@ KEY_NAMES = {
     "feishu.interval_s": "飞书检查间隔",
     "feishu.redirect_port": "授权回调端口",
     "feishu.skip_self": "跳过自己发的",
-    "notify.open.feishu": "飞书网页版地址",
+    "notify.open.feishu": "飞书网页版兜底",
     "hotkeys.toggle": "开关热键",
     "hotkeys.translate": "翻译热键",
     "hotkeys.clipboard": "剪贴板热键",
@@ -710,8 +710,8 @@ class SettingsPage(Page):
                              "之后靠 refresh_token 自动续期"),
             Row("检查间隔", self._num("feishu.interval_s", 5, 300, apply=apply_feishu), "秒"),
             Row("跳过我发的", self._switch("feishu.skip_self", apply=apply_feishu)),
-            Row("点开时打开", self._text("notify.open.feishu", "https://xxx.feishu.cn/next/messenger"),
-                "留空则点消息只清计数"),
+            Row("网页版兜底", self._text("notify.open.feishu", "https://xxx.feishu.cn/next/messenger"),
+                "装了客户端就打开客户端；没装才开这个网页，留空用官方网页版入口"),
             Row("", fs_note))
         sync_feishu()
         self.ctx.feishu.state_changed.connect(lambda *_: sync_feishu())
