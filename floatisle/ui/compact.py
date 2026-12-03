@@ -102,9 +102,9 @@ class PetFace:
         self.ex.to(tx)
         self.ey.to(ty)
         self.lh.to({"happy": 1, "laugh": 1, "shy": 0.55, "bashful": 0.4,
-                    "relieved": 1, "content": 1, "wink": 1}.get(m, 0) if m != "wink" else 0)
+                    "relieved": 1, "content": 1, "wink": 1, "playful": 1}.get(m, 0) if m not in ("wink", "playful") else 0)
         self.rh.to({"happy": 1, "laugh": 1, "shy": 0.55, "bashful": 0.4,
-                    "relieved": 1, "content": 1, "wink": 1}.get(m, 0))
+                    "relieved": 1, "content": 1, "wink": 1, "playful": 1}.get(m, 0))
         self.tired.to({"sleep": 1.0, "bored": 0.62}.get(m, 0.55 if (now - self.last_attention > 60 and m == "default") else 0.0))
         self.wide.to({"star": 0.3, "surprise": 0.35, "curious": 0.18,
                       "excited": 0.58, "pleading": 0.24}.get(m, 0.0))
@@ -309,7 +309,7 @@ class PetFace:
         mc = theme.text(0.9 * a)
         p.setBrush(Qt.BrushStyle.NoBrush)
         pen = QtGui.QPen(mc, 1.8 * s, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-        if m in ("happy", "wink", "love", "shy", "curious", "relieved", "bashful", "pleading", "content", "moved", "smug"):
+        if m in ("happy", "wink", "love", "shy", "curious", "relieved", "bashful", "pleading", "content", "moved", "smug", "playful"):
             path = QtGui.QPainterPath()
             mw = 7.0 * s
             path.moveTo(mx - mw / 2, my)
@@ -328,7 +328,7 @@ class PetFace:
         elif m in ("star", "surprise", "excited"):
             p.setPen(pen)
             p.drawEllipse(QtCore.QPointF(mx, my + 1.5 * s), 2.4 * s, 2.8 * s)
-        elif m in ("pout", "angry", "bored", "confused", "sleep"):
+        elif m in ("pout", "angry", "bored", "confused", "sleep", "cry"):
             p.setPen(pen)
             if m == "confused":
                 path = QtGui.QPainterPath()
@@ -339,6 +339,11 @@ class PetFace:
                 path = QtGui.QPainterPath()
                 path.moveTo(mx - 3.0 * s, my + 2.0 * s)
                 path.quadTo(mx, my - 1.0 * s, mx + 3.0 * s, my + 2.0 * s)
+                p.drawPath(path)
+            elif m == "cry":
+                path = QtGui.QPainterPath()
+                path.moveTo(mx - 3.0 * s, my - 0.5 * s)
+                path.quadTo(mx, my + 3.5 * s, mx + 3.0 * s, my - 0.5 * s)
                 p.drawPath(path)
             else:
                 p.drawLine(QtCore.QPointF(mx - 3 * s, my + 1.5 * s), QtCore.QPointF(mx + 3 * s, my + 1.5 * s))
