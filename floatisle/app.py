@@ -232,7 +232,7 @@ def main():
     from .ui.pages.system import ControlsPage, styled_menu
     from .ui.pages.settings import SettingsPage
     from .ui.pages.tools import ClipboardPage, TranslatePage
-    from .ui.pages.usage import UsagePage
+    from .ui.pages.agent import AgentPage
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
     from .ui.widgets import glyph_pixmap
 
@@ -273,7 +273,7 @@ def main():
     ctx.island = None
 
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
-             ClipboardPage(ctx), TranslatePage(ctx), UsagePage(ctx), SettingsPage(ctx)]
+             ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx), SettingsPage(ctx)]
     ctx.pages = {p.key: p for p in pages}
     P = ctx.pages
 
@@ -774,6 +774,11 @@ def main():
             cfg.save()
         except Exception as e:  # noqa: BLE001
             crash.warn(f"保存配置失败：{e}")
+        try:
+            # Agent 页自己拿 run_bg 结果，关掉它再解锁，迟到回调就不会碰已销毁的控件
+            P["agent"].close()
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"关闭 Agent 页失败：{e}")
         lock.unlock()
         crash.note("收尾完成，进程即将结束")
     app.aboutToQuit.connect(shutdown)

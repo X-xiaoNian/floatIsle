@@ -28,6 +28,8 @@
 | `CHANGELOG.md` | 想知道「什么时候改了什么」的人 | 按版本记录变更，破坏性变更标 **BREAKING** |
 | `docs/packaging.md` | 要出安装包的人 | Inno Setup + uv 打包、安装包行为、验收脚本 |
 | `docs/snip.md` | 要改截图模块的人 | 截图 / 贴图的用法与实现要点 |
+| `docs/agent-refactor-audit.md` | 要接 Agent 页的人 | Phase 0 现状审查：页面/主题/用量/数据源、性能基线、改动面与风险 |
+| `docs/agent-provider-architecture.md` | 要写 Agent 页 / 接 Provider 的人 | Phase 1 架构设计：模块划分、数据结构、状态判定、读取流程、缓存与刷新、配置、测试设计 |
 
 写作约定：
 
@@ -196,7 +198,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ctl` | 控制 | 180 | `ui/pages/system.py` |
 | `clip` | 剪贴板 | 400 | `ui/pages/tools.py`（同文件另有 `TranslatePage`） |
 | `trans` | 翻译 | 330 | 同上 |
-| `usage` | 用量 | 330 | `ui/pages/usage.py` |
+| `agent` | Agent | 620 | `ui/pages/agent.py` |
 | `cfg` | 设置 | 360 | `ui/pages/settings.py` |
 
 新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key` / `glyph` / `title` / `height`）+ 加进 `app.py:256` 的列表。导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 过滤后自动生成，不需要手动改图标组。
@@ -215,7 +217,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
-| `ui/pages/usage.py` | 104 | 用量页 |
+| `ui/pages/agent.py` | 891 | Agent 页：双栏工作台（左会话卡片列表 + 右详情面板）、概览计数、搜索 / Provider 筛选 / 排序、按 `agent.refresh_s` 节流；窄宽度自动收成单栏 |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
 | `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 234 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
 
@@ -235,6 +237,9 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
 | `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
 | `services/usage.py` | 202 | 用量统计（DeepSeek 余额、Codex 会话） | `~/.codex/sessions` |
+| `services/agent/model.py` | 134 | `AgentSession` / `AgentUsage` / 五种状态 / `fmt_tokens` / `total_of` / `provider_full_name` | — |
+| `services/agent/providers.py` | 629 | `ClaudeProvider`（`~/.claude/projects/*.jsonl`）与 `DshProvider`（`~/.dsh/storages/session_projcache/sessions/*.json`），只读、只 `scandir` 逐层 | 本地文件 |
+| `services/agent/service.py` | 209 | 两阶段扫描（后台 `probe` → 扇出 `scan`）、代次取消、按路径增量缓存 | 复用 `core/bg` 线程池 |
 | `services/netease.py` · `lyrics.py` · `mailcheck.py` | 187 / 165 / 300 | 网易云日志、歌词、IMAP 未读（`mail.imap` 可同时配多个账户，逐账户记水位） | 本机日志 / LRCLIB / IMAP |
 
 ### 其它
@@ -296,11 +301,15 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**142 个用例全过**，`compileall` 返回 0。
+当前基线：**326 个用例全过**（约 45 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
 | `test_youdao.py` | 23 | 有道签名、分块、NMT/LLM、错误码、provider 切换、`TranslateService` 路由 |
+| `test_agent_model.py` | 18 | `fmt_tokens` 边界（`None`/`0`/万/K/M）、`total_of` 缺项、五种状态标签 |
+| `test_agent_providers.py` | 64 | DSH 三态真值表 9 行 + 4 类类型异常、Claude usage 主源七情形与兜底去重、cwd 取末值、坏行阈值、增量缓存与淘汰 |
+| `test_agent_service.py` | 27 | 两阶段扫描、`expected=0` 也要放 `_busy`、代次丢弃迟到结果、`close()` 幂等、缓存三种淘汰结局、排序 |
+| `test_agent_page.py` | 67 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动、三个详情操作、窄宽度收单栏、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条 |
 | `test_usage.py` | 6 | 用量解析、Codex 会话计数、错误映射 |
 | `test_lyrics.py` | 4 | 歌词时间轴、翻译合并 |
 | `test_codex_process.py` | 2 | Codex 进程识别 |

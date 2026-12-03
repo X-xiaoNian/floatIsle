@@ -323,12 +323,12 @@ ACTIONS: dict[str, tuple[str, str]] = {
     "snip": ("截图", G.SNIP),
     "clipboard": ("剪贴板", G.CLIP),
     "messages": ("消息", G.MESSAGE),
-    "usage": ("用量", G.PULSE),
+    "usage": ("Agent", G.CPU),
     "settings": ("设置", G.GEAR),
 }
 
 # 直接跳到某一页的动作：键 -> 导航栏的页面 key
-PAGE_ACTIONS = {"clipboard": "clip", "messages": "msg", "usage": "usage", "settings": "cfg"}
+PAGE_ACTIONS = {"clipboard": "clip", "messages": "msg", "usage": "agent", "settings": "cfg"}
 
 
 def launcher_rows() -> list[dict]:

@@ -48,14 +48,14 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 控制 | 音量、亮度、WLAN、蓝牙；检测到 Clash Verge 时多出代理控制 |
 | 剪贴板 | 最近 10 条文字 / 图片，点击复制；底栏 ↑ 置顶、图钉 钉到屏幕上、× 删除 |
 | 翻译 | 任意语言互译，顶部两个下拉直接换源 / 目标语言，同一行一键切 DeepSeek / 有道；「实时字幕」里滚轮上翻看之前说过的句子，点词查词、加单词本 |
-| 用量 | DeepSeek 余额、翻译与字幕累计 token；Codex 会话 token 与账户额度 |
+| Agent | 本机 Claude Code 与 DeepSeek Harness 的会话清单：顶部给活跃 / 总数 / Provider 计数，搜索框按标题、项目或目录过滤，胶囊只看某一家，右侧下拉换排序（最近活动 / 名称）。左边一张张会话卡带状态徽标，点一张右边出详情：Provider、项目、Session ID、模型、创建与最后活动时间、完整目录、Input / Output / Cache Read / Cache Write / Total；底下三个按钮复制 Session ID、复制工作目录、打开项目目录。窗口窄到放不下双栏时详情自动收起，点会话仍可切换选中。**只读本地记录，不联网** |
 | 设置 | 见下 |
 
 ### 首页启动器
 
 主页最底下那一条是可以自己配的，默认只有一个「文件资源管理器」。
 
-- 点末尾那个虚线「＋」：添加程序（可多选）、文件夹、网址，或浮屿自己的动作（翻译剪贴板 / 截图 / 剪贴板 / 消息 / 用量 / 设置）
+- 点末尾那个虚线「＋」：添加程序（可多选）、文件夹、网址，或浮屿自己的动作（翻译剪贴板 / 截图 / 剪贴板 / 消息 / Agent / 设置）
 - 右键任意一格：重命名、本地图标…、网络图标…、恢复默认图标、上移、下移、从主页移除
 - 图标默认取目标文件的系统图标（`.exe` / 快捷方式 / 文件夹都行）；网址项会**自动抓站点图标**（缓存到 `data/favicons/`，抓不到就用地球码位）
 - 换图标既可以选本地图片 / 另一个程序，也可以直接贴一个图片直链；网址弹窗里左边会实时预览抓到的图标
@@ -147,6 +147,11 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
     "skip_self": true,                 // 自己发的消息不提醒
     "mute_chats": []                   // 不提醒的会话：群名或 oc_ 开头的 chat_id
   },
+  "agent": {
+    "enabled": ["claude", "dsh"],       // 要扫哪些本地 Agent；空数组 = 一个都不探测
+    "refresh_s": 60,                    // 进页自动刷新的节流秒数；0 = 只手动刷新
+    "max_sessions": 60                  // 列表最多渲染多少条
+  },
   "launcher": [
     { "name": "文件资源管理器", "path": "C:/Windows/explorer.exe" },
     { "name": "翻译剪贴板", "action": "translate" },
@@ -169,7 +174,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 实时字幕的识别模型 | 不用配。翻译页点「下载模型」（默认 Whisper Base 161 MB，全语言；也有 73 MB 日语、82 MB 中文轻量版和各种 240~656 MB 的专用模型，断点续传，连不上 Hugging Face 自动转 hf-mirror）。设置 → 服务 → 识别模型 里换，或 `scripts\download_models.py --list` 看清单 |
 | 点词查词的词典 | `.\runtime\python.exe scripts\download_models.py --dict`（源码版用 `.\.venv\Scripts\python.exe`） |
 | 天气用 OpenWeather | `weather.api_key`，留空走 Open-Meteo（免费、无需 Key） |
-| Codex 额度 | 登录本机 Codex 桌面端或 CLI，在「用量」页选工作区账户 |
+| Agent 页的会话清单 | 不用配。自动发现本机 `~/.claude/projects/` 与 `~/.dsh/storages/session_projcache/sessions/`，只读不改；两个目录都不存在时页面会说明「没有检测到」。想关掉某一个就把 `agent.enabled` 里的 id 删掉 |
 | 邮件未读 | 设置 → 服务 → 邮件：点「添加账户」，每行开头选类型（自动识别 / QQ / 163 / Gmail），填账号与授权码，**可加任意多个账户同时检查**（各账户独立记水位、独立提醒）。类型选「自动识别」时按账号域名推服务器，选具体类型就以你选的为准（行尾小字写着实际会连哪台）；点开邮件时用浏览器打开对应网页版 |
 | 飞书消息 | **不用装飞书客户端**。去 [open.feishu.cn](https://open.feishu.cn) 建一个**企业自建应用**，在「凭证与基础信息」抄下 App ID / App Secret 填进设置 → 服务 → 飞书；在「权限管理」加上 `search:message`、`im:message:readonly`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、`contact:user.base:readonly`、`offline_access`；在「安全设置 → 重定向 URL」登记 `http://127.0.0.1:8917/callback`（端口要和设置里的回调端口一致）；发布一个版本让管理员批准。最后回设置页点「去授权」，用你自己的飞书账号同意一次即可——之后靠 refresh_token 自动续期，**授权满 365 天要重新点一次** |
 
@@ -264,7 +269,6 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 </p>
 <p align="center">
 <img src="docs/translate.png" width="440">
-<img src="docs/usage.png" width="440">
 </p>
 <p align="center">
 <img src="docs/settings.png" width="400">
@@ -290,7 +294,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | `huggingface.co` / `hf-mirror.com` | 首次下载语音模型 |
 | `gstatic.com/generate_204` | 网络连通性探测 |
 
-会读本机的东西：Windows 通知库（发送者与消息正文，可用「隐私模式」关掉）、剪贴板、网易云日志、Thunderbird 的 IMAP 配置（只取 host / 账号）、`~/.codex/sessions` 的 token 计数。
+会读本机的东西：Windows 通知库（发送者与消息正文，可用「隐私模式」关掉）、剪贴板、网易云日志、Thunderbird 的 IMAP 配置（只取 host / 账号）、`~/.codex/sessions` 的 token 计数，以及 Agent 页的两个会话目录（`~/.claude/projects/` 的 `*.jsonl`、`~/.dsh/storages/session_projcache/sessions/` 的 `*.json`，后者只额外 `stat` 一下 `~/.dsh/sessions/` 判断会话文件是否还在）。
 
 ---
 
@@ -301,11 +305,12 @@ floatisle/
   app.py            入口、页面装配、右键菜单、热键分发
   core/             配置、后台线程、崩溃记录
   services/         天气、股票、媒体、剪贴板、翻译、有道、邮件、用量、Clash…
+  services/agent/   本机 Agent 会话扫描（Claude Code / DeepSeek Harness，只读）
   live/             实时字幕流水线（音频 → 识别 → 分段 → 翻译）
   learn/            词典、分词、单词本
   ui/               island.py 主窗口、widgets.py 自绘控件、theme.py 配色、pages/
   snip/             截图与贴图（懒加载）
-tests/              86 个单元测试
+tests/              326 个单元测试
 ```
 
 ```powershell

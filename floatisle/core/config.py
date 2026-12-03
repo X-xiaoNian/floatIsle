@@ -15,7 +15,7 @@ CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
-CONFIG_VERSION = 3              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
+CONFIG_VERSION = 4              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
 
 DEFAULTS: dict = {
     "_version": CONFIG_VERSION,
@@ -180,6 +180,11 @@ DEFAULTS: dict = {
         "auto_copy": True,         # 选区里按 Enter 完成时：True = 复制，False = 贴图
         "trim_after_close": True,  # 截完把工作集还给系统，避免看上去"内存下不来"
     },
+    "agent": {
+        "enabled": ["claude", "dsh"],  # 要扫哪些本地 Agent；空列表 = 不探测任何目录
+        "refresh_s": 60,               # 进页自动刷新的节流秒数；0 = 只手动刷新，负数按 60
+        "max_sessions": 60,            # 列表最多渲染多少条（已按「运行中优先 + 最近活动」排序）
+    },
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],
@@ -257,6 +262,16 @@ class Config(QtCore.QObject):
         # v3：毛玻璃帧率默认 30 -> 12（省电；仍停在 30 的旧配置跟着降）
         if island.get("blur_fps") == 30:
             island["blur_fps"] = 12
+        # v4：「用量」页换成了「Agent」页，页面 key 从 usage 改名成 agent。
+        #     记着上次停在用量页的人要跟着搬过去，否则 island.py 认不出这个 key，
+        #     会静默回落到首页，并在下次收起时把 last_tab 永久写成 home。
+        if island.get("last_tab") == "usage":
+            island["last_tab"] = "agent"
+        if island.get("default_tab") == "usage":
+            island["default_tab"] = "agent"
+        hidden = island.get("hidden_pages")
+        if isinstance(hidden, list) and "usage" in hidden:
+            island["hidden_pages"] = ["agent" if k == "usage" else k for k in hidden]
         self.data["_version"] = CONFIG_VERSION
         return True
 

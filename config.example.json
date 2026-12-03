@@ -1,5 +1,5 @@
 {
-  "_version": 2,
+  "_version": 4,
   "island": {
     "edge": "top",
     "pos": 0.5,
@@ -203,6 +203,14 @@
     "max_pins": 3,
     "auto_copy": true,
     "trim_after_close": true
+  },
+  "agent": {
+    "enabled": [
+      "claude",
+      "dsh"
+    ],
+    "refresh_s": 60,
+    "max_sessions": 60
   },
   "launcher": [
     {

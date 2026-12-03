@@ -1,0 +1,629 @@
+# -*- coding: utf-8 -*-
+"""两个 Agent Provider：把磁盘上的会话记录读成 `AgentSession`。
+
+对外暴露 `BaseProvider` / `ClaudeProvider` / `DshProvider` / `PROVIDERS` 与
+`ScanResult`。所有读取都限定在白名单目录内（见 `CLAUDE_ROOT` / `DSH_CACHE_ROOT`
+/ `DSH_SESSIONS_ROOT`），**只读不写**，且只用 `os.scandir()` 逐层枚举。
+
+两个铁律：
+
+1. `scan()` 绝不抛异常。任何 IO 错误都转成 `ScanResult` 的失败态，因为调用方是
+   后台线程，抛出去会丢掉整轮刷新。
+2. `probe()` 内部是 `os.path.isdir()` —— 一次 `stat` 系统调用，**只能在后台线程调**。
+
+这个模块不碰界面也不联网：读失败只记进 `ScanResult.failed_paths` 并用 `crash.warn`
+落盘。依赖只有 `os` / `json` / `datetime` / `pathlib` 与 `core.crash`（后者模块导入时
+不碰 Qt），所以单测可以完全不起 Qt。
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ...core import crash
+from .model import (
+    STATUS_ACTIVE,
+    STATUS_COMPLETED,
+    STATUS_IDLE,
+    STATUS_UNKNOWN,
+    AgentSession,
+    AgentUsage,
+    total_of,
+)
+
+# ---------------------------------------------------------------- 白名单目录
+# 路径一律从 Path.home() 拼，不接受任何外部输入。改这三行之前先读
+# docs/agent-provider-architecture.md 的 §2.4：白名单是唯一的安全边界。
+
+CLAUDE_ROOT = Path.home() / ".claude" / "projects"
+DSH_CACHE_ROOT = Path.home() / ".dsh" / "storages" / "session_projcache" / "sessions"
+DSH_SESSIONS_ROOT = Path.home() / ".dsh" / "sessions"
+
+_MAX_BAD_RATIO = 0.5      # 坏行超过一半就整条判 unknown
+_NO_TITLE = "（无标题）"
+
+
+def friendly_error(exc: BaseException) -> str:
+    """把异常转成一句能上屏的话。原始异常只进 crash 日志。"""
+    if isinstance(exc, PermissionError):
+        return "没有读取权限"
+    if isinstance(exc, FileNotFoundError):
+        return "目录不存在"
+    if isinstance(exc, OSError):
+        return "文件读取失败"
+    return "读取失败"
+
+
+@dataclass
+class ScanResult:
+    """一次 Provider 扫描的结果。成功、失败、未安装走同一个结构。
+
+    `error` 空串表示这一轮没有整体错误；`failed_paths` 记单条读失败的文件名
+    （只进 crash 日志与淘汰判定，不上屏）；`installed=False` 表示目录不存在，
+    属于正常情况，不是错误。
+    """
+
+    provider_id: str
+    sessions: list[AgentSession] = field(default_factory=list)
+    error: str = ""
+    ok: bool = True
+    installed: bool = True
+    failed_paths: list[str] = field(default_factory=list)
+
+
+class BaseProvider:
+    """Provider 公共契约。子类只实现 `probe()` 与 `scan()`。"""
+
+    id: str = ""
+    name: str = ""
+
+    def __init__(self, root: Path | None = None):
+        # root 只为单测存在：测试传 tempfile 假目录，绝不读真实用户目录。
+        self.root: Path = Path(root) if root is not None else self.default_root()
+
+    def default_root(self) -> Path:
+        raise NotImplementedError
+
+    def probe(self) -> bool:
+        """目录是否存在。内部是 `os.path.isdir` —— 一次 stat 系统调用，只能在后台线程调。"""
+        return os.path.isdir(str(self.root))
+
+    def scan(self, cache: dict) -> ScanResult:
+        """穷举式扫描，绝不抛异常。内部先 `probe()`，未安装短路返回 `installed=False`。"""
+        raise NotImplementedError
+
+
+# ---------------------------------------------------------------- 小工具
+
+
+def _get(node, *path):
+    """安全地按路径取值：中途遇到非 dict 就返回 None，不抛。"""
+    cur = node
+    for key in path:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def _tri(value) -> bool | None:
+    """三态布尔：只认 JSON 的 true / false，其余一律 None。
+
+    字符串 `"false"`、整数 0、浮点 0.0、空列表这些看起来很"假"的值都归 None ——
+    它们是类型错误，不是"关闭"。把类型错误当 False 会让会话状态凭空变成 idle。
+    """
+    if value is True:
+        return True
+    if value is False:
+        return False
+    return None
+
+
+def _int(value) -> int | None:
+    """只接受真正的整数（拒绝 bool 与字符串数字）。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _iso_ms(text) -> int:
+    """ISO 8601 → 毫秒时间戳。解析不了就返回 0（页面会按"时间未知"排序）。"""
+    s = str(text or "").strip()
+    if not s:
+        return 0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        moment = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return 0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return int(moment.timestamp() * 1000)
+    except (OverflowError, OSError, ValueError):
+        return 0
+
+
+def _basename(path: str) -> str:
+    return os.path.basename(str(path or ""))
+
+
+class ClaudeProvider(BaseProvider):
+    """读 `~/.claude/projects/<escaped>/<uuid>.jsonl`。
+
+    每个 jsonl 是一个会话的完整事件流，一行一个 JSON。增量粒度是**文件级**：
+    `(size, mtime_ns)` 都没变就直接复用上次解析出来的对象，零读取。
+
+    不做尾读：标题（`ai-title`）与初始 cwd 都在文件头部，尾读拿不到。
+    """
+
+    id = "claude"
+    name = "Claude Code"
+
+    def default_root(self) -> Path:
+        return CLAUDE_ROOT
+
+    def scan(self, cache: dict) -> ScanResult:
+        result = ScanResult(provider_id=self.id)
+        try:
+            installed = self.probe()
+        except OSError:
+            installed = False
+        result.installed = installed
+        if not installed:
+            return result
+
+        try:
+            projects = [e for e in os.scandir(str(self.root)) if e.is_dir()]
+        except OSError as exc:
+            crash.warn("agent/claude 枚举失败: %r" % (exc,))
+            return ScanResult(provider_id=self.id, sessions=_cached(cache),
+                              error=friendly_error(exc), ok=False)
+
+        seen: set[str] = set()
+        complete = True
+        for project in projects:
+            try:
+                entries = [e for e in os.scandir(project.path)
+                           if e.name.endswith(".jsonl") and e.is_file()]
+            except OSError as exc:
+                crash.warn("agent/claude 枚举失败: %s (%r)" % (project.name, exc))
+                result.failed_paths.append(project.name)
+                complete = False
+                continue
+            for entry in entries:
+                path = entry.path
+                seen.add(path)
+                try:
+                    stat = entry.stat()
+                except OSError as exc:
+                    crash.warn("agent/claude stat 失败: %s (%r)" % (entry.name, exc))
+                    result.failed_paths.append(entry.name)
+                    continue
+                key = (int(stat.st_size), int(stat.st_mtime_ns))
+                hit = cache.get(path)
+                if hit is not None and (hit[0], hit[1]) == key:
+                    result.sessions.append(hit[2])
+                    continue
+                try:
+                    session = self._read_one(path, int(stat.st_size))
+                except OSError as exc:
+                    crash.warn("agent/claude 读取失败: %s (%r)" % (entry.name, exc))
+                    result.failed_paths.append(entry.name)
+                    if hit is not None:
+                        session = hit[2]
+                        session.metadata["stale"] = True
+                        result.sessions.append(session)
+                    continue
+                if session is None:
+                    continue
+                cache[path] = (key[0], key[1], session)
+                result.sessions.append(session)
+
+        # 淘汰：只有"这一轮完整枚举且零失败"才允许删缓存项。任何一次读失败都
+        # 可能意味着文件只是暂时读不到，删了下次回来就看不到历史了。
+        if complete and not result.failed_paths:
+            for path in [p for p in cache if p not in seen]:
+                del cache[path]
+        return result
+
+    # ------------------------------------------------------------ 单文件解析
+    def _read_one(self, path: str, size: int) -> AgentSession | None:
+        rows: list[dict] = []
+        bad = 0
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    bad += 1
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
+        total_lines = len(rows) + bad
+        if not rows:
+            # 空文件 / 全是坏行之外的纯空：是真的存在但没有任何消息的会话
+            return AgentSession(id="claude:" + _stem(path), provider_id=self.id,
+                                title=_NO_TITLE, status=STATUS_IDLE, on_disk=True,
+                                metadata={"source_path": path, "file_size": size})
+        if total_lines and bad / total_lines > _MAX_BAD_RATIO:
+            crash.warn("agent/claude 坏行过多: %s (%d/%d)" % (_basename(path), bad, total_lines))
+            return AgentSession(id="claude:" + _stem(path), provider_id=self.id,
+                                status=STATUS_UNKNOWN, metadata={"source_path": path,
+                                                                 "file_size": size})
+
+        session_id = _stem(path)
+        title = ""
+        cwd = ""
+        model = ""
+        started = 0
+        updated = 0
+        count = 0
+        last_kind = ""
+        last_stop = ""
+        cost_row: dict | None = None
+
+        for row in rows:
+            kind = row.get("type")
+            stamp = row.get("timestamp")
+            if stamp:
+                ms = _iso_ms(stamp)
+                if ms:
+                    if not started:
+                        started = ms
+                    if ms > updated:
+                        updated = ms
+            if kind == "ai-title":
+                text = row.get("aiTitle")
+                if isinstance(text, str) and text.strip():
+                    title = text.strip()
+                continue
+            if kind == "cost-state":
+                cost_row = row
+                continue
+            if kind not in ("user", "assistant"):
+                continue
+            row_cwd = row.get("cwd")
+            if isinstance(row_cwd, str) and row_cwd:
+                cwd = row_cwd        # 取最后一次出现：会话中途可能换目录
+            if row.get("isSidechain") is True:
+                continue
+            count += 1
+            last_kind = kind
+            message = row.get("message")
+            if kind == "assistant" and isinstance(message, dict):
+                name = message.get("model")
+                if isinstance(name, str) and name:
+                    model = name
+                stop = message.get("stop_reason")
+                last_stop = stop if isinstance(stop, str) else ""
+
+        if not title:
+            tail = os.path.basename(cwd.rstrip("\\/")) if cwd else ""
+            title = tail + " 会话" if tail else _NO_TITLE
+        if not cwd:
+            cwd = _parent_dir_name(path)
+
+        usage = _claude_native_usage(cost_row) or _claude_estimated_usage(rows)
+        if isinstance(cost_row, dict) and model:
+            keys = cost_row.get("modelUsage")
+            if isinstance(keys, dict) and len(keys) == 1:
+                only = next(iter(keys))
+                if isinstance(only, str) and only:
+                    model = only
+
+        if last_kind == "assistant":
+            status = STATUS_COMPLETED if last_stop == "end_turn" else STATUS_IDLE
+        else:
+            status = STATUS_IDLE
+
+        return AgentSession(
+            id="claude:" + session_id,
+            provider_id=self.id,
+            title=title,
+            project_path=_parent_dir_name(path),
+            working_directory=cwd,
+            model=model,
+            status=status,
+            started_at=started,
+            updated_at=updated,
+            message_count=count,
+            usage=usage,
+            on_disk=True,
+            metadata={"raw_id": session_id, "file_size": size, "source_path": path},
+        )
+
+
+class DshProvider(BaseProvider):
+    """读 `~/.dsh/storages/session_projcache/sessions/<session-id>.json`。
+
+    这些是 DSH 自己写的会话投影缓存，纯 JSON，整文件 `json.load()` 就是一次会话的
+    全部元数据。真实会话体在 `~/.dsh/sessions/.../*.zstd`，Python 3.12 解不开，
+    所以这里只 `stat()` 那一侧（不 open），用来判断会话是否还在磁盘上。
+
+    不用 `~/.dsh/sessions/` 做主索引：磁盘上只有 61 条，缓存里有 77 条，
+    反过来的话会丢掉 16 条历史会话。
+    """
+
+    id = "dsh"
+    name = "DeepSeek Harness"
+
+    def __init__(self, root: Path | None = None, sessions_root: Path | None = None):
+        super().__init__(root)
+        self.sessions_root: Path = Path(sessions_root) if sessions_root is not None \
+            else DSH_SESSIONS_ROOT
+
+    def default_root(self) -> Path:
+        return DSH_CACHE_ROOT
+
+    def scan(self, cache: dict) -> ScanResult:
+        result = ScanResult(provider_id=self.id)
+        try:
+            installed = self.probe()
+        except OSError:
+            installed = False
+        result.installed = installed
+        if not installed:
+            return result
+
+        try:
+            entries = [e for e in os.scandir(str(self.root))
+                       if e.name.endswith(".json") and e.is_file()]
+        except OSError as exc:
+            crash.warn("agent/dsh 枚举失败: %r" % (exc,))
+            return ScanResult(provider_id=self.id, sessions=_cached(cache),
+                              error=friendly_error(exc), ok=False)
+
+        disk_ids = self._disk_index()
+        seen: set[str] = set()
+        for entry in entries:
+            path = entry.path
+            seen.add(path)
+            try:
+                stat = entry.stat()
+            except OSError as exc:
+                crash.warn("agent/dsh stat 失败: %s (%r)" % (entry.name, exc))
+                result.failed_paths.append(entry.name)
+                continue
+            mtime = int(stat.st_mtime_ns)
+            hit = cache.get(path)
+            if hit is not None and hit[0] == mtime:
+                session = hit[2]
+                session.on_disk = _stem(path) in disk_ids
+                result.sessions.append(session)
+                continue
+            try:
+                session = self._read_one(path, _stem(path), mtime, disk_ids)
+            except (OSError, ValueError) as exc:
+                crash.warn("agent/dsh 读取失败: %s (%r)" % (entry.name, exc))
+                result.failed_paths.append(entry.name)
+                if hit is not None:
+                    session = hit[2]
+                    session.metadata["stale"] = True
+                    result.sessions.append(session)
+                continue
+            if session is None:
+                continue
+            cache[path] = (mtime, 0, session)
+            result.sessions.append(session)
+
+        if not result.failed_paths:
+            for path in [p for p in cache if p not in seen]:
+                del cache[path]
+        return result
+
+    # ------------------------------------------------------------ 磁盘索引
+    def _disk_index(self) -> set[str]:
+        """`~/.dsh/sessions/<workspace>/<session-id>/` 的 session-id 集合。
+
+        只 `scandir` 两层，**不 open 任何 .zstd**。目录不存在就是空集合。
+        """
+        found: set[str] = set()
+        try:
+            workspaces = [e for e in os.scandir(str(self.sessions_root)) if e.is_dir()]
+        except OSError:
+            return found
+        for workspace in workspaces:
+            try:
+                for entry in os.scandir(workspace.path):
+                    if entry.is_dir():
+                        found.add(entry.name)
+            except OSError:
+                continue
+        return found
+
+    # ------------------------------------------------------------ 单文件解析
+    def _read_one(self, path: str, session_id: str, mtime_ns: int,
+                  disk_ids: set[str]) -> AgentSession | None:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            raw = json.load(handle)
+        if not isinstance(raw, dict):
+            return None
+        record = raw.get("record") if isinstance(raw.get("record"), dict) else raw
+        identity = record.get("identity") if isinstance(record.get("identity"), dict) else {}
+        rows = record.get("rows") if isinstance(record.get("rows"), dict) else {}
+
+        cwd = identity.get("cwd") if isinstance(identity.get("cwd"), str) else ""
+        created = _int(identity.get("createdAt")) or 0
+
+        title = _get(rows, "title", "val")
+        title = title.strip() if isinstance(title, str) and title.strip() else _NO_TITLE
+
+        model = _get(rows, "modelSelection", "val", "lastUsed", "model")
+        model = model if isinstance(model, str) else ""
+
+        turns = _int(_get(rows, "sessionStats", "val", "turns"))
+        usage = self._usage_of(rows)
+        status = self._status_of(rows)
+
+        updated = _int(_get(rows, "timeContext", "val", "lastMessageTime")) or 0
+        if not updated:
+            updated = _int(_get(rows, "sessionListMetadata", "val", "lastPromptAt")) or 0
+        if not updated:
+            updated = created
+        if not updated:
+            updated = int(mtime_ns / 1_000_000)
+
+        work_dir = _get(rows, "workingDirectory", "val")
+        if not (isinstance(work_dir, str) and work_dir):
+            work_dir = cwd
+
+        return AgentSession(
+            id="dsh:" + session_id,
+            provider_id=self.id,
+            title=title,
+            project_path=os.path.basename(str(work_dir).rstrip("\\/")) if work_dir else "",
+            working_directory=work_dir if isinstance(work_dir, str) else "",
+            model=model,
+            status=status,
+            started_at=created,
+            updated_at=updated,
+            message_count=None,          # turns 是轮数，不是消息数，不能混填
+            usage=usage,
+            on_disk=session_id in disk_ids,
+            metadata={"raw_id": session_id, "turns": turns, "source_path": path},
+        )
+
+    @staticmethod
+    def _usage_of(rows: dict) -> AgentUsage | None:
+        totals = _get(rows, "tokenUsage", "val", "totals")
+        if not isinstance(totals, dict):
+            return None
+        parts = (
+            _int(totals.get("uncachedInputTokens")),
+            _int(totals.get("outputTokens")),
+            _int(totals.get("cacheReadTokens")),
+            _int(totals.get("cacheWriteTokens")),
+        )
+        if any(p is None for p in parts):
+            return None
+        return AgentUsage(input_tokens=parts[0], output_tokens=parts[1],
+                          cache_read_tokens=parts[2], cache_write_tokens=parts[3],
+                          total_tokens=total_of(*parts), source="native")
+
+    @staticmethod
+    def _status_of(rows: dict) -> str:
+        """DSH 状态判定的唯一实现点。真值表见架构文档 §4.4。
+
+        三个信号：`openTurnStartSeq`（有回合在跑）、`turnOpen`（在等审批）。
+        两者都是"打开"语义，冲突时保留 active —— 它们不互斥。
+        """
+        boundary = _get(rows, "turnBoundary", "val")
+        if isinstance(boundary, dict) and "openTurnStartSeq" in boundary:
+            raw = boundary.get("openTurnStartSeq")
+            if raw is None:
+                opened: bool | None = False      # 显式 null = 没有回合在跑
+            elif _int(raw) is not None and _int(raw) >= 0:
+                opened = True
+            else:
+                opened = None                    # 类型不对：什么都不能断言
+        else:
+            opened = None                        # turnBoundary 整体缺失
+        approve = _tri(_get(rows, "approvalState", "val", "turnOpen"))
+
+        if opened is True:
+            return STATUS_ACTIVE
+        if opened is None:
+            return STATUS_ACTIVE if approve is True else STATUS_UNKNOWN
+        return STATUS_ACTIVE if approve is True else STATUS_IDLE
+
+
+PROVIDERS: tuple[BaseProvider, ...] = (ClaudeProvider(), DshProvider())
+
+
+# ---------------------------------------------------------------- 内部
+
+
+def _stem(path: str) -> str:
+    """文件名去掉扩展名（`.jsonl` 与 `.json` 各按自身长度剥）。"""
+    name = os.path.basename(str(path or ""))
+    for suffix in (".jsonl", ".json"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _parent_dir_name(path: str) -> str:
+    return os.path.basename(os.path.dirname(str(path or "")))
+
+
+def _cached(cache: dict) -> list[AgentSession]:
+    """整体失败时把上次缓存原样交出去，让页面继续显示旧数据。"""
+    return [item[2] for item in cache.values()]
+
+
+def _claude_native_usage(cost_row: dict | None) -> AgentUsage | None:
+    """`cost-state.modelUsage` 是官方聚合值。任何一个模型缺字段就整体放弃。"""
+    if not isinstance(cost_row, dict):
+        return None
+    models = cost_row.get("modelUsage")
+    if not isinstance(models, dict) or not models:
+        return None
+    sums = [0, 0, 0, 0]
+    for item in models.values():
+        if not isinstance(item, dict):
+            return None
+        parts = (
+            _int(item.get("inputTokens")),
+            _int(item.get("outputTokens")),
+            _int(item.get("cacheReadInputTokens")),
+            _int(item.get("cacheCreationInputTokens")),
+        )
+        if any(p is None for p in parts):
+            return None      # 部分完整不算完整，整条走兜底
+        for i, value in enumerate(parts):
+            sums[i] += value
+    return AgentUsage(input_tokens=sums[0], output_tokens=sums[1],
+                      cache_read_tokens=sums[2], cache_write_tokens=sums[3],
+                      total_tokens=total_of(*sums), source="native")
+
+
+def _claude_estimated_usage(rows: list[dict]) -> AgentUsage | None:
+    """兜底：按 `message.id` 去重后累加 `assistant.message.usage`。
+
+    同一 id 会出现多行（流式分片），不去重会把量虚增一倍以上。这是估算值，
+    `source` 只能是 `estimated` —— **绝不与主源相加**。
+    """
+    seen: dict[str, dict] = {}
+    for row in rows:
+        if row.get("type") != "assistant":
+            continue
+        message = row.get("message")
+        if not isinstance(message, dict):
+            continue
+        usage = message.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        mid = message.get("id") or message.get("uuid") or row.get("uuid")
+        if not isinstance(mid, str) or not mid:
+            continue
+        if mid in seen:
+            if seen[mid] != usage:
+                crash.note("agent/claude 同 id 的 usage 不一致: %s" % mid)
+            continue
+        seen[mid] = usage
+    if not seen:
+        return None
+
+    sums: list[int | None] = [0, 0, 0, 0]
+    keys = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+            "cache_creation_input_tokens")
+    for usage in seen.values():
+        for i, key in enumerate(keys):
+            if sums[i] is None:
+                continue
+            value = _int(usage.get(key))
+            if value is None:
+                sums[i] = None
+                continue
+            sums[i] += value
+    return AgentUsage(input_tokens=sums[0], output_tokens=sums[1],
+                      cache_read_tokens=sums[2], cache_write_tokens=sums[3],
+                      total_tokens=total_of(*sums), source="estimated")
