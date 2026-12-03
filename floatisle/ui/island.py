@@ -1213,6 +1213,9 @@ class Island(QtWidgets.QWidget):
         if e.button() == Qt.MouseButton.LeftButton:
             self._press = e.position()
         elif e.button() == Qt.MouseButton.RightButton:
+            # 只有「没人认领」的右键才落到这里：列表行（消息 / 自选股）会在自己的
+            # mousePressEvent 里 accept 掉右键，否则菜单会在按下瞬间弹出并抢走鼠标，
+            # 行自己的右键（看详情）永远等不到。
             self.menu_requested.emit(e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):

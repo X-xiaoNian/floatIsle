@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes
+import datetime
 import os
 import time
 
@@ -1433,8 +1434,46 @@ class AppTile(Hoverable):
                    self.last or "")
 
 
+def fmt_when(ts, compact: bool = False) -> str:
+    """消息时间：当天只给时分，昨天写「昨天」，更早补月日，跨年补年份。
+
+    历史存在 data/messages.json 里会跨天，只画 %H:%M 的话第二天打开分不出
+    这条是今天的还是昨天的。compact 给磁贴用（格子窄），不带时分。
+
+    抽成模块级函数是为了让探针脚本能复用同一份逻辑，别另抄一份。
+    """
+    try:
+        stamp = float(ts)
+    except (TypeError, ValueError):
+        return ""
+    if stamp <= 0:
+        return ""
+    try:
+        t = time.localtime(stamp)
+    except (OverflowError, OSError):
+        return ""
+    now = time.localtime()
+    hm = time.strftime("%H:%M", t)
+    if (t.tm_year, t.tm_yday) == (now.tm_year, now.tm_yday):
+        return hm
+    try:
+        days = (datetime.date(now.tm_year, now.tm_mon, now.tm_mday)
+                - datetime.date(t.tm_year, t.tm_mon, t.tm_mday)).days
+    except ValueError:
+        days = 0
+    if days == 1:
+        return "昨天" if compact else f"昨天 {hm}"
+    if t.tm_year == now.tm_year:
+        md = time.strftime("%m-%d", t)
+        return md if compact else f"{md} {hm}"
+    # 跨年只留日期：再带时分就撑出时间列了，完整时间在详情小窗里
+    return time.strftime("%Y-%m-%d", t)
+
+
 class MessagePopup(QtWidgets.QWidget):
     """右键历史里的一条，弹出详情。只显示通知里带的那些字，不去连服务器。"""
+
+    closed = QtCore.Signal()      # 收起时通知外面松掉「别收起岛」的锁
 
     def __init__(self, parent=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -1503,7 +1542,7 @@ class MessagePopup(QtWidgets.QWidget):
         col = KIND_COLORS.get(kind, KIND_COLORS["other"])
         tag = r.get("tag") or ""
         sender = r.get("sender") or ""
-        when = time.strftime("%m-%d %H:%M", time.localtime(r.get("time", 0)))
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.get("time", 0)))
         head = f'<span style="font-size:17px;font-weight:600">{name}</span>'
         if tag:
             head += f'&nbsp;&nbsp;<span style="font-size:12px;color:#ff8a3d">[{tag}]</span>'
@@ -1543,6 +1582,7 @@ class MessagePopup(QtWidgets.QWidget):
 
     def hideEvent(self, e):
         self._watch.stop()
+        self.closed.emit()
         super().hideEvent(e)
 
     def _outside_check(self):
@@ -1591,25 +1631,20 @@ class HistoryList(QtWidgets.QWidget, Themed):
     row_clicked = QtCore.Signal(dict)
     row_menu = QtCore.Signal(dict)
 
-    ROW_H = 30.0        # 单行时的最小行高
+    ROW_H = 30.0        # 固定行高，每条消息只占一行
     TEXT_X = 100.0      # 描述列左边界（分类名列之后）
     NAME_X = 24.0
     NAME_W = 80.0
-    TIME_W = 64.0
-    MAX_LINES = 3       # 最多铺三行，超出在第三行末尾省略
-    PAD_Y = 5.0         # 多行时正文块上下留白
+    TIME_W = 92.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.rows: list[dict] = []
         self.privacy = False
         self._hover = -1
+        self._press_row = -1
         self._tops: list[float] = []
-        self._heights: list[float] = []
-        self._lines: list[list[str]] = []
         self._total = self.ROW_H
-        self._line_h = 14.0
-        self._step = 17.0
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setMouseTracking(True)
         self._hook_theme()
@@ -1621,91 +1656,11 @@ class HistoryList(QtWidgets.QWidget, Themed):
             return "已隐藏（隐私模式）"
         return row_desc(r)
 
-    def _text_x(self, r: dict) -> float:
-        """描述列起点。带 tag 时向右让出标签的宽度。"""
-        x = self.TEXT_X
-        tag = r.get("tag") or ""
-        if tag and (r.get("body") or "") and not self.privacy:
-            fm = QtGui.QFontMetrics(ui_font(12.5))
-            x += fm.horizontalAdvance(f"[{tag}]") + 6
-        return x
-
-    # 折行时优先在这些字符之后断开，避免把英文单词从中间劈开
-    BREAK_AFTER = frozenset(" \t-/，。、；：！？）】》,.)]")
-
-    def _wrap(self, text: str, width: float, font) -> list[str]:
-        """按宽度折行，最多 MAX_LINES 行；最后一行放不下的部分用省略号收尾。
-
-        自己按字符宽度累加，不用 QTextLayout —— 后者在中文 + 中英混排时
-        `setLineWidth` 不总生效（实测第一行会远超宽度不折），结果就是行长短不一、
-        画出来互相压。这里的贪心折行是纯算术，行宽严格不超过 width。
-
-        断点优先取「最后一个可断字符」（空格 / 连字符 / 中文标点等），
-        找不到才硬切，免得把 `lock-minutes` 劈成 `lock-mini` + `nutes`。
-        """
-        fm = QtGui.QFontMetrics(font)
-        if not text:
-            return [""]
-        width = max(width, 8.0)
-        lines: list[str] = []
-        start = 0
-        n = len(text)
-        while start < n:
-            # 从 start 起尽量多塞字符
-            cur_w = 0.0
-            i = start
-            while i < n:
-                w = float(fm.horizontalAdvance(text[i]))
-                if i > start and cur_w + w > width:
-                    break
-                cur_w += w
-                i += 1
-            if i >= n:
-                lines.append(text[start:].rstrip())
-                break
-            # i 是要断的位置：往回找最后一个可断字符（最多回退 16 个字符）
-            cut = i
-            for k in range(i - 1, max(start, i - 17), -1):
-                if text[k] in self.BREAK_AFTER:
-                    cut = k + 1
-                    break
-            if cut <= start:        # 一整段都没有断点（超长 URL 之类），硬切
-                cut = i
-            lines.append(text[start:cut].rstrip())
-            start = cut
-            while start < n and text[start] == " ":
-                start += 1
-        if not lines:
-            return [""]
-        if len(lines) <= self.MAX_LINES:
-            return lines
-        # 超出上限：前面几行原样，最后一行把剩下的全吃进来再省略
-        head = lines[:self.MAX_LINES - 1]
-        tail = "".join(lines[self.MAX_LINES - 1:]).lstrip()
-        return head + [fm.elidedText(tail, Qt.TextElideMode.ElideRight, int(width))]
-
     def _relayout(self):
-        font = ui_font(12.5)
-        fm = QtGui.QFontMetrics(font)
-        # 行盒高度 = 字体其实占的高度（ascent+descent），往下走的步进再加 3px 呼吸位。
-        # 不能用 lineSpacing 当盒子：它已经包含了 leading，盒子再等于它、步进也等于它，
-        # 字形上下沿就会贴到一起（实测 DPR 1.5 下 height=16 / lineSpacing=16）。
-        self._line_h = float(max(1, fm.ascent() + fm.descent()))
-        self._step = self._line_h + 3.0
-        right = max(10.0, self.width() - 70.0)
-        self._tops, self._heights, self._lines = [], [], []
-        y = 0.0
-        for r in self.rows:
-            lines = self._wrap(self._desc_of(r), right - self._text_x(r), font)
-            n = len(lines)
-            need = self._line_h + (n - 1) * self._step
-            # 多行时才加留白；单行就保持原来的 30，别让整页突然变高
-            h = max(self.ROW_H, need + self.PAD_Y * 2) if n > 1 else self.ROW_H
-            self._tops.append(y)
-            self._heights.append(h)
-            self._lines.append(lines)
-            y += h
-        self._total = y if self.rows else self.ROW_H
+        # 每条消息固定占一行，行高恒为 ROW_H；放不下的正文在绘制时省略，
+        # 整页高度因此只跟条数有关，不会因为某条消息变长而突然蹿高。
+        self._tops = [i * self.ROW_H for i in range(len(self.rows))]
+        self._total = self.ROW_H * len(self.rows) if self.rows else self.ROW_H
         want = int(round(max(self.ROW_H, self._total)))
         if self.height() != want:      # 高度没变就别动，免得 resizeEvent 自我递归
             self.setFixedHeight(want)
@@ -1728,7 +1683,7 @@ class HistoryList(QtWidgets.QWidget, Themed):
     # ---------- 命中 ----------
     def _row_at(self, y: float) -> int:
         for i, top in enumerate(self._tops):
-            if top <= y < top + self._heights[i]:
+            if top <= y < top + self.ROW_H:
                 return i
         return -1
 
@@ -1745,14 +1700,28 @@ class HistoryList(QtWidgets.QWidget, Themed):
             self.update()
         super().leaveEvent(e)
 
+    def mousePressEvent(self, e):
+        # 必须 accept：QWidget 默认 ignore，ignore 的 press 会冒泡到岛，岛一接就
+        # 拿到了隐式 grab，之后的 release 只送给岛 —— 本控件的 mouseReleaseEvent
+        # 从头到尾不会被调用，点行就永远不跳转（QTest 直接投递看不出这个问题）。
+        i = self._row_at(e.position().y())
+        if i < 0:
+            super().mousePressEvent(e)     # 行外：让岛去处理拖动 / 右键菜单
+            return
+        self._press_row = i if e.button() == Qt.MouseButton.LeftButton else -1
+        e.accept()
+
     def mouseReleaseEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton:
-            i = self._row_at(e.position().y())
-            if i >= 0:
-                self.row_clicked.emit(self.rows[i])
-        super().mouseReleaseEvent(e)
+        row, self._press_row = self._press_row, -1
+        # 按下与抬起之间列表可能被刷新（新消息进来 / 清空），row 要重新校验
+        if e.button() == Qt.MouseButton.LeftButton and 0 <= row < len(self.rows) \
+                and self._row_at(e.position().y()) == row:
+            self.row_clicked.emit(self.rows[row])
+        e.accept()
 
     def contextMenuEvent(self, e):
+        # 右键落在某条消息上：弹详情，并吃掉事件 —— 不吃会继续冒泡到岛，
+        # 岛的主菜单（第一项就是「设置…」）跟着一起弹出来。
         i = self._row_at(e.pos().y())
         if i >= 0:
             self.row_menu.emit(self.rows[i])
@@ -1767,52 +1736,43 @@ class HistoryList(QtWidgets.QWidget, Themed):
             p.setPen(theme.text3())
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "暂无")
             return
+        row_h = self.ROW_H
+        right = self.width() - (self.TIME_W + 6)
         for i, r in enumerate(self.rows):
             y = self._tops[i]
-            h = self._heights[i]
             if i == self._hover:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(theme.hover())
-                p.drawRoundedRect(QtCore.QRectF(0, y + 1, self.width(), h - 2), 7, 7)
+                p.drawRoundedRect(QtCore.QRectF(0, y + 1, self.width(), row_h - 2), 7, 7)
             col = KIND_COLORS.get(r.get("kind"), KIND_COLORS["other"])
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(col)
-            p.drawEllipse(QtCore.QPointF(10, y + h / 2), 4, 4)
-            # 分类名 / 时间都在整行里垂直居中，行变高时跟着落到中间
+            p.drawEllipse(QtCore.QPointF(10, y + row_h / 2), 4, 4)
             p.setFont(ui_font(12.5, W.Medium))
             p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(self.NAME_X, y, self.NAME_W, h),
+            p.drawText(QtCore.QRectF(self.NAME_X, y, self.NAME_W, row_h),
                        Qt.AlignmentFlag.AlignVCenter, r.get("name", ""))
-            kind = r.get("kind")
             body = r.get("body") or ""
             tag = r.get("tag") or ""
             x = self.TEXT_X
-            right = self.width() - 70
             p.setFont(ui_font(12.5))
             fm = QtGui.QFontMetrics(p.font())
             if tag and body and not self.privacy:
                 label = f"[{tag}]"
                 p.setPen(QtGui.QColor("#ff8a3d"))
-                p.drawText(QtCore.QRectF(x, y, right - x, h), Qt.AlignmentFlag.AlignVCenter, label)
+                p.drawText(QtCore.QRectF(x, y, right - x, row_h), Qt.AlignmentFlag.AlignVCenter, label)
                 x += fm.horizontalAdvance(label) + 6
             p.setPen(theme.text2())
-            lines = self._lines[i] if i < len(self._lines) else [self._desc_of(r)]
             room = max(10.0, right - x)
-            lh = self._line_h
-            step = self._step
-            # 文本块整体在行内垂直居中。每行的绘制框高 = 字体行高（装得下字），
-            # 但向下走 step = 行高 + 行间距 —— 盒子若等于行距、步进也等于行距，
-            # 字形上下会顶在一起；盒子若用 ROW_H(30)、步进用行距，相邻行直接重叠。
-            block = lh + (len(lines) - 1) * step
-            top = y + (h - block) / 2
-            for li, ln in enumerate(lines):
-                p.drawText(QtCore.QRectF(x, top + li * step, room, lh),
-                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, ln)
+            # 单行：整段正文压成一行，放不下的部分在行尾省略
+            text = fm.elidedText(self._desc_of(r), Qt.TextElideMode.ElideRight, int(room))
+            p.drawText(QtCore.QRectF(x, y, room, row_h),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
             p.setFont(ui_font(11.5, num=True))
             p.setPen(theme.text3())
-            p.drawText(QtCore.QRectF(self.width() - self.TIME_W, y, self.TIME_W - 4, h),
+            p.drawText(QtCore.QRectF(self.width() - self.TIME_W, y, self.TIME_W - 4, row_h),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                       time.strftime("%H:%M", time.localtime(r.get("time", 0))))
+                       fmt_when(r.get("time", 0)))
 
 
 class MessagesPage(Page):
@@ -1832,6 +1792,7 @@ class MessagesPage(Page):
         self.hist.row_clicked.connect(self._open_row)
         self.hist.row_menu.connect(self._show_detail)
         self.popup = MessagePopup()
+        self.popup.closed.connect(self._popup_closed)
         sc = ScrollArea()
         lay = QtWidgets.QVBoxLayout(sc.inner)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1850,6 +1811,16 @@ class MessagesPage(Page):
             self._open_row(row)
             return
         self.popup.show_for(row, QtGui.QCursor.pos())
+        # 详情是独立小窗，鼠标一移进去岛就判定「离开了」并在 450ms 后收起，
+        # 而 on_hide 又会顺手把详情关掉 —— 看起来就是「右键什么都没发生」。
+        # 拿岛上的锁按住它，等详情关掉再松开（closed 由 hideEvent 发出）。
+        if self.island:
+            self.island.locks.add("popup")
+
+    def _popup_closed(self):
+        if self.island:
+            self.island.locks.discard("popup")
+
     def _open_row(self, row: dict):
         """点一条消息：直接打开它所属的应用（QQ / 微信唤出面板，邮件开对应网页版）。"""
         if not row:
@@ -1878,7 +1849,7 @@ class MessagesPage(Page):
         hist = list(self.ctx.notify.history)
         for k, t in self.tiles.items():
             last = next((h for h in hist if h.get("kind") == k), None)
-            t.set_count(counts.get(k, 0), time.strftime("%H:%M", time.localtime(last["time"])) if last else "")
+            t.set_count(counts.get(k, 0), fmt_when(last["time"], compact=True) if last else "")
         self.hist.set_privacy(bool(cfg.get("notify.privacy")))
         self.hist.set_rows(hist)
 
