@@ -148,11 +148,7 @@ class PetFace:
 
         p.save()
         try:
-            # 按压时整体轻微压扁，双眼外移并向外倾斜。
-            p.translate(cx, cy)
-            p.scale(1.05 if abs(self.spread) > 0.01 or abs(self.tilt) > 0.01 else 1.0,
-                    0.84 if abs(self.spread) > 0.01 or abs(self.tilt) > 0.01 else 1.0)
-            p.translate(-cx, -cy)
+            # 整体压扁由 CompactView 的现有 squash 变换统一完成，避免重复缩放。
 
             for side in (-1, 1):
                 ex = cx + side * center_offset + gx * 3.2 * s + side * self.spread * s * 0.5
@@ -217,7 +213,7 @@ class PetFace:
                     continue
 
                 shape = QtGui.QPainterPath()
-                shape.addRoundedRect(rect, min(w, h) * 0.42, min(w, h) * 0.42)
+                shape.addRoundedRect(rect, h * 0.42, h * 0.42)
 
                 if sleepy > 0.01:
                     # 上眼皮遮住约一半眼高。
