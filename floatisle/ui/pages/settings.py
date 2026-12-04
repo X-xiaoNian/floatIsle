@@ -17,9 +17,10 @@ from ...live import models as live_models
 from ...services.mailcheck import host_for
 from ...services.notify import MAIL_ALIASES, MAIL_PROVIDERS, mail_provider
 from ..anim import Spring, clamp
-from ..theme import G, THEME_NAMES, W, theme
+from ..theme import (GRADIENT_PRESETS, G, THEME_NAMES, W, custom_palette_raw, preset_gradient,
+                     reset_custom_palette, save_custom_palette, theme, ui_font)
 from ..widgets import (Card, Combo, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
-                       Themed, hbox, painter, vbox)
+                       Slider, Themed, hbox, painter, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -138,6 +139,9 @@ class Switch(QtWidgets.QWidget, Themed):
 
 
 CTRL_W = 240      # 右列统一宽度：所有控件右边缘对齐
+
+# 「从预设起步」下拉的第一项：当前渐变没对上任何预设时停在这里
+PRESET_KEEP = "自定义"
 
 
 class MailAccounts(QtWidgets.QWidget, Themed):
@@ -302,6 +306,109 @@ class MailAccounts(QtWidgets.QWidget, Themed):
             pass
         return {"user": "", "password": "", "host": "", "port": 993,
                 "provider": kind, "enabled": True}
+
+
+def _checker(p: QtGui.QPainter, rect: QtCore.QRectF, step: int = 7) -> None:
+    """棋盘格底：两端颜色都带 alpha，没有底衬就看不出真实浓淡。"""
+    p.fillRect(rect, QtGui.QColor(252, 252, 254))
+    dark = QtGui.QColor(214, 214, 220)
+    cols = int(rect.width() / step) + 1
+    rows = int(rect.height() / step) + 1
+    for j in range(rows):
+        for i in range(cols):
+            if (i + j) % 2:
+                continue
+            p.fillRect(QtCore.QRectF(rect.left() + i * step, rect.top() + j * step,
+                                     step, step), dark)
+
+
+def _readable_on(c: QtGui.QColor) -> QtGui.QColor:
+    """按底色明暗挑黑/白字，保证叠在任意自定义颜色上都读得清。"""
+    lum = (0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue()) / 255.0
+    return QtGui.QColor(16, 20, 26) if lum > 0.55 else QtGui.QColor(255, 255, 255)
+
+
+class GradientBar(QtWidgets.QWidget):
+    """渐变预览条：左右两端就是胶囊毛玻璃的那两个颜色，中间按同一条线性渐变插值。
+
+    预览用的几何必须和 `theme.tint_brush()` 一致（右上角四分之一处到底边），
+    否则用户在这里看到的和岛上看到的不是一回事。
+    """
+
+    def __init__(self, parent=None, height: int = 30):
+        super().__init__(parent)
+        self.c1 = QtGui.QColor(50, 171, 253, 215)
+        self.c2 = QtGui.QColor(247, 239, 225, 230)
+        self.setMinimumHeight(height)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                           QtWidgets.QSizePolicy.Policy.Fixed)
+
+    def set_colors(self, c1: QtGui.QColor, c2: QtGui.QColor):
+        self.c1 = QtGui.QColor(c1)
+        self.c2 = QtGui.QColor(c2)
+        self.setToolTip(f"{self.c1.name().upper()} → {self.c2.name().upper()}")
+        self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(r, 9, 9)
+        p.save()
+        p.setClipPath(path)
+        _checker(p, r)
+        p.restore()
+        g = QtGui.QLinearGradient(r.left(), r.top(),
+                                  r.right() * 0.25 + r.left() * 0.75, r.bottom())
+        g.setColorAt(0, self.c1)
+        g.setColorAt(1, self.c2)
+        p.fillPath(path, QtGui.QBrush(g))
+        p.setPen(QtGui.QPen(theme.outline(), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+
+
+class Swatch(QtWidgets.QWidget, Themed):
+    """一个可点的色块：画当前色（带棋盘底，看得出 alpha），上面写色值和透明度。"""
+    clicked = QtCore.Signal()
+
+    def __init__(self, title: str = "", parent=None, height: int = 34):
+        super().__init__(parent)
+        self.title = title
+        self.color = QtGui.QColor(255, 255, 255)
+        self.setFixedHeight(height)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hook_theme()
+        self.set_color(self.color)
+
+    def set_color(self, c: QtGui.QColor):
+        self.color = QtGui.QColor(c)
+        self.setToolTip(f"{self.title} · 点一下改颜色")
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+                e.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(r, 9, 9)
+        p.save()
+        p.setClipPath(path)
+        _checker(p, r)
+        p.fillRect(r, self.color)
+        p.restore()
+        p.setPen(QtGui.QPen(theme.outline(), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        # 色值直接压在上面，字色按底色亮度取，深色浅色都读得清
+        p.setFont(ui_font(10.5, W.Medium, num=True))
+        p.setPen(_readable_on(self.color))
+        p.drawText(r.adjusted(9, 0, -9, 0), Qt.AlignmentFlag.AlignVCenter,
+                   f"{self.color.name().upper()} · {self.color.alpha()}")
 
 
 class Row(QtWidgets.QWidget):
@@ -500,13 +607,213 @@ class SettingsPage(Page):
         return ed
 
     # ---------------------------------------------------------------- 外观
+    def _set_theme(self, mode: str):
+        """切换配色。选到「自定义」时多走一步：把当前那档的渐变抓过来当起点，
+        否则用户看到的还是天空那套，会以为「选自定义没反应」。"""
+        if cfg.get("island.theme") != mode:
+            cfg.set("island.theme", mode)     # 直接从代码调过来时也保证配置一致
+        if mode == "custom" and not custom_palette_raw():
+            prev = theme.pal_name if theme.pal_name in [k for k, _ in THEME_NAMES] else "sky"
+            if prev not in ("sky", "twilight", "aurora", "coral"):
+                prev = "sky"
+            tint, tint2 = preset_gradient(prev)
+            save_custom_palette({"tint": tint, "tint2": tint2})
+        theme.set_mode(mode)
+        self._custom_box_update()
+        self._custom_box_widget.setVisible(mode == "custom")
+        if self.island:
+            self.island.update()
+
+    def _custom_box(self) -> QtWidgets.QWidget:
+        """「自定义」渐变的编辑区：两端色块 + 透明度滑杆 + 预设起步 + 恢复默认。
+
+        只在 island.theme == "custom" 时显示；其余档位显示出来也没法生效，
+        反而让人以为改了别的配色。
+        """
+        self._sw1 = Swatch("渐变起点", height=34)
+        self._sw2 = Swatch("渐变终点", height=34)
+        self._sw1.setFixedWidth(CTRL_W)
+        self._sw2.setFixedWidth(CTRL_W)
+        self._sw1.clicked.connect(lambda: self._pick_custom_color("tint"))
+        self._sw2.clicked.connect(lambda: self._pick_custom_color("tint2"))
+
+        self._bar = GradientBar(height=34)
+
+        self._a1 = Slider(G.EYE, height=28)
+        self._a2 = Slider(G.EYE, height=28)
+        self._a1.setFixedWidth(CTRL_W)
+        self._a2.setFixedWidth(CTRL_W)
+        # 滑杆只要拖动就即时生效；released 再落一次盘，避免拖动过程写几百次配置
+        self._a1.moved.connect(self._apply_custom_alpha)
+        self._a2.moved.connect(self._apply_custom_alpha)
+        self._a1.released.connect(lambda _v: self._save_custom_alpha())
+        self._a2.released.connect(lambda _v: self._save_custom_alpha())
+
+        presets = Combo([PRESET_KEEP] + [name for _key, name in GRADIENT_PRESETS],
+                        width=CTRL_W)
+        presets.setToolTip("把某档内置配色的渐变抓过来当起点")
+        self._presets = presets
+        presets.changed.connect(self._use_preset)
+
+        reset = PillButton("恢复默认", G.UNDO, height=30)
+        reset.setFixedWidth(CTRL_W)
+        reset.clicked.connect(self._reset_custom)
+
+        self._custom_body = QtWidgets.QWidget()
+        self._custom_body.setLayout(vbox(
+            Row("渐变起点", self._sw1, "胶囊左上是这个颜色；点色块打开取色器"),
+            Row("起点透明度", self._a1),
+            Row("渐变终点", self._sw2, "右下方向过渡到它"),
+            Row("终点透明度", self._a2),
+            Row("从预设起步", presets),
+            Row("恢复默认", reset, "清掉所有自定义值，回到内置默认渐变"),
+            self._bar,
+            spacing=2))
+
+        box = QtWidgets.QWidget()
+        box.setLayout(vbox(Label("自定义渐变", 11.5, W.DemiBold, level=2),
+                           Label("调整的是胶囊毛玻璃的整条渐变；文字与卡片会自动按亮度配深浅", 10.5,
+                                 level=3, wrap=True),
+                           self._custom_body, spacing=4))
+        self._custom_box_widget = box
+        self._custom_box_update()
+        self._sync_custom_box()
+        return box
+
+    def _sync_custom_box(self):
+        """自定义编辑区只在这一档里露出来；顺手把色块刷成当前生效的值。"""
+        if not hasattr(self, "_custom_box_widget"):
+            return
+        on = cfg.get("island.theme") == "custom"
+        self._custom_box_widget.setVisible(on)
+        if on:
+            self._custom_box_update()
+
+    def _custom_box_update(self):
+        """把 theme 当前生效的渐变刷回控件（改主题 / 载入配置后调一次）。"""
+        if not hasattr(self, "_sw1"):
+            return
+        c1, c2 = theme.tint(), theme.tint2()
+        self._sw1.set_color(c1)
+        self._sw2.set_color(c2)
+        self._bar.set_colors(c1, c2)
+        self._a1.label = f"{c1.alpha()}"
+        self._a2.label = f"{c2.alpha()}"
+        self._a1.set_value(c1.alpha() / 255.0, animate=False)
+        self._a2.set_value(c2.alpha() / 255.0, animate=False)
+        # 下拉框得跟着当前渐变走：与某一档预设完全一致就选中它，否则回到「自定义」
+        self._presets.set_index(self._preset_index(c1, c2), emit=False)
+
+    @staticmethod
+    def _preset_index(c1: QtGui.QColor, c2: QtGui.QColor) -> int:
+        """当前渐变匹配第几档预设；都不匹配返回 0（「自定义」那一项）。"""
+        now = (c1.red(), c1.green(), c1.blue(), c1.alpha(),
+               c2.red(), c2.green(), c2.blue(), c2.alpha())
+        for i, (key, _label) in enumerate(GRADIENT_PRESETS, start=1):
+            a, b = preset_gradient(key)
+            if tuple(a) + tuple(b) == now:
+                return i
+        return 0
+
+    def _pick_custom_color(self, key: str):
+        """打开取色器。岛的对话框惯例：按住展开态、置顶、主题化的非原生色板。"""
+        from .home import topmost
+
+        cur = theme.tint() if key == "tint" else theme.tint2()
+        dlg = QtWidgets.QColorDialog(cur, None)
+        dlg.setOption(QtWidgets.QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        dlg.setOption(QtWidgets.QColorDialog.ColorDialogOption.ShowAlphaChannel, True)
+        dlg.setWindowTitle("渐变起点" if key == "tint" else "渐变终点")
+        topmost(dlg)
+        isl = self.island
+        if isl:
+            isl.locks.add("dlg")
+        try:
+            ok = dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            picked = dlg.currentColor()
+        finally:
+            dlg.deleteLater()
+            if isl:
+                isl.locks.discard("dlg")
+        if not ok or not picked.isValid():
+            return
+        c = QtGui.QColor(picked)
+        self._write_gradient(key, [c.red(), c.green(), c.blue(), c.alpha()])
+        self._applied(f"{'渐变起点' if key == 'tint' else '渐变终点'} → "
+                      f"{c.name().upper()} · {c.alpha()}")
+
+    def _apply_custom_alpha(self):
+        """滑杆拖动中：只改内存里的色板并重绘，不写盘。
+
+        `theme.pal` 在非自定义档上直接就是 `PALETTES` 里那个模块级字典，
+        往里写会污染内置配色。编辑区只在这一档可见，但还是守住这一条。
+        """
+        if not hasattr(self, "_sw1") or theme.pal_name != "custom":
+            return
+        a1 = round(self._a1.shown.x * 255)
+        a2 = round(self._a2.shown.x * 255)
+        c1 = QtGui.QColor(self._sw1.color)
+        c2 = QtGui.QColor(self._sw2.color)
+        c1.setAlpha(a1)
+        c2.setAlpha(a2)
+        self._sw1.set_color(c1)
+        self._sw2.set_color(c2)
+        self._bar.set_colors(c1, c2)
+        theme.pal["tint"] = [c1.red(), c1.green(), c1.blue(), a1]
+        theme.pal["tint2"] = [c2.red(), c2.green(), c2.blue(), a2]
+        theme.changed.emit()
+        if self.island:
+            self.island.update()
+
+    def _save_custom_alpha(self):
+        if not hasattr(self, "_sw1"):
+            return
+        c1 = self._sw1.color
+        c2 = self._sw2.color
+        save_custom_palette({"tint": [c1.red(), c1.green(), c1.blue(), c1.alpha()],
+                             "tint2": [c2.red(), c2.green(), c2.blue(), c2.alpha()]})
+        self._applied(f"透明度 → {c1.alpha()} / {c2.alpha()}")
+
+    def _write_gradient(self, key: str, rgba: list):
+        other = "tint2" if key == "tint" else "tint"
+        c = theme.tint() if other == "tint" else theme.tint2()
+        patch = {key: rgba}
+        if not custom_palette_raw().get(other):
+            # 只改了一端时另一端也得钉住，否则换主题后再回来会漂
+            patch[other] = [c.red(), c.green(), c.blue(), c.alpha()]
+        save_custom_palette(patch)
+        self._custom_box_update()
+        if self.island:
+            self.island.update()
+
+    def _use_preset(self, i: int):
+        if i == 0:                       # 「自定义」：保持现状，只是别被下拉框改回预设
+            return
+        vals = [k for k, _ in GRADIENT_PRESETS]
+        if not (0 <= i - 1 < len(vals)):
+            return
+        tint, tint2 = preset_gradient(vals[i - 1])
+        save_custom_palette({"tint": tint, "tint2": tint2})
+        self._custom_box_update()
+        if self.island:
+            self.island.update()
+        self._applied(f"渐变 → {GRADIENT_PRESETS[i - 1][1]}")
+
+    def _reset_custom(self):
+        reset_custom_palette()
+        self._custom_box_update()
+        if self.island:
+            self.island.update()
+        self._applied("渐变 → 内置默认")
+
     def _appearance(self) -> QtWidgets.QWidget:
         themes = [(SHORT_THEME.get(k, k), k) for k, _ in THEME_NAMES]
 
         t = self._card(
             "主题",
-            Row("配色", self._combo("island.theme", themes, theme.set_mode),
-                "跟随 = 按身后画面亮度自动换深浅"),
+            Row("配色", self._combo("island.theme", themes, self._set_theme),
+                "跟随 = 按身后画面亮度自动换深浅；选「自定义」可在下方调渐变"),
+            self._custom_box(),
             Row("展开方式", self._choice(
                 "island.expand_mode",
                 [("悬停", "hover"), ("常驻", "always"), ("长关", "never")],
@@ -910,3 +1217,10 @@ class SettingsPage(Page):
         else:
             cfg.load()
             self._applied("配置已读回（部分项需重启）")
+        theme.set_mode(cfg.get("island.theme", "auto"))
+        self._sync_custom_box()
+
+    def on_show(self):
+        """每次打开设置页都对齐一次：右键菜单也能改主题，那边改完这里得跟上。"""
+        super().on_show()
+        self._sync_custom_box()

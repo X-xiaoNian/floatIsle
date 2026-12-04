@@ -193,38 +193,163 @@ THEME_NAMES = [("auto", "跟随背景自动"), ("light", "浅色毛玻璃"), ("d
                ("custom", "自定义")]
 
 
+# 「自定义」只把渐变两端交给用户改，其余（文字 / 卡片 / 菜单 / 描边）按渐变
+# 本身的明暗自动挑一套底子。不这么做的话，用户把渐变调成深色以后，深色字压在
+# 深色底上，整个岛的字全读不出来——这正是「自定义」看起来没生效之外的另一半坑。
+_DRAPE_LIGHT = {
+    "text": [12, 32, 56], "t2": 0.78, "t3": 0.60,
+    "card": [255, 255, 255, 105], "hover": [255, 255, 255, 120],
+    "pill": [255, 255, 255, 190], "track": [12, 32, 56, 34], "fill": [255, 255, 255, 250],
+    "on": "#1667c9", "up": "#d42c25", "down": "#06805a",
+    "rim1": [255, 255, 255, 210], "rim2": [255, 255, 255, 70],
+    "outline": [12, 32, 56, 60],
+}
+
+_DRAPE_DARK = {
+    "text": [255, 255, 255], "t2": 0.66, "t3": 0.45,
+    "card": [255, 255, 255, 26], "hover": [255, 255, 255, 30],
+    "pill": [255, 255, 255, 52], "track": [255, 255, 255, 34], "fill": [255, 255, 255, 235],
+    "on": "#3b82f6", "up": "#ff5a52", "down": "#35c98e",
+    "rim1": [255, 255, 255, 60], "rim2": [255, 255, 255, 14],
+    "outline": [0, 0, 0, 70],
+}
+
+# 设置页「从预设起步」里那几档带渐变的内置配色
+GRADIENT_PRESETS = [("sky", "晴空渐变"), ("twilight", "暮光流光"),
+                    ("aurora", "极光呼吸"), ("coral", "珊瑚渐变")]
+
+_FALLBACK_TINT = [50, 171, 253, 215]
+_FALLBACK_TINT2 = [247, 239, 225, 230]
+
+
+def _rgba(val, fallback) -> list:
+    """把配置里的颜色统一成 [r, g, b, a]：认列表、认 "#rgb" / "#rrggbb" / "#aarrggbb"。
+
+    手改 config.json 的人写法五花八门，解析失败时退回 fallback，别抛异常——
+    一个色值写错不该让整个界面起不来。
+    """
+    out = list(fallback)
+    if isinstance(val, (list, tuple)) and len(val) >= 3:
+        try:
+            out[:3] = [max(0, min(255, int(c))) for c in val[:3]]
+        except (TypeError, ValueError):
+            return list(fallback)
+        if len(val) >= 4:
+            try:
+                out[3] = max(0, min(255, int(val[3])))
+            except (TypeError, ValueError):
+                pass
+        return out
+    if isinstance(val, str):
+        s = val.strip().lstrip("#")
+        if len(s) == 3:
+            s = "".join(ch * 2 for ch in s)
+        if len(s) in (6, 8):
+            try:
+                nums = [int(s[i:i + 2], 16) for i in range(0, len(s), 2)]
+            except ValueError:
+                return list(fallback)
+            out[:len(nums)] = nums
+            if len(nums) == 3:
+                out[3] = fallback[3]
+    return out
+
+
+def _luma(rgba) -> float:
+    """感知亮度（0..1）。半透明时按「身后看不清的中亮灰」折中，别当它是不透明色。
+
+    折中值取 0.62 而不是 0.5：壁纸绝大多数偏亮，全透明的色值本身不含亮度信息，
+    这种情况宁可当成浅色底（配深字）——配反了是白字压白底，一个字都看不见。
+    """
+    a = max(0, min(255, int(rgba[3]))) / 255.0
+    lum = (0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2]) / 255.0
+    return lum * a + 0.62 * (1.0 - a)
+
+
+def gradient_is_dark(tint, tint2) -> bool:
+    """渐变整体偏暗？两端各铺半个胶囊，直接取平均。"""
+    return (_luma(tint) + _luma(tint2)) / 2.0 < 0.52
+
+
+def preset_gradient(name: str) -> tuple:
+    """取某档内置配色的渐变两端；名字不认识就给天空那套。"""
+    pal = PALETTES.get(name) or {}
+    tint = _rgba(pal.get("tint"), _FALLBACK_TINT)
+    tint2 = _rgba(pal.get("tint2"), _FALLBACK_TINT2)
+    return tint, tint2
+
+
+def _custom_menu(tint, dark: bool) -> tuple:
+    """菜单底色跟着自定义渐变的明暗走，选中项用渐变起点色。"""
+    sel = f"rgba({tint[0]},{tint[1]},{tint[2]},86)"
+    if dark:
+        return ("rgba(24,24,28,245)", "white", sel)
+    return ("rgba(248,246,243,248)", "#141a22", sel)
+
+
+def _custom_from(raw: dict) -> dict:
+    tint = _rgba(raw.get("tint"), _FALLBACK_TINT)
+    tint2 = _rgba(raw.get("tint2"), _FALLBACK_TINT2)
+    dark = raw.get("dark")
+    if not isinstance(dark, bool):
+        dark = gradient_is_dark(tint, tint2)
+    # 浅拷贝不够：底子里存的是 list，改了用户色板不该回头污染 _DRAPE_*
+    pal = {k: (list(v) if isinstance(v, list) else v)
+           for k, v in (_DRAPE_DARK if dark else _DRAPE_LIGHT).items()}
+    pal["dark"] = dark
+    pal["tint"] = tint
+    pal["tint2"] = tint2
+    pal["menu"] = _custom_menu(tint, dark)
+    # 用户手写的其余键（card / on / 描边…）照旧生效，只让渐变和底子是自动的
+    for k in ("t2", "t3", "card", "hover", "pill", "pill_fg", "track", "fill",
+              "on", "on_fg", "up", "down", "rim1", "rim2", "outline", "text"):
+        if k in raw:
+            pal[k] = raw[k]
+    m = raw.get("menu")
+    if isinstance(m, (list, tuple)) and len(m) >= 3:
+        pal["menu"] = tuple(m[:3])
+    return pal
+
+
 def default_custom_palette() -> dict:
-    return {
-        "dark": False,
-        "text": [12, 32, 56],
-        "t2": 0.78, "t3": 0.60,
-        "tint": [50, 171, 253, 215],
-        "tint2": [247, 239, 225, 230],
-        "card": [255, 255, 255, 105],
-        "hover": [255, 255, 255, 120],
-        "pill": [255, 255, 255, 190],
-        "track": [12, 32, 56, 34],
-        "fill": [255, 255, 255, 250],
-        "on": "#1667c9",
-        "up": "#d42c25", "down": "#06805a",
-        "rim1": [255, 255, 255, 210],
-        "rim2": [255, 255, 255, 70],
-        "outline": [12, 32, 56, 60],
-        "menu": ["rgba(247,239,225,248)", "#0c2038", "rgba(50,171,253,70)"],
-    }
+    return _custom_from({})
 
 
 def load_custom_palette() -> dict:
     from ..core.config import cfg
     raw = cfg.get("island.custom_palette")
-    if not isinstance(raw, dict):
-        return default_custom_palette()
-    base = default_custom_palette()
-    base.update(raw)
-    for k in ("tint", "text", "on"):
-        if k not in base:
-            return default_custom_palette()
-    return base
+    return _custom_from(raw if isinstance(raw, dict) else {})
+
+
+def custom_palette_raw() -> dict:
+    """用户在 config.json 里真正存下的那层覆盖（不含自动补的默认值）。"""
+    from ..core.config import cfg
+    raw = cfg.get("island.custom_palette")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def save_custom_palette(patch: dict) -> dict:
+    """把若干键并进 island.custom_palette，写完立刻重绘。None 表示删掉该键。
+
+    只存用户真改过的那几项，别把整份解析后的色板灌回配置文件——那样以后改默认
+    值对老用户就失效了（和 config.py 迁移那条规矩是一个道理）。
+    """
+    from ..core.config import cfg
+    merged = custom_palette_raw()
+    for k, v in patch.items():
+        if v is None:
+            merged.pop(k, None)
+        else:
+            merged[k] = v
+    cfg.set("island.custom_palette", merged)
+    theme.reload_custom()
+    return merged
+
+
+def reset_custom_palette() -> None:
+    from ..core.config import cfg
+    cfg.set("island.custom_palette", {})
+    theme.reload_custom()
 
 
 class Theme(QtCore.QObject):
@@ -311,13 +436,23 @@ class Theme(QtCore.QObject):
     def tint(self) -> QtGui.QColor:
         return self._c("tint")
 
+    def tint2(self) -> QtGui.QColor:
+        """渐变终点；这套配色没有 tint2（纯色档）时返回起点色。"""
+        g2 = self.pal.get("tint2")
+        if not g2:
+            return self.tint()
+        if isinstance(g2, (list, tuple)) and len(g2) >= 3:
+            return QtGui.QColor(*g2[:4]) if len(g2) >= 4 else QtGui.QColor(*g2[:3])
+        c = QtGui.QColor(str(g2))
+        return c if c.isValid() else self.tint()
+
     def tint_brush(self, rect: QtCore.QRectF) -> QtGui.QBrush:
         g2 = self.pal.get("tint2")
         if not g2:
             return QtGui.QBrush(self.tint())
         g = QtGui.QLinearGradient(rect.left(), rect.top(), rect.right() * 0.25 + rect.left() * 0.75, rect.bottom())
         g.setColorAt(0, self._c("tint"))
-        g.setColorAt(1, QtGui.QColor(*g2) if isinstance(g2, (list, tuple)) else QtGui.QColor(str(g2)))
+        g.setColorAt(1, self.tint2())
         return QtGui.QBrush(g)
 
     def card(self, a: float = 1.0) -> QtGui.QColor:
