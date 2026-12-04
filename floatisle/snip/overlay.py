@@ -462,7 +462,8 @@ class _Btn(QtWidgets.QWidget):
         paint_icon(p, self.kind, r.center(), TOOLBAR_INK)
 
 
-GLYPHS = {"undo": G.UNDO, "pin": G.PIN, "confirm": G.CHECK, "save": G.SAVE, "close": G.CLOSE}
+GLYPHS = {"undo": G.UNDO, "pin": G.PIN, "confirm": G.CHECK, "save": G.SAVE, "close": G.CLOSE,
+          "ocr": G.IMAGE}
 
 
 def paint_icon(p: QtGui.QPainter, kind: str, c: QtCore.QPointF,
@@ -593,10 +594,12 @@ class Toolbar(QtWidgets.QWidget):
     TOOLS = (("select", "选择"), ("rect", "矩形"), ("ellipse", "椭圆"), ("arrow", "箭头"),
              ("pen", "画笔"), ("mosaic", "马赛克"), ("text", "文字"))
     ACTIONS = (("undo", "撤销 (Ctrl+Z)"), ("pin", "贴图 (Ctrl+T)"), ("save", "保存 (Ctrl+S)"),
-               ("longshot", "长截图 (Ctrl+L)"), ("close", "关闭 (Esc)"), ("confirm", "确认 (Enter)"))
+               ("longshot", "长截图 (Ctrl+L)"), ("ocr", "识别并翻译"),
+               ("close", "关闭 (Esc)"), ("confirm", "确认 (Enter)"))
     HINTS = {"select": "整屏", "rect": "拖出矩形", "ellipse": "拖出椭圆", "arrow": "拖出箭头",
              "pen": "按住画线", "mosaic": "涂掉隐私", "text": "点一下输入",
              "longshot": "滚动拼接", "pin": "钉在屏幕上", "save": "存成 PNG",
+             "ocr": "认字后送去翻译",
              "close": "放弃这次截图", "undo": "", "confirm": "交付并退出"}
 
     def __init__(self, session: "SnipSession"):
@@ -783,7 +786,7 @@ class SnipSession:
             name = "copy" if cfg.get("snip.auto_copy", True) else "pin"
         ov = self.active
         if ov is None or ov.sel_rect().isEmpty():
-            if name in ("copy", "save", "pin"):
+            if name in ("copy", "save", "pin", "ocr"):
                 if ov is not None:
                     ov.update()
             return
@@ -806,7 +809,6 @@ class SnipSession:
         dpr = ov.dpr
         self.close()
         self.service.deliver(img, name, geo, dpr)
-
     def close(self):
         if self._closed:
             return

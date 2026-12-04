@@ -1,4 +1,4 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """收起状态的内容（直接画在灵动岛上，不用子控件）。
 
 三种内容，优先级：临时活动 > 正在播放 > 常态（时间 + 天气 + 未读小圆点）。
@@ -21,6 +21,10 @@ H_ACT = 40
 H_SUB = 60          # 实时字幕：上源语言、下译文两行
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
 W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普通收起态的 3 倍）
+
+# 活岛（Living Island）新增的瞬态表情：吸入时的「吞噬 / 吃」，失败时的「吐出 / 困惑」。
+# 它们不进 MOODS 随机池，只由 living 触发，避免鼠标靠近时随机蹦出来。
+FLASH_MOODS = ("devour", "chew", "spit")
 
 
 class PetFace:
@@ -56,6 +60,8 @@ class PetFace:
         self.blink_at = time.monotonic() + 2.5
         self.last_attention = time.monotonic()
         self.surprise_until = 0.0
+        self.flash_mood = ""            # 瞬态表情（吞噬 / 吐出），由活岛触发
+        self.flash_until = 0.0
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
@@ -66,6 +72,18 @@ class PetFace:
         if kind == "surprise":
             self.surprise_until = time.monotonic() + 1.4
             self.wide.v += 9.0
+
+    def flash(self, mood: str, duration: float = 1.2):
+        """瞬态表情：吞噬 / 吐出 / 困惑用。到时自动回到原来的表情，不改变周围模式。"""
+        if mood not in self.MOODS and mood not in FLASH_MOODS:
+            return
+        self.flash_mood = mood
+        self.flash_until = time.monotonic() + max(0.1, duration)
+        self.last_attention = time.monotonic()
+
+    def clear_flash(self):
+        self.flash_mood = ""
+        self.flash_until = 0.0
 
     def _pick(self):
         import random
@@ -88,6 +106,11 @@ class PetFace:
         m = self.mood if near else "default"
         if now < self.surprise_until:
             m = "surprise"
+        if self.flash_mood and now < self.flash_until:
+            m = self.flash_mood          # 瞬态表情优先级最高：吞噬 / 吃 / 吐出
+        elif self.flash_mood:
+            self.flash_mood = ""
+            self.flash_until = 0.0
         self._m = m
         # 视线
         if not near and abs(look.x()) > 420 * s:
@@ -107,13 +130,16 @@ class PetFace:
         self.ex.to(tx)
         self.ey.to(ty)
         self.lh.to({"happy": 1, "laugh": 1, "shy": 0.55, "bashful": 0.4,
-                    "relieved": 1, "content": 1, "wink": 1, "playful": 1}.get(m, 0) if m not in ("wink", "playful") else 0)
+                    "relieved": 1, "content": 1, "wink": 1, "playful": 1,
+                    "devour": 0.85, "chew": 0.7}.get(m, 0) if m not in ("wink", "playful") else 0)
         self.rh.to({"happy": 1, "laugh": 1, "shy": 0.55, "bashful": 0.4,
-                    "relieved": 1, "content": 1, "wink": 1, "playful": 1}.get(m, 0))
+                    "relieved": 1, "content": 1, "wink": 1, "playful": 1,
+                    "devour": 0.85, "chew": 0.7}.get(m, 0))
         self.tired.to({"sleep": 1.0, "bored": 0.62}.get(m, 0.55 if (now - self.last_attention > 60 and m == "default") else 0.0))
         self.wide.to({"star": 0.3, "surprise": 0.35, "curious": 0.18,
-                      "excited": 0.58, "pleading": 0.24}.get(m, 0.0))
-        self.morph.to(1.0 if m in ("love", "squint", "pout", "dizzy") else 0.0)
+                      "excited": 0.58, "pleading": 0.24,
+                      "devour": 0.4, "spit": 0.3}.get(m, 0.0))
+        self.morph.to(1.0 if m in ("love", "squint", "pout", "dizzy", "spit") else 0.0)
         self.blush.to({"shy": 1.0, "bashful": 1.0, "love": 0.8, "happy": 0.5,
                        "laugh": 0.6, "wink": 0.5, "moved": 0.72,
                        "pleading": 0.62, "relieved": 0.25}.get(m, 0.0))
@@ -333,6 +359,28 @@ class PetFace:
         elif m in ("star", "surprise", "excited"):
             p.setPen(pen)
             p.drawEllipse(QtCore.QPointF(mx, my + 1.5 * s), 2.4 * s, 2.8 * s)
+        elif m == "devour":
+            # 吞噬：张大嘴（实心圆），配上下眼睑的弧线看起来像在“吞”
+            chew = 1.0 + 0.18 * math.sin(now * 22)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(mc)
+            p.drawEllipse(QtCore.QPointF(mx, my + 1.8 * s), 3.6 * s, 4.2 * s * chew)
+        elif m == "chew":
+            # 吃：小幅咀嚼，嘴一开一合
+            k = 0.5 + 0.5 * math.sin(now * 20)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(mc)
+            p.drawEllipse(QtCore.QPointF(mx, my + 1.4 * s), 2.9 * s, (1.6 + 2.0 * k) * s)
+        elif m == "spit":
+            # 吐出：小圆嘴 + 一口气
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QtCore.QPointF(mx, my + 1.4 * s), 2.2 * s, 2.6 * s)
+            puff = QtGui.QPainterPath()
+            puff.moveTo(mx + 5.0 * s, my + 1.2 * s)
+            puff.quadTo(mx + 8.5 * s, my - 1.0 * s, mx + 11.0 * s, my + 0.4 * s)
+            p.setPen(QtGui.QPen(mc, 1.2 * s, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawPath(puff)
         elif m in ("pout", "angry", "bored", "confused", "sleep", "cry"):
             p.setPen(pen)
             if m == "confused":
@@ -401,6 +449,9 @@ class CompactView:
         # 收起态音乐视图右侧的播放 / 暂停键（灵动岛坐标，绘制时更新）
         self.play_rect: QtCore.QRectF | None = None
         self.play_hover = 0.0
+        # 活岛（Living Island）：运行中的 Agent 数量 + 调试角标，由 living 每次变化时推过来
+        self.agent_count = 0
+        self.debug_text = ""
 
     # --- 数据 ---
     def set_media(self, m: dict):
@@ -498,6 +549,7 @@ class CompactView:
     def size_hint(self) -> tuple[float, float]:
         m = self.mode()
         nb = sum(1 for v in self.badges.values() if v)
+        aw = self._agent_w()
         if m == "activity":
             a = self.activity
             t = a.get("type")
@@ -507,14 +559,14 @@ class CompactView:
             w = 70 + fm.horizontalAdvance(a.get("title", "")) + QtGui.QFontMetrics(ui_font(12)).horizontalAdvance(a.get("sub", ""))
             return clamp(w + 24, 220, 460), H_ACT
         if m == "subtitle":
-            return W_TEXT + nb * 12, H_SUB                        # 固定宽度：说话时不会一直伸缩
+            return W_TEXT + nb * 12 + aw, H_SUB                   # 固定宽度：说话时不会一直伸缩
         if m == "media":
             if not self.playing() and not self.media.get("title"):
-                return 190 + nb * 12, H_MEDIA
-            return max(300, self._lyr_w) + 34 + nb * 12, H_MEDIA
+                return 190 + nb * 12 + aw, H_MEDIA
+            return max(300, self._lyr_w) + 34 + nb * 12 + aw, H_MEDIA
         if m == "pet":
-            return 150 + nb * 14, H_IDLE
-        w = 150 + (64 if self.weather else 0) + nb * 14
+            return 150 + nb * 14 + aw, H_IDLE
+        w = 150 + (64 if self.weather else 0) + nb * 14 + aw
         return w, H_IDLE
 
     # --- 绘制 ---
@@ -545,6 +597,18 @@ class CompactView:
         p.restore()
         if m != "activity":
             self._paint_dots(p, r, alpha)
+        self._paint_debug(p, r, alpha)
+
+    def _paint_debug(self, p, r, alpha):
+        """活岛调试角标：只在 island.living.debug 打开时非空，平时一个像素都不画。"""
+        if not self.debug_text or r.height() < 24:
+            return
+        p.save()
+        p.setFont(ui_font(9, W.Medium, num=True))
+        p.setPen(theme.text3(0.75 * alpha))
+        p.drawText(QtCore.QRectF(r.x() + 10, r.bottom() - 13, r.width() - 20, 12),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.debug_text)
+        p.restore()
 
     def _paint_dots(self, p, r, alpha):
         """（已关闭）切换视图时不显示页码小圆点。"""
@@ -591,7 +655,30 @@ class CompactView:
         p.drawText(bot, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter, zh)
 
     def _badges_w(self) -> float:
-        return 12 + 12 * sum(1 for v in self.badges.values() if v)
+        return 12 + 12 * sum(1 for v in self.badges.values() if v) + self._agent_w()
+
+    def _agent_w(self) -> float:
+        return 30 if self.agent_count > 0 else 0
+
+    def _paint_agent(self, p, right: float, cy: float, a: float) -> float:
+        """运行中的 Agent 数量：一枚会呼吸的小圆点 + 数字（规范阶段 A 的「脉搏数字」）。"""
+        if self.agent_count <= 0:
+            return right
+        t = time.monotonic()
+        breathe = 0.5 + 0.5 * math.sin(t * 3.4)
+        c = QtGui.QColor(theme.accent)
+        c.setAlphaF(clamp((0.55 + 0.45 * breathe) * a, 0.0, 1.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        p.drawEllipse(QtCore.QPointF(right - 3, cy), 3.0 + 0.9 * breathe, 3.0 + 0.9 * breathe)
+        p.setFont(ui_font(11, W.DemiBold, num=True))
+        p.setPen(theme.text2(0.95 * a))
+        txt = str(self.agent_count)
+        fm = QtGui.QFontMetrics(p.font())
+        tw = fm.horizontalAdvance(txt)
+        p.drawText(QtCore.QRectF(right - 10 - tw, cy - 8, tw + 2, 16),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, txt)
+        return right - 14 - tw
 
     def _paint_no_media(self, p, r, a):
         cy = r.center().y()
@@ -622,7 +709,8 @@ class CompactView:
         self.pet.paint(p, cx, cy - 1, 1.0, a, self.look, self.near)
         p.restore()
         x = r.right() - 14
-        self._badges(p, x, cy, a)
+        x = self._paint_agent(p, x, cy, a)
+        self._badges(p, x - (3 if self.agent_count > 0 else 0), cy, a)
 
     def _badges(self, p, right: float, cy: float, a: float) -> float:
         x = right
@@ -644,7 +732,8 @@ class CompactView:
         txt = time.strftime("%H:%M", now)
         p.drawText(QtCore.QRectF(r.x() + 18, r.y(), 80, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
         x = r.right() - 16
-        x = self._badges(p, x, cy, a) - 4
+        x = self._paint_agent(p, x, cy, a)
+        x = self._badges(p, x - (3 if self.agent_count > 0 else 0), cy, a) - 4
         if self.weather:
             glyph, temp = self.weather[0], self.weather[1]
             fam = self.weather[2] if len(self.weather) > 2 else None

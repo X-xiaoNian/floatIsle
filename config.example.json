@@ -21,7 +21,16 @@
     "edge_strip": false,
     "auto_cycle_s": 30,
     "passthrough": false,
-    "autostart": false
+    "autostart": false,
+    "living": {
+      "enabled": true,
+      "morph": true,
+      "visual": true,
+      "absorb": true,
+      "satellites": true,
+      "max_satellites": 3,
+      "debug": false
+    }
   },
   "hotkeys": {
     "toggle": "Ctrl+Alt+I",

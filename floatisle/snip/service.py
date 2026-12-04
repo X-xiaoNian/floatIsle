@@ -133,6 +133,11 @@ class SnipService(QtCore.QObject):
             run_bg(save_png, img, str(path),
                    on_done=lambda p: self.toast(f"已保存 {Path(p).name}"),
                    on_error=lambda ex: self.toast("保存失败", str(ex)))
+        elif action == "ocr":
+            # 与拖入图片走同一条路（app.Actions.ocr_translate）
+            actions = getattr(self.ctx, "actions", None)
+            if actions is not None:
+                actions.ocr_translate(img)
 
     # -------------------------------------------------- 长截图
     def start_longshot(self, rect: QtCore.QRect, geo: QtCore.QRectF, dpr: float) -> bool:

@@ -37,6 +37,12 @@ KEY_NAMES = {
     "island.exclude_from_capture": "出现在截图里",
     "island.passthrough": "鼠标穿透",
     "island.edge_strip": "收起时留细边",
+    "island.living.enabled": "活岛效果",
+    "island.living.morph": "形态记忆",
+    "island.living.visual": "活视觉",
+    "island.living.absorb": "可吞噬",
+    "island.living.satellites": "小卫星",
+    "island.living.debug": "调试角标",
     "island.hover_expand_ms": "悬停延迟",
     "island.collapse_delay_ms": "收起延迟",
     "island.blur_fps": "模糊刷新率",
@@ -525,7 +531,35 @@ class SettingsPage(Page):
             Row("收起时留细边", self._switch("island.edge_strip",
                                       lambda v: self.island and self.island.set_edge_strip(v)),
                 "在屏幕边缘留 4 像素的窄条，方便找回"))
-        return self._scroll(t, b)
+        return self._scroll(t, b, self._living())
+
+    # ------------------------------------------------------------ 活岛
+    def _living(self) -> QtWidgets.QWidget:
+        """活岛效果。关掉总开关会立刻停掉前台分类轮询并把形变/染色归零，
+        不是只把界面藏起来（规范 §6）。"""
+        from ..living import apply_living_cfg
+
+        def apply(v: bool):
+            living = getattr(self.ctx, "living", None)
+            if living is not None:
+                apply_living_cfg(living)
+            if self.island:
+                self.island.update()
+
+        return self._card(
+            "活岛效果",
+            Row("启用", self._switch("island.living.enabled", apply),
+                "关掉后前台分类、形变、染色、小卫星全部停止，占用回到原来的基线"),
+            Row("形态记忆", self._switch("island.living.morph", apply),
+                "IDE / 终端前台时略变细长并显示运行中的 Agent 数量；全屏时压成细边"),
+            Row("活视觉", self._switch("island.living.visual", apply),
+                "播放音乐时用专辑封面主色给毛玻璃染色（只影响底色，文字仍按主题取色）"),
+            Row("可吞噬", self._switch("island.living.absorb", apply),
+                "拖进来的文字 / 图片 / 快捷方式会被「吃掉」并转成对应动作"),
+            Row("小卫星", self._switch("island.living.satellites", apply),
+                "长按内容可以把它甩成一颗浮动的小窗口，拖回岛或被收回时消失"),
+            Row("调试角标", self._switch("island.living.debug", apply),
+                "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察"))
 
     # ---------------------------------------------------------------- 服务
     def _services(self) -> QtWidgets.QWidget:

@@ -12,6 +12,9 @@ winrt-Windows.Foundation.Collections
 winrt-Windows.Storage.Streams
 winrt-Windows.Devices.Radios
 winrt-Windows.Devices.Bluetooth
+# local OCR (Windows.Media.Ocr) for screenshot / drop recognition
+winrt-Windows.Media.Ocr
+winrt-Windows.Graphics.Imaging
 # live Japanese subtitles (speech recognition)
 numpy>=1.26,<3
 SoundCard>=0.4,<1

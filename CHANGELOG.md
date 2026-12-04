@@ -7,6 +7,71 @@
 > 因此本文件的第一条正式版本是 `1.0.0`；`1.3.0` 及更早的提交属于上游历史，
 > 只在下文「上游历史」里保留一行摘要，不再作为本项目的版本号使用。
 
+## [未发布]
+
+### 新增
+
+- **活岛（Living Island）共享基础**：
+  - `services/system.py` 加 `classify_foreground()` / `foreground_info()`：把前台窗口归成
+    `ide` / `media` / `fullscreen` / `chat` / `other` 五类，只查白名单 exe，匹配不到一律 other。
+    `ForegroundWatcher` 用 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 拿切换事件即时算一次，
+    再用 800 ms 定时器兜底，只在分类真变时发信号（实测切换前台 < 100 ms 就出结果）。
+  - `ui/shape.py` 加三个纯函数 `pulse()` / `bulge()` / `tint()`：前者返回喂给 `deform(wave=...)`
+    的法向位移函数，`tint()` 只改 alpha。不传 wave 时原有拖拽 / 吸附路径逐字节不变。
+  - 新建 `ui/satellite.py`：`Satellite`（活内容小胶囊，可拖动、双击回归、可跨屏）+ `SatelliteHost`
+    （最多 N 颗、满了先回收最旧、可选写 `data/satellites.json`）。与 `snip/pin.py` 的
+    `PinWindow` 是两套东西，PinWindow 一行未改。
+  - 新建 `ui/living.py`：`Living` 状态机（`idle` / `context` / `absorbing` / `satellite`，
+    非法转换会被拒绝并记日志），对外只暴露「尺寸倍数 / 形变波函数 / 染色层 / 要不要细边 / 透明度」，
+    `island.py` 不判断前台窗口、不认识任何服务。
+  - `core/ocr.py`：本地 OCR（Windows.Media.Ocr），QImage → 文字，常驻 `floatisle-ocr` 事件循环线程。
+    截图工具条因此多一个「识别并翻译」（`snip/overlay.py` 的 `ACTIONS` 加 `ocr`），
+    与拖入图片共用 `Actions.ocr_translate()` 同一条路径。
+- **活岛阶段 A（形态记忆 + 活的视觉语言）**：
+  - 前台是 IDE / 终端：收起态右侧显示运行中 Agent 数量（呼吸圆点 + 数字），形状略变细长
+    （宽 ×1.05、高 ×0.93），不变色。Agent 数量由独立的 `AgentService` 在「前台是 IDE 且岛收起」
+    时按 `agent.refresh_s` 刷新，展开或切走立刻清零。
+  - 媒体正在播放：用封面主色给毛玻璃染色（强度 0.35，`dominant_color()` 缩到 12×12 取 HSV 加权），
+    文字层后画不受影响。
+  - 全屏视频 / 会议：压成 4 px 细边并整体 80% 不透明。此时不再走「全屏时隐藏」，想保留旧行为
+    把「形态记忆」关掉即可。
+  - 新消息：收起态胶囊鼓起 1.15 倍再回弹（两段弹簧，避免单次 `to()` 被自己覆盖）。
+  - 小形象加三个瞬态表情 `devour`（吞噬）/ `chew`（吃）/ `spit`（吐出），由 `PetFace.flash()`
+    触发、优先级高于 `surprise`，不进随机池，所以鼠标靠近不会突然蹦出来。
+  - 设置页 → 外观 → 活岛效果：总开关 + 形态记忆 / 活视觉 / 可吞噬 / 小卫星 / 调试角标六项，
+    关掉总开关后分类、形变、染色立即停机，岛完全回到 1.4.1 的样子（实测 `size_mul == (1,1)`、
+    `wave is None`、`tint_layer is None`）。
+
+- **活岛阶段 B（可吞噬）**：
+  - 新建 `ui/absorb.py`：`Absorb.attach(island, living, satellites)` 之后，岛接到的拖放 / 剪贴板条目
+    统一走 `absorb(payload)`。文本 → 翻译，图片 → OCR 再翻译，文件 / 文件夹 → 复用主页启动器
+    （`P["home"].add_program()`，与点「＋」完全同源，重复项会明确提示）。
+  - 吸入动画：`living.start_absorb()` 期间本体宽收 14%、高收 30%，收起态内容同时缩小 22% 并淡出，
+    全程 280 ms，结束后按 `finish_absorb()` 回到上下文态或吐出小卫星。
+  - 小形象在吸入瞬间随机切「吞噬 / 吃」（0.45 s），失败时切「困惑 / 吐出」（1.2 s）并浮一条
+    「不支持 / 找不到这个文件 / 没有识别到文字 …」2 s，随后自动恢复原表情。
+  - 岛内部拖出：剪贴板页的 `ClipRow` 可以拖到岛上（自定义 MIME `application/x-floatisle-item`），
+    右拖动预览缩到 96×96。外部文件拖放保持原行为（规范里明确排除）。
+  - 小卫星拖回岛上即融合：`SatelliteHost.hit_test` 接 `island._inside`，命中就播放回收动画并销毁窗口
+    （实测融合后 `count == 0`、可见顶层窗口为 0，无残留）。
+
+- **活岛阶段 C（长按分裂出小卫星）**：
+  - 新建 `ui/longpress.py`：`LongPress` 判定「按下 400 ms、位移不超过 6 px」，`release()` 返回
+    这次按下是否已被长按消费（消费掉的就不再当点击）。消息行 / 自选股行 / Agent 行 / 译文卡片
+    都用它，移动超过阈值会自己取消，不会和点击打架。
+  - 新建 `ui/feed.py`：`SatelliteFeed` 把长按的对象挂到数据源上 —— 消息挂未读数（跟
+    `notify.counts_changed`）、股票挂行情（跟 `stocks.updated`）、Agent 挂会话状态（复用已有的
+    Agent 扫描回调，不另开轮询）、译文挂当时那一段。更新一律来自现有信号。
+  - 长按入口四处：消息页/主页的历史列表、股票页的自选列表、Agent 页的会话列表、翻译页的译文卡片；
+    另外收起态直接长按岛本身，会把最近一条未读消息分裂出去（`Island.long_press` 信号，
+    `lp_timer` 改为收起态按下时启动 —— 之前这个定时器只 stop 不 start，`_long_press` 是死代码）。
+  - 小卫星落后于鼠标也不会丢：`_clamp_to_screens()` 按所有屏幕的并集夹位置，跨屏拖动正常。
+
+### 依赖
+
+- `winrt-Windows.Media.Ocr` / `winrt-Windows.Graphics.Imaging`（4!10.0.28000.2957），连同
+  `packaging/windows-x64-constraints.txt` 一起锁版本。用于本地 OCR，不走网络。
+
 ## [1.4.1] — 2026-12-04
 
 ### 修复

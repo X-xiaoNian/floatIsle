@@ -266,6 +266,12 @@ _u32.ShowWindow.argtypes = [W.HWND, ctypes.c_int]
 _u32.SetForegroundWindow.argtypes = [W.HWND]
 _u32.BringWindowToTop.argtypes = [W.HWND]
 _u32.GetForegroundWindow.restype = W.HWND
+# 前台切换事件钩子：EVENT_SYSTEM_FOREGROUND 回到安装线程的消息循环，比轮询及时
+_u32.SetWinEventHook.argtypes = [W.DWORD, W.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+                                 W.DWORD, W.DWORD, W.DWORD]
+_u32.SetWinEventHook.restype = W.HANDLE
+_u32.UnhookWinEvent.argtypes = [W.HANDLE]
+_u32.UnhookWinEvent.restype = W.BOOL
 _u32.AttachThreadInput.argtypes = [W.DWORD, W.DWORD, W.BOOL]
 _u32.GetWindowRect.argtypes = [W.HWND, ctypes.POINTER(W.RECT)]
 _u32.MonitorFromWindow.argtypes = [W.HWND, W.DWORD]
@@ -291,6 +297,34 @@ class _MONITORINFO(ctypes.Structure):
 _u32.GetMonitorInfoW.argtypes = [W.HMONITOR, ctypes.POINTER(_MONITORINFO)]
 
 _SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+# ---- 前台分类白名单（Living Island 的「形态记忆」用）----
+# 只认 exe 名（小写）。认不出的一律归 other：猜错会让岛在无关程序上变形，
+# 比什么都不做更打扰。新增条目照现有分组加，别写通配符。
+FG_IDE = {
+    # 编辑器 / IDE
+    "code.exe", "code - insiders.exe", "cursor.exe", "windsurf.exe", "trae.exe", "zed.exe",
+    "devenv.exe", "sublime_text.exe", "notepad++.exe", "gvim.exe",
+    "idea64.exe", "pycharm64.exe", "goland64.exe", "webstorm64.exe", "clion64.exe",
+    "rider64.exe", "rustrover64.exe", "phpstorm64.exe", "datagrip64.exe", "studio64.exe",
+    # 终端
+    "windowsterminal.exe", "wt.exe", "openconsole.exe", "conhost.exe",
+    "powershell.exe", "pwsh.exe", "cmd.exe", "wsl.exe",
+    "wezterm-gui.exe", "alacritty.exe", "mintty.exe", "tabby.exe", "hyper.exe",
+}
+FG_MEDIA = {
+    "cloudmusic.exe", "qqmusic.exe", "spotify.exe", "foobar2000.exe", "aimp.exe",
+    "music.ui.exe", "zunemusic.exe",
+    "potplayer.exe", "potplayermini.exe", "potplayermini64.exe",
+    "vlc.exe", "mpc-hc.exe", "mpc-hc64.exe", "mpc-be.exe", "mpc-be64.exe",
+    "mpv.exe", "mpvnet.exe",
+}
+FG_CHAT = {
+    "weixin.exe", "wechat.exe", "wechatappex.exe", "qq.exe", "qqnt.exe", "tim.exe",
+    "telegram.exe", "discord.exe", "slack.exe", "feishu.exe", "lark.exe",
+    "dingtalk.exe", "wework.exe", "ms-teams.exe", "teams.exe", "whatsapp.exe",
+}
+FG_POLL_MS = 800        # 前台分类轮询间隔（规范要求 ≥800ms）
 
 
 def _title(hwnd) -> str:
@@ -838,6 +872,132 @@ class WindowService(QtCore.QObject):
             return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
         except Exception:  # noqa: BLE001
             return False
+
+    # ---------------- 前台分类（Living Island 形态记忆） ----------------
+    def foreground_info(self, own_hwnd=None) -> dict:
+        """当前前台窗口的结构化描述：{kind, exe, title, hwnd, fullscreen}。
+
+        kind 只在五种里取一个，判不出就是 other。own_hwnd 是灵动岛自己的窗口，
+        前台是它的时候也归 other（岛的形态不该被自己触发）。全屏判定压在最前面：
+        全屏播放器同时也是 media，但形态上要按「更薄细边」处理。
+        """
+        info = {"kind": "other", "exe": "", "title": "", "hwnd": 0, "fullscreen": False}
+        try:
+            fg = _u32.GetForegroundWindow()
+            if not fg or fg == _u32.GetShellWindow():
+                return info
+            if own_hwnd and int(fg) == int(own_hwnd):
+                return info
+            if _pid(fg) == self._own_pid:
+                return info
+            if _class(fg) in _SHELL_CLASSES:
+                return info
+            pid = _pid(fg)
+            path = self._exe_for(pid)
+            exe = os.path.basename(path).lower()
+            title = _title(fg)
+            full = self.foreground_is_fullscreen(own_hwnd)
+            info.update(hwnd=int(fg), exe=exe, title=title, fullscreen=full)
+            info["kind"] = self._kind_of(exe, full)
+            return info
+        except Exception:  # noqa: BLE001
+            return info
+
+    def classify_foreground(self, own_hwnd=None) -> str:
+        """前台窗口分类：ide / media / fullscreen / chat / other。
+
+        纯白名单匹配，认不出就是 other。主线程可调用（几个 Win32 只读调用，
+        进程名按 pid 缓存），但别在每帧里调 —— 轮询间隔见 FG_POLL_MS。
+        """
+        return self.foreground_info(own_hwnd)["kind"]
+
+    @staticmethod
+    def _kind_of(exe: str, fullscreen: bool) -> str:
+        """exe 名 + 全屏标志 -> 分类。全屏优先于白名单。"""
+        if fullscreen:
+            return "fullscreen"
+        if exe in FG_IDE:
+            return "ide"
+        if exe in FG_MEDIA:
+            return "media"
+        if exe in FG_CHAT:
+            return "chat"
+        return "other"
+
+
+class ForegroundWatcher(QtCore.QObject):
+    """前台分类（Living Island 的「形态记忆」输入源）。
+
+    两条路：EVENT_SYSTEM_FOREGROUND 钩子拿到切换事件后立刻算一次（正常情况几十毫秒
+    就完成，满足规范「切换前台应用后 500ms 内完成」）；FG_POLL_MS 的定时器只做兜底，
+    防止某些全屏切换不发事件、或钩子装不上。只在分类真的变化时才发 changed。
+    由 ui/living.py 持有并负责 start/stop，本类不自己启动。
+    """
+
+    changed = QtCore.Signal(str)        # ide / media / fullscreen / chat / other
+    _EVENT_SYSTEM_FOREGROUND = 0x0003
+    _WINEVENT_OUTOFCONTEXT = 0x0000
+    _WINEVENT_SKIPOWNPROCESS = 0x0002
+
+    def __init__(self, windows: WindowService, own_hwnd=None, parent=None):
+        super().__init__(parent)
+        self.windows = windows
+        self.own_hwnd = own_hwnd
+        self.kind = "other"
+        self.prev_kind = "other"        # 上一个不同的分类，用于「从 X 切回来」
+        self.info: dict = {"kind": "other", "exe": "", "title": "", "hwnd": 0, "fullscreen": False}
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(FG_POLL_MS)
+        self._timer.timeout.connect(self.poll)
+        self._hook = None
+        self._proc = None
+
+    def _on_event(self, _hook, _event, _hwnd, _id_obj, _id_child, _thread, _ms):
+        self.poll()
+
+    def _install_hook(self):
+        if self._hook or not hasattr(_u32, "SetWinEventHook"):
+            return
+        try:
+            if self._proc is None:
+                self._proc = ctypes.WINFUNCTYPE(W.DWORD, W.DWORD, W.HWND, W.LONG, W.LONG,
+                                                W.DWORD, W.DWORD)(self._on_event)
+            self._hook = _u32.SetWinEventHook(self._EVENT_SYSTEM_FOREGROUND,
+                                              self._EVENT_SYSTEM_FOREGROUND,
+                                              None, self._proc, 0, 0,
+                                              self._WINEVENT_OUTOFCONTEXT | self._WINEVENT_SKIPOWNPROCESS)
+        except Exception:      # noqa: BLE001
+            self._hook = None
+
+    def _remove_hook(self):
+        if not self._hook:
+            return
+        try:
+            _u32.UnhookWinEvent(self._hook)
+        except Exception:      # noqa: BLE001
+            pass
+        self._hook = None
+
+    def start(self):
+        self._install_hook()
+        if not self._timer.isActive():
+            self._timer.start()
+            self.poll()
+
+    def stop(self):
+        self._timer.stop()
+        self._remove_hook()
+
+    def poll(self) -> str:
+        info = self.windows.foreground_info(self.own_hwnd)
+        self.info = info
+        kind = info["kind"]
+        if kind != self.kind:
+            if self.kind != "other":
+                self.prev_kind = self.kind
+            self.kind = kind
+            self.changed.emit(kind)
+        return kind
 
 
 # ======================================================================

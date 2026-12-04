@@ -41,6 +41,15 @@ DEFAULTS: dict = {
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
         "autostart": False,         # 开机自启：启动时按它补写 HKCU\…\Run（设置页开关同步它）
+        "living": {                 # Living Island（docs/requirements/living-island.md）
+            "enabled": True,        # 总开关：关掉后所有活岛效果立即停工、回到原来行为
+            "morph": True,          # 形态记忆：按前台应用变形（细长 / 鼓起 / 细边）
+            "visual": True,         # 活的视觉：专辑主色染色、脉搏、全屏透明
+            "absorb": True,         # 可吞噬：剪贴板吸入与拖出
+            "satellites": True,     # 小卫星：长按分裂出的活胶囊
+            "max_satellites": 3,    # 同时最多几颗小卫星（超出回收最旧；独立于 snip.max_pins）
+            "debug": False,         # 收起态角落显示当前模式与前台分类
+        },
     },
     "hotkeys": {
         "toggle": "Ctrl+Alt+I",

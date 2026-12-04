@@ -32,6 +32,14 @@
 - 在 `island.py` 里直接写 if-else 判断前台窗口或颜色。
 - 修改 `snip/pin.py` 的 `PinWindow` 现有关闭、内存上限和 owner 逻辑。
 
+> **状态：已完成（2026-12-04）**。落地位置：`classify_foreground()` / `foreground_info()` /
+> `ForegroundWatcher`（事件钩子 + 800ms 兜底）在 `services/system.py`；`pulse` / `bulge` / `tint`
+> 在 `ui/shape.py`；`Satellite` / `SatelliteHost` 在 `ui/satellite.py`；状态机在 `ui/living.py`
+> 的 `Living`（`MODE_IDLE` / `MODE_CONTEXT` / `MODE_ABSORBING` / `MODE_SATELLITE`）；
+> OCR 在 `core/ocr.py`，截图工具条「识别并翻译」与 `Actions.ocr_translate()` 共用。
+> 偏差说明：OCR 需要 `winrt-Windows.Media.Ocr` 与 `winrt-Windows.Graphics.Imaging` 两个包
+> （原先仓库未装），已获准加入 `requirements.txt` 与 `packaging/windows-x64-constraints.txt`。
+
 ## 2. 阶段顺序与依赖
 
 必须按以下顺序实现，前一阶段未验收通过不得进入下一阶段。
@@ -59,6 +67,13 @@
 - 切换前台应用后 500ms 内收起态内容与形状切换完成。
 - 染色只影响毛玻璃，文字对比度保持可读。
 - 关闭形态记忆后完全回退到现有行为。
+
+> **状态：已完成（2026-12-04）**。前台分类 → `Living._on_foreground` → `size_mul()` / `wave()`；
+> 专辑主色 → `dominant_color()` + `Living.media_tint()`（只填毛玻璃那层，文字后画）；
+> 细边 → `Living.wants_strip()` + `alpha_mul()`，由 `Island._strip_wanted()` 消费；
+> 鼓起 → `Living.bump()`（两段弹簧，实测峰值 1.17、收敛 1.001）。
+> 与规范的差异：全屏时不再整块隐藏，而是压成细边（`app.py:check_fullscreen()` 里活岛优先）；
+> 想要旧行为把「形态记忆」关掉。
 
 ### 阶段 B：可吞噬交互（2）
 **目标**：拖入内容被岛「吸入」并分发，拖出时「吐」出可独立存在的小卫星。
@@ -91,6 +106,15 @@
 - 拖回岛时小卫星正确融合消失，不残留窗口。
 - 现有截图贴图功能完全不受影响。
 
+> **状态：已完成（2026-12-04）**。落地位置：`ui/absorb.py`（`Absorb`，拖放 / 剪贴板的唯一分发口，
+> 文本→`services/translate.py`、图片→`core/ocr.py`→翻译、路径→`P["home"].add_program()`）；
+> `ui/island.py` 的 `dragEnterEvent/dragMoveEvent/dragLeaveEvent/dropEvent` 只做转交；
+> 吸入视觉在 `island._update_geometry()`（宽 ×0.86、高 ×0.70）与 `_paint_rest()`（内容 ×0.78 + 淡出）；
+> 表情走 `PetFace.flash()`（`EAT_MOODS=("devour","chew")` 随机、`FAIL_MOODS=("confused","spit")` 1.2 s）；
+> 吐出走 `SatelliteHost.spawn()`，拖回融合靠新增的 `SatelliteHost.hit_test`（实测融合后
+> `count == 0` 且无可见顶层窗口）。实测数据：`absorb_progress` 在 24 帧（约 280 ms）内从 0.045
+> 平滑到 0.995；拖入文本后 20 ms 的假翻译即吐出小卫星；非法内容走 `reject()`（2 s 提示 + 表情）。
+> 外部文件拖放按规范排除，仍走系统默认行为。
 ### 阶段 C：小卫星（5）
 **目标**：长按内容可从岛分裂出保持实时更新的小胶囊，拖回即融合。
 
@@ -113,6 +137,23 @@
 - 拖回岛时有融合动画，窗口正确销毁。
 - 超过 3 颗时自动回收最旧的。
 - 可以拖到其他屏幕并正常显示。
+
+> **状态：已完成（2026-12-04）**。长按判定在 `ui/longpress.py`（`LongPress`：400 ms、位移 6 px
+> 内算长按，`release()` 返回本次按下是否已被长按消费，消费掉就不再触发点击）；数据绑定在
+> `ui/feed.py`（`SatelliteFeed`：消息跟 `notify.counts_changed`、股票跟 `stocks.updated`、
+> Agent 复用 `app.py` 里已有的 `agent_count_done` 那一轮扫描、译文是长按当时的快照）；
+> 窗口与上限仍是 `ui/satellite.py`（`SatelliteHost.max_count` 取 `island.living.max_satellites`，
+> 满了先 `recall()` 最旧那颗）；跨屏靠 `_clamp_to_screens()` 按所有屏幕并集夹位置。
+> 长按入口五处：消息/主页历史列表（`HistoryList.row_long`）、股票自选（`StockList.row_long`）、
+> Agent 会话（`AgentList.row_long`）、翻译页译文卡片（`_PinCard.long_pressed`）、以及收起态
+> 直接长按岛本身（`Island.long_press` → 最近一条未读）。
+> 实测：`LongPress` 400 ms 触发、移动取消、消费后 `release()` 为 True；`HistoryList` / `StockList` /
+> `AgentList` 长按均只发 `row_long` 不触发 `picked`，短按仍走点击；消息未读从 3 → 9 时卫星文字
+> 同步变成「9 条未读」；股票 3210.50 → 3222.00 / +1.23% → -0.55% 同步；Agent `active` →
+> `completed` 同步；spawn 5 颗恒为 3 颗且最旧被回收；拖到 `(2000, 900)` 仍可见；`hit_test` 命中
+> 后 `count` 减一且窗口 `isVisible()` 为 False；收起态长按岛能出 `long_press`，展开态不启动定时器。
+> 与规范的差异：`Island.lp_timer` 原先只 `stop()` 从不 `start()`（`_long_press` 是死代码），
+> 本次在收起态 `mousePressEvent` 里补了 `start()`，并保持展开态 / 细边 / 穿透不接管。
 
 ## 3. 配置键（必须同时改三处）
 

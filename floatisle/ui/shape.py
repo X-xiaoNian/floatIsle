@@ -232,3 +232,67 @@ def drip_path(edge: str, line: float, c: float, r: float) -> QtGui.QPainterPath:
     path.cubicTo(m(c - r, f * (1 - K)), m(c - r - f * (1 - K), 0), m(c - r - f, 0))
     path.closeSubpath()
     return path
+
+
+# ---------------- 活岛用的三个纯函数 ----------------
+# 它们只做几何/颜色的纯计算，不改任何既有函数的行为：把返回值喂给 deform(wave=...)、
+# QPainter 的画笔/画刷即可。这样拖拽吸附那条路径（不传 wave）完全不受影响。
+
+def pulse(amount: float, phase: float = 0.0, lobes: int = 2):
+    """脉动：返回一个可传给 deform(wave=...) 的法向位移函数。
+
+    amount: 位移幅度（像素，正数外扩）；phase: 相位（弧度，随时间推进）；
+    lobes: 波瓣数，0 表示整体均匀胀缩，2 是最像呼吸的默认值。
+    返回的函数签名与 deform 的 wave 一致：(px, py, nx, ny) -> float。
+    """
+    a = float(amount)
+    ph = float(phase)
+    n = int(lobes)
+    if abs(a) < 1e-3:
+        return lambda px, py, nx, ny: 0.0
+    if n <= 0:
+        s = math.sin(ph)
+        return lambda px, py, nx, ny: a * s
+
+    def wave(px, py, nx, ny):
+        return a * math.sin(ph + n * math.atan2(ny, nx))
+
+    return wave
+
+
+def bulge(scale: float, half_extent: float, apex: float | None = None, width: float = 2.4):
+    """鼓起：返回一个可传给 deform(wave=...) 的函数，把本体按 scale 放大。
+
+    apex 为 None 时整体均匀鼓起（相当于把半径乘 scale）；给一个方向角（弧度）时
+    只朝那一侧鼓，weight 用余弦的 smooth 衰减，width 越大越集中。
+    新消息那种「短暂鼓起 1.15x 再回弹」用 apex=None 就够。
+    """
+    ext = max(0.0, float(half_extent))
+    amp = (float(scale) - 1.0) * ext
+    if abs(amp) < 0.05:
+        return lambda px, py, nx, ny: 0.0
+    if apex is None:
+        return lambda px, py, nx, ny: amp
+
+    ap = float(apex)
+    wd = max(0.2, float(width))
+
+    def wave(px, py, nx, ny):
+        d = math.cos(math.atan2(ny, nx) - ap)            # 1 = 正对 apex
+        k = smooth(clamp((d + 1.0) * 0.5, 0.0, 1.0)) ** wd
+        return amp * k
+
+    return wave
+
+
+def tint(color: QtGui.QColor, strength: float) -> QtGui.QColor:
+    """染色：把颜色调成可直接叠在毛玻璃上的一层 —— alpha = strength。
+
+    只改 alpha，色相/明度保持原样，所以「文字可读」由调用方决定叠多少层，
+    不会因为染色把底下内容糊掉。strength 会被 clamp 到 0..1。
+    """
+    c = QtGui.QColor(color)
+    a = clamp(float(strength), 0.0, 1.0)
+    c.setAlpha(int(round(255 * a * max(0.0, color.alphaF()))))
+    return c
+

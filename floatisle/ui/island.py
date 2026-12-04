@@ -213,8 +213,9 @@ class Island(QtWidgets.QWidget):
     mode_changed = QtCore.Signal(str)
 
     play_pause_requested = QtCore.Signal()      # 收起态音乐视图的播放 / 暂停键
+    long_press = QtCore.Signal()                # 收起态长按（阶段 C：分裂小卫星）
 
-    def __init__(self, pages: list, peak_fn=None):
+    def __init__(self, pages: list, peak_fn=None, living=None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                          | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.NoDropShadowWindowHint)
         self.setWindowTitle("浮屿 FloatIsle")
@@ -223,6 +224,15 @@ class Island(QtWidgets.QWidget):
         self.setMouseTracking(True)
         self.resize(WIN_W, WIN_H)
         self.peak_fn = peak_fn or (lambda: 0.0)
+
+        # 活岛：唯一允许判断前台窗口的地方（ui/living.py）。这里只读它的出参。
+        self.living = living
+        if living is not None:
+            living.effects_changed.connect(self._kick)
+
+        # 可吞噬（阶段 B）：ui/absorb.py 负责「吞什么、怎么分发」，这里只负责把落点
+        # 判定交出去（accepts_drop / _drop_absorb）。拖拽本身不走 OLE，见 ui/dragghost.py。
+        self.absorb = None
 
         self.backdrop = Backdrop()
         self.compact = CompactView()
@@ -308,7 +318,7 @@ class Island(QtWidgets.QWidget):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._tick)
         self.poll = QtCore.QTimer(self, interval=25, timeout=self._poll_hover)
-        self.lp_timer = QtCore.QTimer(self, singleShot=True, interval=420, timeout=self._long_press)
+        self.lp_timer = QtCore.QTimer(self, singleShot=True, interval=400, timeout=self._long_press)
         self._click_timer = QtCore.QTimer(self, singleShot=True, timeout=self._single_click)
         self._dbl_filter = _BlankDoubleClick(self)
         QtWidgets.QApplication.instance().installEventFilter(self._dbl_filter)
@@ -381,14 +391,24 @@ class Island(QtWidgets.QWidget):
         pg = self.pages[self.stack.currentIndex()]
         return EXP_W, PAD - 2 + NAV_H + 8 + pg.preferred_height() + PAD
 
+    def _strip_wanted(self) -> bool:
+        """是否想压成细边：用户开了「收起时留细边」，或活岛判定前台是全屏视频/会议。"""
+        if self.edge_strip:
+            return True
+        return self.living is not None and self.living.wants_strip()
+
     def target_size(self) -> tuple[float, float]:
         if self.expanded:
             return self.expanded_size()
-        if self.edge_strip and self.mode != "drag":
+        if self._strip_wanted() and self.mode != "drag":
             if self.edge in ("top", "bottom"):
                 return STRIP_LENGTH, STRIP_DEPTH
             return STRIP_DEPTH, STRIP_LENGTH
-        return self.compact.size_hint()
+        w, h = self.compact.size_hint()
+        if self.living is not None and self.mode == "anchored":
+            mw, mh = self.living.size_mul()
+            w, h = w * mw, h * mh
+        return w, h
 
     # ================================================================ 位置固定
     @property
@@ -637,7 +657,9 @@ class Island(QtWidgets.QWidget):
         for s in (self.sw, self.sh, self.content_a, self.compact_a, self.neck_s):
             if not s.rest:
                 return True
-        if not self.expanded and not self._fs_hidden and not self.edge_strip:
+        if self.living is not None and self.living.moving():
+            return True
+        if not self.expanded and not self._fs_hidden and not self._strip_wanted():
             return True                  # 收起态：常态动画（圆角呼吸 + 边缘流光）持续运行
         return False
 
@@ -645,6 +667,8 @@ class Island(QtWidgets.QWidget):
         now = time.perf_counter()
         dt = min(1 / 30, max(1 / 240, now - self._last))
         self._last = now
+        if self.living is not None:
+            self.living.step(dt)
 
         if self.mode == "drag":
             if not (user32.GetAsyncKeyState(0x01) & 0x8000):
@@ -766,9 +790,16 @@ class Island(QtWidgets.QWidget):
                 "left": body.left() - line, "right": line - body.right()}[edge]
 
     def _update_geometry(self, force: bool = False):
-        strip = self.edge_strip and self.mode == "anchored" and not self.expanded
-        w = max(STRIP_DEPTH if self.edge_strip else 40.0, self.sw.x)
-        h = max(STRIP_DEPTH if self.edge_strip else 24.0, self.sh.x)
+        strip = self.mode == "anchored" and not self.expanded and self._strip_wanted()
+        w = max(STRIP_DEPTH if strip else 40.0, self.sw.x)
+        h = max(STRIP_DEPTH if strip else 24.0, self.sh.x)
+        # 吸入：本体朝中心收，像被吸进喉咙（配合 ui/living.py 的 absorb 弹簧）
+        suck = 0.0
+        if self.living is not None and not self.expanded:
+            suck = clamp(self.living.absorb_progress(), 0.0, 1.0)
+            if suck > 0.001 and not strip:
+                w *= 1.0 - 0.14 * suck
+                h *= 1.0 - 0.30 * suck
         vx = vy = 0.0
         squash = 0.0
         if self.mode == "anchored":
@@ -883,7 +914,11 @@ class Island(QtWidgets.QWidget):
         playing_wave = (self.mode == "anchored" and not strip and not self.expanded and self.compact.mode() == "media"
                         and self.compact.playing())
         poking = self.mode == "anchored" and not strip and abs(self.poke.x) > 0.01
-        if speed > 30 or playing_wave or poking:
+        living_wave = None
+        if (self.living is not None and self.mode == "anchored" and not strip
+                and not self.expanded and not poking):
+            living_wave = self.living.wave(min(w, h) / 2 + 12)
+        if speed > 30 or playing_wave or poking or living_wave is not None:
             pts = body_points(lbody, radii, 4.0)
             wave = None
             poke_params = None
@@ -902,6 +937,12 @@ class Island(QtWidgets.QWidget):
                 poke_params = (amp, farv, horiz, u0, sig, near_line, depth)
             else:
                 poke_params = None
+            if living_wave is not None:
+                prev = wave
+
+                def wave(px, py, nx, ny, prev=prev, liv=living_wave):
+                    extra = prev(px, py, nx, ny) if prev else 0.0
+                    return extra + liv(px, py, nx, ny)
             if playing_wave:
                 pk = clamp(self.peak_fn() * 1.5, 0, 1)
                 far = {"top": (0, 1), "bottom": (0, -1), "left": (1, 0), "right": (-1, 0)}[self.edge]
@@ -916,6 +957,7 @@ class Island(QtWidgets.QWidget):
                         return extra
                     u = px if far[0] == 0 else py
                     return extra + pk * 2.4 * wgt * wgt * math.sin(u * 0.09 - tt * 7.0)
+
             pts = deform(pts, lbody.center().x(), lbody.center().y(), vx, vy,
                          min(w, h) / 2 + 12, wave)
             if poke_params is not None:
@@ -1052,7 +1094,9 @@ class Island(QtWidgets.QWidget):
         path = self.path
         if path.isEmpty():
             return
-        if self.edge_strip and not self.expanded and self.mode == "anchored" and min(
+        if self.living is not None:
+            p.setOpacity(clamp(self.living.alpha_mul(), 0.0, 1.0))
+        if self._strip_wanted() and not self.expanded and self.mode == "anchored" and min(
                 self.body.width(), self.body.height()) <= STRIP_DEPTH:
             p.fillPath(path, theme.accent)
             self._bd_prev = None
@@ -1097,6 +1141,11 @@ class Island(QtWidgets.QWidget):
             self._bd_shown = state
         # 3) 色调 + 纵向光泽
         p.fillPath(path, theme.tint_brush(self.body))
+        if self.living is not None:
+            # 媒体主色：只染毛玻璃这一层，文字（compact / 页面内容）后画，不受影响
+            layer = self.living.tint_layer()
+            if layer is not None:
+                p.fillPath(path, layer)
         bb = self.body
         g = QtGui.QLinearGradient(0, bb.top(), 0, bb.bottom())
         g.setColorAt(0, QtGui.QColor(255, 255, 255, 26 if not theme.dark else 14))
@@ -1130,9 +1179,39 @@ class Island(QtWidgets.QWidget):
             self.compact.squash = ((1 + 0.05 * pk, 1 - 0.16 * pk) if horiz else (1 - 0.16 * pk, 1 + 0.05 * pk))
             p.save()
             p.setClipPath(path)               # 内容（含表情）不超出灵动岛
-            self.compact.paint(p, bb, self.compact_a.x, self.peak_fn() if self.compact.mode() == "media" else 0.0)
+            ca = self.compact_a.x
+            if self.living is not None and not self.expanded:
+                # 吸入时内容缩小淡出（280ms 那条动画的「内容」半边）
+                suck = clamp(self.living.absorb_progress(), 0.0, 1.0)
+                if suck > 0.001:
+                    ca *= 1.0 - suck
+                    k = 1.0 - 0.22 * suck
+                    p.translate(bb.center())
+                    p.scale(k, k)
+                    p.translate(-bb.center())
+            self.compact.paint(p, bb, ca, self.peak_fn() if self.compact.mode() == "media" else 0.0)
             p.restore()
         p.end()
+
+    # ================================================================ 拖放（可吞噬）
+    # 拖动不用 QDrag：它走 OLE，落点窗口要注册 IDropTarget，而岛是分层窗口 + 不抢
+    # 焦点，实测拖过去毫无反应。源和落点都在浮屿自己家里，用普通鼠标事件即可
+    # （Qt 按住期间有隐式抓取，鼠标出了窗口也收得到 move / release）。
+    # 壳体这里只当「落点」；发起方在剪贴板行与长按处，见 ui/dragghost.py。
+    def accepts_drop(self, gp: QtCore.QPoint) -> bool:
+        """落点判定：鼠标在岛的本体上（含细边），且活岛开着可吞噬。
+
+        发起拖动的瞬间岛会先收起（见 app.drag_begin），所以这里的「岛」是那颗
+        胶囊，不是展开的整块面板 —— 否则从列表里拖一条出来，随便松手都算落点。
+        """
+        if self.absorb is None or not self.absorb.enabled():
+            return False
+        return self._inside(gp)
+
+    def _drop_absorb(self, payload: dict, gp: QtCore.QPoint) -> bool:
+        if not self.accepts_drop(gp):
+            return False
+        return bool(self.absorb.absorb(payload))
 
     # ================================================================ 鼠标
     def _inside(self, gp: QtCore.QPoint) -> bool:
@@ -1148,6 +1227,11 @@ class Island(QtWidgets.QWidget):
         if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
             self._prev_fg = None
             self.release_focus()
+        # 正拖着小卫星出岛：鼠标一定压在岛上，别让悬停展开把岛撑大（拖到一半岛变形很难受）
+        from . import dragghost
+        if dragghost.busy():
+            self._hover_since = self._out_since = None
+            return
         if self._fs_hidden or self.mode != "anchored":
             self._hover_since = self._out_since = None
             return
@@ -1212,6 +1296,11 @@ class Island(QtWidgets.QWidget):
             return
         if e.button() == Qt.MouseButton.LeftButton:
             self._press = e.position()
+            # 收起态按住不放 → 400ms 后分裂小卫星（展开态与细边态不接管）
+            if (not self.expanded and self.mode == "anchored" and not self.edge_strip
+                    and not self.passthrough()):
+                # 位移超过 4px 会在 mouseMoveEvent 里 stop()，不用另外记起点
+                self.lp_timer.start()
         elif e.button() == Qt.MouseButton.RightButton:
             # 只有「没人认领」的右键才落到这里：列表行（消息 / 自选股）会在自己的
             # mousePressEvent 里 accept 掉右键，否则菜单会在按下瞬间弹出并抢走鼠标，
@@ -1219,6 +1308,12 @@ class Island(QtWidgets.QWidget):
             self.menu_requested.emit(e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
+        # 正拖着小卫星：不进拖动岛本体，也不展开，只把坐标转给拖动会话
+        from . import dragghost
+        sess = dragghost.session()
+        if sess.active():
+            sess.move(e.globalPosition().toPoint())
+            return
         # 按住并移动即开始拖动（不需要长按）；固定时不允许拖动
         if self._press is not None and (e.position() - self._press).manhattanLength() > 4:
             self.lp_timer.stop()
@@ -1233,6 +1328,13 @@ class Island(QtWidgets.QWidget):
 
     def mouseReleaseEvent(self, e):
         self.lp_timer.stop()
+        # 长按拖出的小卫星：松手就是落点
+        from . import dragghost
+        sess = dragghost.session()
+        if sess.active():
+            self._press = None
+            sess.drop(e.globalPosition().toPoint())
+            return
         if self._press is not None and self._on_play_button(e.position()) and self._on_play_button(self._press):
             self._press = None
             self.play_pause_requested.emit()
@@ -1268,7 +1370,18 @@ class Island(QtWidgets.QWidget):
             self.collapse()
 
     def _long_press(self):
-        pass
+        """收起态按住 400ms：从岛里「捏」出一颗小卫星，跟着鼠标走，松手落地。
+
+        内容由 app 决定（它才知道最近一条消息是什么），这里只发信号；拖动会话由
+        app 那条回调起，落点是松手时的鼠标位置，不是岛的锚点 —— 早先直接 spawn 到
+        锚点会让卫星跑到屏幕左上角，用户根本看不见。
+        """
+        if self.expanded or self.mode != "anchored" or self.living is None:
+            return
+        if not self.living.enabled or not self.living.satellites:
+            return
+        self._press = None
+        self.long_press.emit()
 
     # ---------------- 穿透模式 ----------------
     def passthrough(self) -> bool:

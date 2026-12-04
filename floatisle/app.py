@@ -61,6 +61,35 @@ class Actions(QtCore.QObject):
         if rid == self._trans_req and not self.ctx.island.expanded:
             self.ctx.island.activity({"glyph": G.TRANSLATE, "title": "翻译失败", "sub": err}, 4)
 
+    # ---------------- 识别 ----------------
+    def ocr_translate(self, img):
+        """截图工具条与拖入图片共用的那条路：识别 → 翻译。"""
+        from .ui.theme import G
+        from .core import ocr
+        from .core.bg import run_bg
+
+        isl = self.ctx.island
+        if not ocr.available():
+            if isl is not None:
+                isl.activity({"glyph": G.IMAGE, "title": "这台机器没有可用的识别语言"}, 3.0)
+            return
+        if isl is not None:
+            isl.activity({"glyph": G.IMAGE, "title": "识别中…"}, 20)
+
+        def done(text: str):
+            text = (text or "").strip()
+            if not text:
+                if isl is not None:
+                    isl.activity({"glyph": G.IMAGE, "title": "没有识别到文字"}, 2.4)
+                return
+            self.translate_text(text)
+
+        def failed(ex):
+            if isl is not None:
+                isl.activity({"glyph": G.IMAGE, "title": "识别失败", "sub": str(ex)}, 3.0)
+
+        run_bg(ocr.recognize, img, on_done=done, on_error=failed)
+
     # ---------------- 截图 / 贴图 ----------------
     def _snip(self):
         """懒加载：不用截图的用户永远不会导入这个包。"""
@@ -227,6 +256,7 @@ def main():
     from .services.translate import TranslateService
     from .services.weather import WeatherService, weather_glyph
     from .ui.island import Island
+    from .ui.living import Living, apply_living_cfg, dominant_color
     from .ui.pages.home import HomePage, MessagesPage
     from .ui.pages.info import StocksPage, WeatherPage
     from .ui.pages.system import ControlsPage, styled_menu
@@ -283,9 +313,125 @@ def main():
         except Exception:  # noqa: BLE001
             return 0.0
 
-    island = Island(pages, peak_fn=peak)
+    island = Island(pages, peak_fn=peak, living=Living(ctx.windows))
     ctx.island = island
+    ctx.living = island.living
     compact = island.compact
+
+    # ---------------- 可吞噬（阶段 B）：被吞的东西变成小卫星 ----------------
+    from .ui.absorb import Absorb
+    from .ui.feed import SatelliteFeed
+    from .ui.satellite import SatelliteHost
+
+    satellites = SatelliteHost()
+    satellites.max_count = int(getattr(island.living, "max_satellites", 3) or 3)
+    satellites.is_on_island = island._inside     # 拖回岛上就融合
+    ctx.satellites = satellites
+    absorb = Absorb(ctx)
+    absorb.attach(island, island.living, satellites)
+    island.absorb = absorb
+    ctx.absorb = absorb
+    # 阶段 C：长按分裂出来的卫星挂在数据源上，靠现有服务信号换字
+    feed = SatelliteFeed(ctx, satellites, island)
+    feed.attach()
+    ctx.feed = feed
+
+    # ---------------- 拖拽（剪贴板吸入 / 长按拖出小卫星） ----------------
+    # 不用 QDrag：OLE 落到分层窗口上不可靠。这里用普通鼠标事件 + 幽灵，
+    # 落点统一走 on_drop，见 ui/dragghost.py 的模块说明。
+    from .ui import dragghost
+    from .ui.absorb import payload_for_clip
+
+    def drop_satellite(payload: dict, gp: QtCore.QPoint) -> bool:
+        """长按拖出的小卫星：松手处就是落点；落在岛上则收回（融合）。"""
+        carried = (payload or {}).get("carried")
+        if carried is not None:
+            # 这颗是长按当场建好、一路拖过来的（见 pin_latest）：位置已经跟手走完了，
+            # 这里只补两件事 —— 拖回岛上就融合，没拖远就贴到岛下方别被压住。
+            # 绝不能再 spawn 一颗，否则同一条消息会变成两个窗口。
+            anchor = island.mapToGlobal(island.body.center().toPoint())
+            satellites.set_anchor(anchor)
+            moved = dragghost.session().travel > 24
+            if island._inside(gp) and moved:
+                carried.recall(anchor)
+            elif island._inside(gp):
+                # 长按后原地松手：还是要给个能看见的地方，否则「长按没反应」
+                carried.move(satellites.birth_position(carried.size()))
+            return True
+        rows = list(getattr(ctx.notify, "history", None) or [])
+        counts = getattr(ctx.notify, "counts", {}) or {}
+        pick = next((r for r in rows if int(counts.get(str(r.get("kind") or ""), 0) or 0) > 0),
+                    rows[0] if rows else None)
+        if pick is None:
+            island.activity({"glyph": G.PIN, "title": "还没有消息"}, 2.0)
+            return False
+        at = QtCore.QPoint(gp)
+        if island._inside(gp):
+            body = island.body
+            at = island.mapToGlobal(QtCore.QPoint(int(body.center().x()),
+                                                  int(body.bottom()) + 16))
+        sat = feed.spawn_message(pick, at=at)
+        if sat is None:
+            return False
+        satellites.set_anchor(island.mapToGlobal(island.body.center().toPoint()))
+        island.activity({"glyph": G.PIN, "title": "已拖到桌面"}, 1.8)
+        return True
+
+    def drop_absorb(payload: dict, gp: QtCore.QPoint) -> bool:
+        """剪贴板条目拖到岛上：松开处命中岛本体才吞。"""
+        item = (payload or {}).get("item") or {}
+        if not island.accepts_drop(gp):
+            return False
+        plug = payload_for_clip(item)
+        if plug is None:
+            absorb.reject("这条吞不了")
+            return False
+        return bool(absorb.absorb(plug))
+
+    def on_drop(payload: dict, mode: str, gp: QtCore.QPoint) -> bool:
+        if mode == "satellite":
+            return drop_satellite(payload, gp)
+        return drop_absorb(payload, gp)
+
+    def drag_begin():
+        """起手：岛先别收。
+
+        剪贴板页就在展开的岛里，拖出去的那一瞬间如果收起，面板会在手底下消失，
+        用户会以为「拖没了」。落点判定 `_inside()` 在展开态覆盖整块面板，
+        拖回来落在面板上同样算吞（见 island.accepts_drop）。
+        """
+        island.locks.add("pin")
+
+    def drag_finish():
+        island.locks.discard("pin")
+
+    dragghost.session().bind(on_drop=on_drop, on_begin=drag_begin, on_finish=drag_finish)
+
+    def pin_latest():
+        """收起态长按：把那颗卫星**当场拖出来**，松手才落定。
+
+        以前是长按一响就直接 spawn 到锚点，锚点还是 (0,0)，于是卫星跑到左上角、
+        用户根本看不到 —— 看不见的东西也没法「跟着拖」。现在先建出来摆在手边，
+        再交给 DragSession 拖着走，松手处就是最终位置。
+        """
+        rows = list(getattr(ctx.notify, "history", None) or [])
+        counts = getattr(ctx.notify, "counts", {}) or {}
+        pick = next((r for r in rows if int(counts.get(str(r.get("kind") or ""), 0) or 0) > 0),
+                    rows[0] if rows else None)
+        if pick is None:
+            island.activity({"glyph": G.PIN, "title": "还没有消息"}, 2.0)
+            return
+        gp = QtGui.QCursor.pos()
+        sat = feed.spawn_message(pick, at=gp)
+        if sat is None:
+            island.activity({"glyph": G.PIN, "title": "拖不出来"}, 2.0)
+            return
+        satellites.set_anchor(island.mapToGlobal(island.body.center().toPoint()))
+        dragghost.session().start({"kind": "satellite", "carried": True}, mode="satellite",
+                                  carry=sat)
+        dragghost.session().move(gp)
+
+    island.long_press.connect(pin_latest)
 
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
@@ -336,6 +482,9 @@ def main():
     def on_cover(img):
         compact.set_cover(img)
         P["home"].media.set_cover(img)
+        # 活岛：从封面取一个主色给毛玻璃染色（纯本地采样，不引图像库）
+        if island.living is not None:
+            island.living.media_tint(dominant_color(img) if img else None)
         island._kick()
     ctx.media.cover_changed.connect(on_cover)
 
@@ -412,6 +561,9 @@ def main():
             sub = n.get("body") or n.get("sender") or "新消息"
         compact.pet.react("surprise")
         P["home"].pet.face.react("surprise")
+        # 活岛阶段 A：新消息保持当前内容、短暂鼓起 1.15x 后回弹（不改颜色）
+        if island.living is not None:
+            island.living.bump()
         island.activity({"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
                          "title": n.get("name", kind), "sub": sub}, 4.0)
         if P["msg"].active:
@@ -550,6 +702,9 @@ def main():
         island.register_hotkeys()
         P["home"].build_launcher()
         ctx.weather.refresh()
+        if island.living is not None:
+            apply_living_cfg(island.living)
+            satellites.max_count = int(getattr(island.living, "max_satellites", 3) or 3)
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
     ctx.reload_cfg = reload_cfg
@@ -724,8 +879,66 @@ def main():
     if cyc > 0:
         QtCore.QTimer(app, interval=cyc * 1000, timeout=auto_cycle).start()
 
+    # ---------------- 活岛：运行中的 Agent 数量（收起态脉搏数字） ----------------
+    from .services.agent.service import AgentService
+    from .services.agent.model import STATUS_ACTIVE
+
+    pulse_svc = AgentService()
+
+    def agent_count_done(result):
+        sessions = []
+        try:
+            sessions = result.sessions()
+            n = sum(1 for s in sessions if s.status == STATUS_ACTIVE)
+        except Exception:      # noqa: BLE001
+            n = 0
+        if n != compact.agent_count:
+            compact.agent_count = n
+            island._kick()
+        # 挂着的 Agent 卫星顺手换一次状态：复用同一轮扫描，不另开轮询
+        if feed.wanted_agents():
+            feed.update_agents(sessions)
+
+    def poll_agents():
+        living = island.living
+        wanted = feed.wanted_agents()      # 桌面上挂着 Agent 卫星时要一直跟状态
+        if living is None or not living.enabled or (living.context != "ide" and not wanted):
+            # 只在 IDE / 终端在前台、或桌面上有 Agent 卫星时才扫：别的时候省掉整轮 IO
+            if compact.agent_count:
+                compact.agent_count = 0
+                island._kick()
+            return
+        if island.expanded:
+            return                        # 展开时收起态不可见，别白扫
+        try:
+            pulse_svc.refresh(agent_count_done)
+        except Exception:      # noqa: BLE001
+            pass
+
+    agent_timer = QtCore.QTimer(app, interval=max(5, int(cfg.get("agent.refresh_s", 60) or 60)) * 1000,
+                                timeout=poll_agents)
+
+    def sync_debug(*_a):
+        living = island.living
+        if living is None:
+            return
+        text = living.debug_text()
+        if compact.debug_text != text:
+            compact.debug_text = text
+            island._kick()
+    if island.living is not None:
+        island.living.context_changed.connect(lambda _k: poll_agents())
+        island.living.context_changed.connect(sync_debug)
+        island.living.mode_changed.connect(sync_debug)
+
     # ---------------- 全屏时隐藏 ----------------
     def check_fullscreen():
+        # 活岛形态记忆开着时，「全屏」处理成压成 4px 细边（规范阶段 A），不是整块藏起来。
+        # 想要旧行为就把「形态记忆」关掉，或关掉「全屏时隐藏」以外的活岛总开关。
+        living = island.living
+        if living is not None and living.wants_strip():
+            island.set_fullscreen_hidden(False)
+            return
         if not cfg.get("island.hide_fullscreen", True):
             island.set_fullscreen_hidden(False)
             return
@@ -748,10 +961,24 @@ def main():
     if "stock" in island.nav.keys():
         ctx.stocks.start()
     fs_timer.start()
+    agent_timer.start()
+    if island.living is not None:
+        island.living.set_own_hwnd(int(island.winId()))
+        sync_debug()
 
     def shutdown():
         from .core import crash
         crash.note("收到退出请求，开始收尾")
+        try:
+            agent_timer.stop()
+            pulse_svc.close()
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"停止 Agent 计数失败：{e}")
+        try:
+            if island.living is not None:
+                island.living.watcher.stop()
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"停止前台分类失败：{e}")
         try:
             ctx.live.stop(wait=True)
             crash.note("实时字幕已停")

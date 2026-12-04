@@ -11,6 +11,7 @@ from ...core import langs
 from ...core.config import cfg
 from ...live import models as live_models
 from ..anim import clamp
+from ..longpress import LongPress
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Combo, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea,
                        Segmented, TextEdit, hbox, painter, vbox)
@@ -38,6 +39,8 @@ class ClipRow(Hoverable):
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
         self.setMinimumHeight(150)
         self._hot = None
+        self._drag_from: QtCore.QPointF | None = None
+        self._dragging = False
         self.setToolTip("点击复制这条内容")
         # 提示按格给（见 _tip）：整行一句「点击复制 · 置顶 · 图钉 · 删除」挤在一起，
         # 鼠标指到哪个按钮上也看不出那个按钮干嘛。
@@ -88,8 +91,65 @@ class ClipRow(Hoverable):
         if hot != self._hot:
             self._hot = hot
             self.update()
+        # 按住往岛上拖 = 吞掉这条（阶段 B 的「岛内部拖出」）。按钮区不参与，免得误触。
+        if self._dragging:
+            from .. import dragghost
+            dragghost.session().move(e.globalPosition().toPoint())
+            return
+        if hot is None and (e.buttons() & Qt.MouseButton.LeftButton):
+            if self._drag_from is None:
+                self._drag_from = e.position()
+            elif (e.position() - self._drag_from).manhattanLength() > 12:
+                self._drag_from = None
+                self._start_drag(e.globalPosition().toPoint())
+                return
+        else:
+            self._drag_from = None
+
+    def _drag_payload(self) -> dict | None:
+        """拖动载荷：只带剪贴板条目本身，图片到落点再解码，别在起手瞬间读盘。"""
+        kind = str(self.item.get("kind") or "")
+        if kind == "text":
+            text = str(self.item.get("text") or "")
+            if not text.strip():
+                return None
+            return {"kind": "clip", "item": self.item}
+        if kind == "image" and str(self.item.get("image_path") or ""):
+            return {"kind": "clip", "item": self.item}
+        return None
+
+    def _drag_preview(self) -> str:
+        kind = str(self.item.get("kind") or "")
+        if kind == "image":
+            return "图片 · 拖到岛上识别"
+        t = " ".join(str(self.item.get("text") or "").split())
+        return (t if len(t) <= 18 else t[:17] + "…") or "拖到岛上翻译"
+
+    def _start_drag(self, gpos: QtCore.QPoint):
+        """把这条内容拖出去。
+
+        不用 QDrag：它走 OLE，落到分层窗口（岛）上不可靠，实测拖过去毫无反应。
+        改成普通鼠标事件 + 跟着鼠标的幽灵，见 ui/dragghost.py。
+        """
+        from .. import dragghost
+
+        payload = self._drag_payload()
+        if payload is None:
+            return
+        glyph = G.IMAGE if str(self.item.get("kind")) == "image" else G.TRANSLATE
+        self._dragging = dragghost.session().start(
+            payload, self._drag_preview(), mode="absorb", glyph=glyph)
+        if self._dragging:
+            dragghost.session().move(gpos)
 
     def mouseReleaseEvent(self, e):
+        if self._dragging:
+            # 松手 = 落点。落点判定与吞的动作都由 app 的 on_drop 决定。
+            from .. import dragghost
+            self._dragging = False
+            self._drag_from = None
+            dragghost.session().drop(e.globalPosition().toPoint())
+            return
         if e.button() == Qt.MouseButton.LeftButton:
             if self._top_rect().contains(e.position()):
                 self.pin_toggled.emit()
@@ -617,6 +677,38 @@ class WordbookView(QtWidgets.QWidget):
         self.count.setText(f"{len(cards)} 个词")
 
 
+class _PinCard(Card):
+    """译文卡片：按住 400ms 把它分裂成小卫星（活岛阶段 C）。
+
+    卡片里放的是可选中的 QLabel，按下事件会被它吃掉，所以这里给子控件装
+    事件过滤器，长按判定与点选文字互不干扰（移动超过 6px 就自动取消）。
+    """
+
+    long_pressed = QtCore.Signal()
+
+    def __init__(self):
+        super().__init__(radius=16)
+        self._hold = LongPress(self)
+        self._hold.fired.connect(self.long_pressed)
+
+    def watch(self, *widgets):
+        for w in widgets:
+            w.installEventFilter(self)
+        return self
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t == QtCore.QEvent.Type.MouseButtonPress:
+            if e.button() == Qt.MouseButton.LeftButton:
+                self._hold.press(e.position())
+        elif t == QtCore.QEvent.Type.MouseMove:
+            if self._hold.pending():
+                self._hold.move(e.position())
+        elif t == QtCore.QEvent.Type.MouseButtonRelease:
+            self._hold.release()
+        return super().eventFilter(obj, e)
+
+
 class TranslatePage(Page):
     key, glyph, title, height = "trans", G.TRANSLATE, "翻译", 330
 
@@ -633,7 +725,8 @@ class TranslatePage(Page):
         clipb.clicked.connect(lambda: ctx.actions.translate_clipboard(show_page=True))
         self.copy = IconButton(G.COPY, 30, 13, "复制译文")
         self.copy.clicked.connect(self._copy)
-        self.out_card = Card(radius=16)
+        self.out_card = _PinCard()
+        self._pin_src = ""
         self.out = QtWidgets.QLabel()
         self.out.setWordWrap(True)
         self.out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -652,6 +745,8 @@ class TranslatePage(Page):
         self._auto_sentence = ""
         self.out_card.setLayout(vbox(hbox(self.state, None, self.copy),
                                      (sc, 1), spacing=2, margins=(14, 6, 8, 10)))
+        self.out_card.watch(self.out, sc, sc.viewport())
+        self.out_card.long_pressed.connect(self._pin_translation)
         text_w = QtWidgets.QWidget()
         text_w.setLayout(vbox(self.input, hbox(go, clipb, self.add_btn, None, spacing=6),
                               (self.out_card, 1), spacing=8))
@@ -971,7 +1066,19 @@ class TranslatePage(Page):
         if rid == self.req:
             self.out.setText(text)
             self.state.setText("")
+            self._pin_src = self.input.toPlainText().strip()
             self._flush_auto_add(text)
+
+    def _pin_translation(self):
+        """长按译文卡片：把「原文 → 译文」分裂成一颗小卫星。"""
+        out = self.out.text().strip()
+        src = self._pin_src or self.input.toPlainText().strip()
+        feed = getattr(self.ctx, "feed", None)
+        if feed is None or not out or out.startswith("翻译失败"):
+            return
+        feed.spawn_translation(src, out)
+        if self.island is not None:
+            self.island.activity({"glyph": G.PIN, "title": "已分裂到桌面"}, 2.0)
 
     def _fail(self, rid, err):
         if rid == self.req:
