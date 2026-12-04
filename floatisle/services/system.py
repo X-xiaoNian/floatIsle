@@ -960,8 +960,10 @@ class ForegroundWatcher(QtCore.QObject):
             return
         try:
             if self._proc is None:
-                self._proc = ctypes.WINFUNCTYPE(W.DWORD, W.DWORD, W.HWND, W.LONG, W.LONG,
-                                                W.DWORD, W.DWORD)(self._on_event)
+                # WINFUNCTYPE 的第一个参数是返回类型，后面才是入参：
+                # WINEVENTPROC(HWINEVENTHOOK, DWORD event, HWND, LONG, LONG, DWORD, DWORD)
+                self._proc = ctypes.WINFUNCTYPE(None, W.HANDLE, W.DWORD, W.HWND, W.LONG,
+                                                W.LONG, W.DWORD, W.DWORD)(self._on_event)
             self._hook = _u32.SetWinEventHook(self._EVENT_SYSTEM_FOREGROUND,
                                               self._EVENT_SYSTEM_FOREGROUND,
                                               None, self._proc, 0, 0,
