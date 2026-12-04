@@ -35,7 +35,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 - **收起态**：时钟 / 小形象 / 正在播放，滚轮切换
 - **小形象**：发光双眼跟着鼠标看，靠近时随机换表情，按压会被挤歪
 - **极简细边**：收起后只在吸附边留 4 个逻辑像素、96 长，悬停即展开
-- **配色**：深色 / 浅色 / 胭脂撞色 / 晴空渐变，另有一档「跟随背景自动」按身后画面亮度自动换深浅
+- **配色**：十档——跟随背景自动 / 浅色毛玻璃 / 深色毛玻璃 / 胭脂撞色 / 晴空渐变 / 暮光流光 / 极光呼吸 / 珊瑚渐变 / 墨蓝 / 自定义。「跟随背景自动」按身后画面亮度自动换深浅；「暮光流光」「极光呼吸」带轻量动效；「自定义」读 `config.json` 的 `island.custom_palette`，缺键时退回内置默认色板
 
 ### 页面（导航栏九个）
 
@@ -149,8 +149,8 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
   "snip": { "save_dir": "", "max_pins": 3, "auto_copy": true, "trim_after_close": true },
   "apps": { "restore_hotkey": { "qq.exe": "Ctrl+Alt+Z",
                                 "weixin.exe": "Ctrl+Alt+W", "wechat.exe": "Ctrl+Alt+W" } },
-  "island": { "theme": "auto", "expand_mode": "hover", "compact_view": "clock",
-              "position": "free", "autostart": false,
+  "island": { "theme": "auto", "custom_palette": {}, "expand_mode": "hover",
+              "compact_view": "clock", "position": "free", "autostart": false,
               "living": { "enabled": true, "morph": true, "visual": true,
                           "absorb": true, "satellites": true,
                           "max_satellites": 3, "debug": false } },

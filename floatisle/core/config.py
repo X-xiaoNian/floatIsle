@@ -26,7 +26,9 @@ DEFAULTS: dict = {
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
-        "theme": "auto",            # auto / light / dark
+        "theme": "auto",            # auto / light / dark / rouge / sky / twilight / aurora
+                                    # / coral / ink / custom（配色见 ui/theme.py 的 PALETTES）
+        "custom_palette": {},       # theme == "custom" 时的色板覆盖；空 = 用 ui/theme.py 的内置默认
         "hide_fullscreen": False,      # True = 前台全屏（游戏/视频）时隐藏灵动岛
         "hover_expand_ms": 120,
         "collapse_delay_ms": 320,

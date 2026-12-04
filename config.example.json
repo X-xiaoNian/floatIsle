@@ -8,6 +8,7 @@
     "screen_name": "",
     "hidden_pages": [],
     "theme": "auto",
+    "custom_palette": {},
     "hide_fullscreen": false,
     "hover_expand_ms": 120,
     "collapse_delay_ms": 320,

@@ -187,7 +187,7 @@ PALETTES = {
 }
 
 THEME_NAMES = [("auto", "跟随背景自动"), ("light", "浅色毛玻璃"), ("dark", "深色毛玻璃"),
-               ("rouge", "脈脂撞色"), ("sky", "晴空渐变"),
+               ("rouge", "胭脂撞色"), ("sky", "晴空渐变"),
                ("twilight", "暮光流光"), ("aurora", "极光呼吸"),
                ("coral", "珊瑚渐变"), ("ink", "墨蓝"),
                ("custom", "自定义")]

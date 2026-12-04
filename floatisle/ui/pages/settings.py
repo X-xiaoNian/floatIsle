@@ -24,7 +24,15 @@ from .base import Page
 
 Qt = QtCore.Qt
 
-SHORT_THEME = {"auto": "跟随", "light": "浅色", "dark": "深色", "rouge": "胭脂", "sky": "晴空"}
+# 设置页右列只有 240 px，主题又越加越多，所以这一项用下拉框而不是分段条：
+# 分段条每格 = 240 / 项数，10 项时只剩 24 px，任何中文标签都会溢出压字。
+# 短名只用于下拉框显示；右键菜单用的是 THEME_NAMES 里的完整名。
+SHORT_THEME = {
+    "auto": "跟随背景", "light": "浅色毛玻璃", "dark": "深色毛玻璃",
+    "rouge": "胭脂撞色", "sky": "晴空渐变",
+    "twilight": "暮光流光", "aurora": "极光呼吸",
+    "coral": "珊瑚渐变", "ink": "墨蓝", "custom": "自定义",
+}
 
 # 状态栏提示用，键 → 中文名（不在这里的键退回键名末段）
 KEY_NAMES = {
@@ -497,7 +505,7 @@ class SettingsPage(Page):
 
         t = self._card(
             "主题",
-            Row("配色", self._choice("island.theme", themes, theme.set_mode),
+            Row("配色", self._combo("island.theme", themes, theme.set_mode),
                 "跟随 = 按身后画面亮度自动换深浅"),
             Row("展开方式", self._choice(
                 "island.expand_mode",
