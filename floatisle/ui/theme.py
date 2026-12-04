@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""主题：浅色 / 深色毛玻璃配色、字体、图标码位。auto 模式按身后画面亮度自动切换。"""
+"""主题：浅色 / 深色毛玻璃配色、字体、图标码位。auto 模式按身后画面亮度自动切换。
+
+支持自定义主题：mode == "custom" 时从 cfg.get("island.custom_palette") 加载色板。
+"""
 from __future__ import annotations
 
 from PySide6 import QtCore, QtGui
@@ -139,7 +142,7 @@ PALETTES = {
         "rim1": (255, 255, 255, 200), "rim2": (255, 255, 255, 60), "outline": (0, 0, 0, 40),
         "menu": ("rgba(248,248,250,245)", "#14161c", "rgba(0,0,0,18)"),
     },
-    # 胭脂撞色：墨黑玻璃 + 胭脂粉 FF7CA2 强调色，正文白色
+    # 脈脂撞色：墨黑玻璃 + 脈脂粉 FF7CA2 强调色，正文白色
     "rouge": {
         "dark": True, "text": (255, 255, 255), "t2": 0.70, "t3": 0.50,
         "tint": (0, 0, 0, 205), "card": (255, 255, 255, 24), "hover": (255, 255, 255, 34),
@@ -158,10 +161,90 @@ PALETTES = {
         "rim1": (255, 255, 255, 210), "rim2": (255, 255, 255, 70), "outline": (12, 32, 56, 60),
         "menu": ("rgba(247,239,225,248)", "#0c2038", "rgba(50,171,253,70)"),
     },
+    # 暮光渐变：深紫罗兰 → 暖橙红
+    "twilight": {
+        "dark": True, "text": (255, 248, 240), "t2": 0.72, "t3": 0.48,
+        "tint": (72, 38, 120, 210), "tint2": (180, 80, 60, 200),
+        "card": (255, 255, 255, 28), "hover": (255, 255, 255, 36),
+        "pill": (255, 200, 160, 220), "pill_fg": "#1a1020", "track": (255, 255, 255, 36),
+        "fill": (255, 255, 255, 235),
+        "on": "#e8a0c0", "up": "#ff6b6b", "down": "#6ee7b7",
+        "rim1": (255, 200, 180, 100), "rim2": (255, 140, 100, 40), "outline": (0, 0, 0, 120),
+        "menu": ("rgba(28,16,40,245)", "white", "rgba(232,160,192,80)"),
+    },
+    # 极光渐变：青绿 → 浅紫
+    "aurora": {
+        "dark": False, "text": (12, 36, 48), "t2": 0.76, "t3": 0.58,
+        "tint": (64, 200, 180, 200), "tint2": (180, 160, 230, 210),
+        "card": (255, 255, 255, 110), "hover": (255, 255, 255, 130),
+        "pill": (255, 255, 255, 200), "track": (12, 36, 48, 34), "fill": (255, 255, 255, 250),
+        "on": "#0d9488", "up": "#ef4444", "down": "#10b981",
+        "rim1": (255, 255, 255, 200), "rim2": (255, 255, 255, 60), "outline": (12, 36, 48, 50),
+        "menu": ("rgba(240,248,250,248)", "#0c2430", "rgba(64,200,180,70)"),
+    },
+    # 珊瑚渐变：珊瑚粉 → 浅金
+    "coral": {
+        "dark": False, "text": (40, 24, 20), "t2": 0.75, "t3": 0.55,
+        "tint": (255, 140, 120, 200), "tint2": (255, 220, 180, 210),
+        "card": (255, 255, 255, 120), "hover": (255, 255, 255, 140),
+        "pill": (255, 255, 255, 210), "track": (40, 24, 20, 34), "fill": (255, 255, 255, 250),
+        "on": "#e11d48", "up": "#dc2626", "down": "#059669",
+        "rim1": (255, 255, 255, 200), "rim2": (255, 255, 255, 70), "outline": (40, 24, 20, 45),
+        "menu": ("rgba(255,248,245,248)", "#281810", "rgba(255,140,120,70)"),
+    },
+    # 墨蓝：深墨蓝纯色，对比强
+    "ink": {
+        "dark": True, "text": (230, 235, 245), "t2": 0.68, "t3": 0.46,
+        "tint": (16, 28, 48, 200), "card": (255, 255, 255, 22), "hover": (255, 255, 255, 30),
+        "pill": (100, 160, 255, 180), "track": (255, 255, 255, 34), "fill": (255, 255, 255, 235),
+        "on": "#60a5fa", "up": "#f87171", "down": "#34d399",
+        "rim1": (160, 190, 255, 80), "rim2": (100, 140, 220, 30), "outline": (0, 0, 0, 100),
+        "menu": ("rgba(12,18,32,245)", "white", "rgba(96,165,250,60)"),
+    },
 }
 
 THEME_NAMES = [("auto", "跟随背景自动"), ("light", "浅色毛玻璃"), ("dark", "深色毛玻璃"),
-               ("rouge", "胭脂撞色"), ("sky", "晴空渐变")]
+               ("rouge", "脈脂撞色"), ("sky", "晴空渐变"),
+               ("twilight", "暮光渐变"), ("aurora", "极光渐变"),
+               ("coral", "珊瑚渐变"), ("ink", "墨蓝"),
+               ("custom", "自定义")]
+
+
+def default_custom_palette() -> dict:
+    """自定义主题的默认色板（基于晴空，方便从渐变开始调）。"""
+    return {
+        "dark": False,
+        "text": [12, 32, 56],
+        "t2": 0.78, "t3": 0.60,
+        "tint": [50, 171, 253, 215],
+        "tint2": [247, 239, 225, 230],
+        "card": [255, 255, 255, 105],
+        "hover": [255, 255, 255, 120],
+        "pill": [255, 255, 255, 190],
+        "track": [12, 32, 56, 34],
+        "fill": [255, 255, 255, 250],
+        "on": "#1667c9",
+        "up": "#d42c25", "down": "#06805a",
+        "rim1": [255, 255, 255, 210],
+        "rim2": [255, 255, 255, 70],
+        "outline": [12, 32, 56, 60],
+        "menu": ["rgba(247,239,225,248)", "#0c2038", "rgba(50,171,253,70)"],
+    }
+
+
+def load_custom_palette() -> dict:
+    """从配置加载自定义色板；缺失或格式不对时回退到默认。"""
+    from ..core.config import cfg
+    raw = cfg.get("island.custom_palette")
+    if not isinstance(raw, dict):
+        return default_custom_palette()
+    base = default_custom_palette()
+    base.update(raw)
+    # 保证关键字段存在
+    for k in ("tint", "text", "on"):
+        if k not in base:
+            return default_custom_palette()
+    return base
 
 
 class Theme(QtCore.QObject):
@@ -172,7 +255,7 @@ class Theme(QtCore.QObject):
         self.mode = mode
         self._lum = 0.5
         self.pal_name = None
-        self._apply(mode if mode in PALETTES else "dark")
+        self._apply(mode if mode in PALETTES or mode == "custom" else "dark")
 
     # --- 自动切换（带滞回，避免在中间亮度来回跳） ---
     def feed_luminance(self, lum: float):
@@ -202,20 +285,37 @@ class Theme(QtCore.QObject):
 
     def set_mode(self, mode: str):
         self.mode = mode
-        pal = mode if mode in PALETTES else ("dark" if self.dark else "light")
-        self._apply(pal)
+        if mode == "custom":
+            self._apply("custom")
+        else:
+            pal = mode if mode in PALETTES else ("dark" if self.dark else "light")
+            self._apply(pal)
+
+    def reload_custom(self):
+        """自定义色板改变后重新加载并应用（如果当前是 custom 模式）。"""
+        if self.mode == "custom" or self.pal_name == "custom":
+            self._apply("custom")
 
     def _apply(self, pal: str):
         changed = pal != getattr(self, "pal_name", None)
         self.pal_name = pal
-        self.pal = PALETTES[pal]
-        self.dark = self.pal["dark"]
-        if changed:
+        if pal == "custom":
+            self.pal = load_custom_palette()
+        else:
+            self.pal = PALETTES.get(pal, PALETTES["dark"])
+        self.dark = bool(self.pal.get("dark", True))
+        if changed or pal == "custom":
             self.changed.emit()
 
     # --- 颜色（按当前主题的色板） ---
     def _c(self, key: str, a: float = 1.0) -> QtGui.QColor:
-        c = QtGui.QColor(*self.pal[key]) if isinstance(self.pal[key], tuple) else QtGui.QColor(self.pal[key])
+        val = self.pal.get(key)
+        if val is None:
+            return QtGui.QColor(128, 128, 128)
+        if isinstance(val, (list, tuple)) and len(val) >= 3:
+            c = QtGui.QColor(*val[:4]) if len(val) >= 4 else QtGui.QColor(*val[:3])
+        else:
+            c = QtGui.QColor(str(val))
         c.setAlphaF(max(0.0, min(1.0, c.alphaF() * a)))
         return c
 
@@ -223,10 +323,10 @@ class Theme(QtCore.QObject):
         return self._c("text", a)
 
     def text2(self, a: float = 1.0) -> QtGui.QColor:
-        return self._c("text", self.pal["t2"] * a)
+        return self._c("text", self.pal.get("t2", 0.7) * a)
 
     def text3(self, a: float = 1.0) -> QtGui.QColor:
-        return self._c("text", self.pal["t3"] * a)
+        return self._c("text", self.pal.get("t3", 0.5) * a)
 
     def tint(self) -> QtGui.QColor:
         return self._c("tint")
@@ -238,7 +338,7 @@ class Theme(QtCore.QObject):
             return QtGui.QBrush(self.tint())
         g = QtGui.QLinearGradient(rect.left(), rect.top(), rect.right() * 0.25 + rect.left() * 0.75, rect.bottom())
         g.setColorAt(0, self._c("tint"))
-        g.setColorAt(1, QtGui.QColor(*g2))
+        g.setColorAt(1, QtGui.QColor(*g2) if isinstance(g2, (list, tuple)) else QtGui.QColor(str(g2)))
         return QtGui.QBrush(g)
 
     def card(self, a: float = 1.0) -> QtGui.QColor:
@@ -295,7 +395,10 @@ class Theme(QtCore.QObject):
         return self._c("outline")
 
     def menu_qss(self) -> tuple[str, str, str]:
-        return self.pal["menu"]
+        m = self.pal.get("menu")
+        if isinstance(m, (list, tuple)) and len(m) >= 3:
+            return tuple(m[:3])
+        return ("rgba(36,36,40,240)", "white", "rgba(255,255,255,40)")
 
     def menu_bg(self) -> QtGui.QColor:
         """菜单 / 弹层底色（不透明的 QColor）。
