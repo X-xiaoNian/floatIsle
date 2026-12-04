@@ -117,7 +117,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 329 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 368 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -247,7 +247,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 329 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 368 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -344,7 +344,7 @@ cd D:\wisland-src
 
 ## 8. 维护文档里的截图
 
-`docs/` 下 18 张图全部是**真机截的**（`expressions.png` 除外，是离屏直绘）。程序改了外观就要重拍，否则 README 会骗人——上一版 README 的图中导航栏只有 8 个图标，而代码里早就是 9 个。
+`docs/` 下 19 张图全部是**真机截的**（`expressions.png` 除外，是离屏直绘）。程序改了外观就要重拍，否则 README 会骗人——上一版 README 的图中导航栏只有 8 个图标，而代码里早就是 9 个。
 
 ### 为什么不能用常规截图
 
@@ -369,6 +369,7 @@ cd D:\wisland-src
 | `home.png` | 主页，晴空配色 | 悬停截图 |
 | `theme_sky/light/dark/rouge.png` | 四套配色下的主页 | 悬停截图 |
 | `stocks.png` `weather.png` `messages.png` `clipboard.png` `translate.png` `usage.png` `settings.png` `settings_dark.png` | 各页面 | 悬停截图，`island.last_tab` 指定页面 |
+| `settings_custom.png` | 设置页「自定义渐变」编辑区 | 同上，`island.theme` 设 `custom` + 手写 `island.custom_palette` 两端色 |
 | `subtitles.png` | 实时字幕有内容的状态 | 包装进程 + monkeypatch 喂演示台词 |
 | `compact_clock/pet/music.png` | 三种收起态 | 光标甩到右下角保持收起 |
 | `expressions.png` | 12 种表情 × 深浅两套 | 离屏直绘，弹簧先跑到稳态 |

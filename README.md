@@ -35,7 +35,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 - **收起态**：时钟 / 小形象 / 正在播放，滚轮切换
 - **小形象**：发光双眼跟着鼠标看，靠近时随机换表情，按压会被挤歪
 - **极简细边**：收起后只在吸附边留 4 个逻辑像素、96 长，悬停即展开
-- **配色**：十档——跟随背景自动 / 浅色毛玻璃 / 深色毛玻璃 / 胭脂撞色 / 晴空渐变 / 暮光流光 / 极光呼吸 / 珊瑚渐变 / 墨蓝 / 自定义。「跟随背景自动」按身后画面亮度自动换深浅；「暮光流光」「极光呼吸」带轻量动效；「自定义」读 `config.json` 的 `island.custom_palette`，缺键时退回内置默认色板
+- **配色**：十档——跟随背景自动 / 浅色毛玻璃 / 深色毛玻璃 / 胭脂撞色 / 晴空渐变 / 暮光流光 / 极光呼吸 / 珊瑚渐变 / 墨蓝 / 自定义。「跟随背景自动」按身后画面亮度自动换深浅；「暮光流光」「极光呼吸」带轻量动效。选「自定义」后设置页会展开一块编辑区：两个色块点开是取色器（带 Alpha），分别定胶囊毛玻璃的渐变起点与终点，右滑杆调两端通透度，「从预设起步」可把上面四档渐变之一抓来当起点（下拉会跟着当前渐变回填，手改过就显示「自定义」），「恢复默认」清空回到内置色板；改完立刻生效，值存在 `config.json` 的 `island.custom_palette`（只写你改过的那几项，缺键退回内置默认；文字与卡片深浅按渐变整体亮度自动配）
 
 ### 页面（导航栏九个）
 
@@ -75,7 +75,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 导航栏最右边那个齿轮，或右键菜单最上面的「设置…」。三组：
 
-- **外观**：主题、展开方式、收起态、自动轮换、位置固定（滑块，同自动轮换那组）、全屏时隐藏、出现在截图里、鼠标穿透、收起时留细边、活岛效果（总开关 + 形态记忆 / 活视觉 / 可吞噬 / 小卫星 / 调试角标）
+- **外观**：主题、自定义渐变（选「自定义」时展开：渐变起点 / 终点色块 + 通透度滑杆 + 从预设起步 + 恢复默认）、展开方式、收起态、自动轮换、位置固定（滑块，同自动轮换那组）、全屏时隐藏、出现在截图里、鼠标穿透、收起时留细边、活岛效果（总开关 + 形态记忆 / 活视觉 / 可吞噬 / 小卫星 / 调试角标）
 - **服务**：翻译服务商与密钥（选 DeepSeek 还是有道之后，下面的密钥输入区会跟着翻到对应那一页）、翻译方向与识别模型、天气（城市 / OpenWeather Key / 刷新间隔）、邮件账户、飞书（App ID / App Secret / 授权 / 检查间隔 / 跳过我发的 / 网页版兜底地址）
 - **高级**：热键、截图（保存目录 / 贴图上限 / Enter 复制 / 截完释放内存）、手感（悬停延迟 / 收起延迟 / 毛玻璃帧率默认 12，越高越顺滑也越费电 / 剪贴板上限）、开机自启、重新加载配置、崩溃记录（打标记 / 打开日志目录）
 
@@ -149,7 +149,9 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
   "snip": { "save_dir": "", "max_pins": 3, "auto_copy": true, "trim_after_close": true },
   "apps": { "restore_hotkey": { "qq.exe": "Ctrl+Alt+Z",
                                 "weixin.exe": "Ctrl+Alt+W", "wechat.exe": "Ctrl+Alt+W" } },
-  "island": { "theme": "auto", "custom_palette": {}, "expand_mode": "hover",
+  "island": { "theme": "auto", "expand_mode": "hover",
+              "custom_palette": { "tint": [50, 171, 253, 215],
+                                  "tint2": [247, 239, 225, 230] },
               "compact_view": "clock", "position": "free", "autostart": false,
               "living": { "enabled": true, "morph": true, "visual": true,
                           "absorb": true, "satellites": true,
@@ -296,6 +298,9 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 <p align="center">
 <img src="docs/settings.png" width="400">
 <img src="docs/settings_dark.png" width="400">
+</p>
+<p align="center">
+<img src="docs/settings_custom.png" width="440">
 </p>
 
 ---
