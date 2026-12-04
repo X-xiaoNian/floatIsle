@@ -5,15 +5,20 @@
 `floatisle.services.agent.service.AgentService` 提供，本模块不认任何文件格式，
 也不 import `providers`（这样测试能用假 Service，不碰真实用户目录）。
 
-版面分两段：
+版面按仪表盘组织，从上到下三块：
 
-    数据概览   四格统计（总会话 / 运行中 / 空闲 / 已完成，各带英文副标）+ Provider 分布条形图
-    会话监控   搜索 + Provider 胶囊 + 排序，下面是「列表 ⇄ 详情」双栏
+    概览   四张等高 KPI 卡（总会话 / 运行中 / 空闲 / 已完成，数字 26 px 放大，
+           运行中绿、空闲灰、已完成蓝）+ 一张 Provider 分布卡（一条堆叠条 + 一行图例）
+    工具行 搜索框 + Provider 胶囊 + 排序，压成一行，不单独占一条
+    主体   会话卡片列表（紧凑两行，行高 52）；点开某条才把详情从右侧展开
 
 尺寸是量出来的，不是拍的：岛的展开宽度固定 640、内边距各 12，所以页面拿到的
-可用宽度是 **616**；高度由 `AgentPage.height`（620）决定，扣掉两段标题、
-概览卡和工具行之后，双栏主体剩 **约 290**。详情面板的纵向预算按 290 排的，
-更窄时（窗口变矮 / 出现错误行）靠 `limit` 裁剪，宁可少显示一行也不重叠。
+可用宽度是 **616**；高度由 `AgentPage.height`（620）决定。扣掉标题、KPI 卡、
+分布卡与工具行之后，列表主体剩 **约 333**，紧凑行高下能放 6 行；详情展开后
+列表收到 344，仍然够放下标题与「项目 / 末级目录」。
+
+详情默认不展开 —— 一直挂着会把列表压到 344，一屏只剩四行，像功能列表而不是
+仪表盘。点一行才滑出，右上角一个小叉收回；窄宽度（< 520）无论开没开都收起。
 
 四块视觉单元（`_StatusPill` / `_Chips` / `_Overview` / `AgentList` / `AgentDetail`）
 都继承 `Themed`，颜色一律走 `theme` 的取色 API，五套主题自动跟随，没有一处硬编码色值。
@@ -54,28 +59,37 @@ _PROVIDERS: tuple[tuple[str, str], ...] = (
 
 _SORTS = ("最近活动", "名称")
 
-# 会话卡片：一张卡三行（标题 / 来源 · 项目 / 目录 + 时间），行高含卡间距
-_ROW_H = 74.0
+# 复制图标：`G.COPY`（\uE8C8）在 Segoe Fluent Icons 里画出来是个手机，不是复制。
+# 剪贴板字形（\uE77F）语义对、形状也像，直接借 `G.CLIP`，不去动全局图标表。
+_ICON_COPY = G.CLIP
+
+# 会话卡片：紧凑两行（标题 + 徽标 / 来源 · 项目末级 + 时间），行高含卡间距。
+# 早期是三行 74，一屏只放得下四条，看着像功能列表；两行 54 之后同高度能放 6 条。
+_ROW_H = 54.0
 _CARD_PAD = 12.0
 
-# 数据概览：四格统计裸放在背景上（中文标签 / 数值 / 英文副标三行，整格居中），
-# 只有 Provider 分布包一张描边卡（照设计稿）。
-# 三行文字占 47；一条分布 = 14 文字 + 5 间隙 + 5 进度条，行距 32 → 两种颜色
-# 之间隔 8（早期行距 26，进度条几乎贴着下一行名称，看着很挤）。
-_OV_TILE = 44.0
-_OV_GAP = 10.0
-_OV_CARD_PAD = 6.0
-_OV_HEAD = 13.0
-_OV_ROW = 30.0
-_OV_BAR = 5.0
-_OV_R = 12.0
+# 概览：四张等高 KPI 卡 + 一张 Provider 分布卡。
+# KPI 卡内部三行：标签 13 / 数字 26 px 占 33 / 英文副标 11，上下各留 10。
+# 78 是这三行不打架的最小高度 —— 早先 66 时数字的基线正压在副标上。
+_KPI_H = 78.0
+_KPI_GAP = 10.0
+_KPI_R = 11.0
+_KPI_PAD = 11.0
+# 分布卡：一行标题 + 一条 7 px 堆叠条 + 一行图例，总高 58（早期是两行进度条 140）
+_DIST_H = 58.0
+_DIST_R = 12.0
+_DIST_PAD = 12.0
+_OV_GAP = 8.0
 
-# 详情面板：信息行 12，Token 网格一格 23。这组数字是量出来的：双栏主体只有
-# 约 289 高，扣掉底部两个按钮（55）与内边距后信息区剩约 217，正好够
+# 详情面板：信息行 13.5，Token 网格一格 26。这组数字是量出来的：双栏主体约
+# 330 高，扣掉底部两个按钮（55）与内边距后信息区剩约 250，正好够
 # 「2×2 格子 + Total + 会话信息 4 行」；工作目录挂在「项目」行尾，不单独占行。
-_ROW_STEP = 12.0
-_CELL_H = 23.0
+_ROW_STEP = 13.5
+_CELL_H = 26.0
 _CELL_GAP = 3.0
+# 详情面板宽度：262 是「Input / Output 两列 + Cache Read / Cache Write 两列」
+# 都不省略的下限；窄栏展开时改用整块宽度（见 AgentPage._layout_body）。
+_DETAIL_W = 262.0
 
 # 卡片选中态：强调色淡底（透明 30/255 ≈ 设计稿的 8% 蓝），配 1.2 px 描边
 _SEL_ALPHA = 30
@@ -164,6 +178,45 @@ def _pill(p, rect: QRectF, text: str, color: QtGui.QColor, font, alpha: int = 38
     p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
 
+def _shadow(p, rect: QRectF, radius: float) -> None:
+    """卡片投影：两层极淡的黑色圆角环，只落在卡片**外面**。
+
+    岛本身是分层窗口上的毛玻璃，这里画不出真正的高斯模糊；两层错位的淡黑已经
+    足够让卡片「浮」起来一点。
+
+    关键是用奇偶填充把卡片内部挖空 —— 早先直接铺两个实心圆角块，深色主题下
+    黑压黑看不出来，浅色主题上整张卡片会被糊成灰饼（白 30% 盖在 20% 黑上，
+    实测卡片底色从 #f4f6f8 掉到 #d3d4d7）。
+    """
+    layers = ((2.5, 34, 18), (1.2, 20, 11)) if theme.dark else ((2.5, 26, 14), (1.2, 13, 8))
+    p.setPen(Qt.PenStyle.NoPen)
+    for dy, a1, a2 in layers:
+        for off, alpha in ((dy, a1), (dy + 1.0, a2)):
+            path = QtGui.QPainterPath()
+            path.setFillRule(Qt.FillRule.OddEvenFill)
+            path.addRoundedRect(rect.translated(0, off), radius, radius)
+            path.addRoundedRect(rect, radius, radius)
+            p.setBrush(QtGui.QColor(0, 0, 0, alpha))
+            p.drawPath(path)
+
+
+def _brief_path(s: AgentSession) -> str:
+    """列表卡片里的路径：只给「项目 / 末级目录」。
+
+    616 宽里左栏只有 344，一条 `D:\\wisland-src\\floatisle\\ui\\pages` 会被省略号
+    吃掉尾巴 —— 尾巴正是唯一有信息量的部分。完整路径放在详情面板和悬停提示里。
+    """
+    full = (s.working_directory or "").replace("\\", "/")
+    parts = [p for p in full.split("/") if p and p != "~"]
+    leaf = parts[-1] if parts else ""
+    if not leaf:
+        return s.project_path or "—"
+    project = s.project_path or (parts[-2] if len(parts) > 1 else "")
+    if project and project != leaf:
+        return f"{project} / {leaf}"
+    return leaf
+
+
 def _haystack(s: AgentSession) -> str:
     return " ".join((s.title, s.project_path, s.working_directory, s.model)).lower()
 
@@ -186,13 +239,13 @@ def _project_of(s: AgentSession) -> str:
 
 
 def _usage_text(n: int | None) -> str:
-    """Token 数值：五位数以下加千分位（设计稿写 8,200 而不是 8200），再大才转 K/M。
+    """Token 数值：六位数以内加千分位（设计稿写 8,200 / 12,800 而不是 8.2K），再大才转 M。
 
     `None` 一律破折号 —— 拿不到就是拿不到，补 0 会让人以为这轮没消耗。
     """
     if n is None:
         return "—"
-    if abs(n) < 10_000:
+    if abs(n) < 1_000_000:
         return f"{n:,}"
     return fmt_tokens(n)
 
@@ -391,12 +444,16 @@ class _SortButton(QtWidgets.QWidget, Themed):
 
 
 class _Overview(QtWidgets.QWidget, Themed):
-    """数据概览：四格统计 + Provider 分布条形图。
+    """数据概览：四张等高 KPI 卡 + 一张 Provider 分布卡。
 
-    四格统计裸放在背景上（设计稿就是这么排的），一格三行「中文标签 / 数值 /
-    英文副标」，三行都按格子中线居中；只有分布图包一张描边卡。
-    高度随 Provider 条数变（1 条 128 / 2 条 158），由 `set_data` 自己算好再
-    `setFixedHeight`。不这样做的话，两条分布和零条分布会占一样高，中间白一块。
+    KPI 卡是本轮改版的重点：数字从 20 px 抬到 26 px、给足内边距、下面垫一层
+    淡投影 —— 一屏扫过去先看到「28」而不是「28 个会话」这种脚注排版。
+    四格颜色分别是 总=正文 / 运行中=绿 / 空闲=中性灰 / 已完成=强调蓝，
+    一眼能把「活跃 vs 停摆」分开。
+
+    分布卡从「每个 Provider 一行进度条」（两行共 140 高）压成「一条横向堆叠条 +
+    一行图例」（58 高）。条子本身按占比切段，图例里给圆点 / 名称 / 条数 / 占比，
+    信息一个不少，纵向省出 82 px 正好还给列表。
     """
 
     _STATS = (("总会话", "全部会话"), ("运行中", "Active"),
@@ -421,116 +478,141 @@ class _Overview(QtWidgets.QWidget, Themed):
             self.setFixedHeight(want)
         self.update()
 
+    def _stat_colors(self) -> tuple:
+        # 运行中绿、空闲灰、已完成蓝。总不用语义色，免得四个数都彩色反而没有主次
+        return (theme.text(), theme.down(), theme.text2(), theme.accent)
+
     def paintEvent(self, e):
         p = painter(self)
         card = QRectF(self.rect())
+        room = card.width()
 
-        left = 0.0
-        right = card.width() - 1.0
-        room = right - left
-        y = card.top()
-
-        # ── 四格统计：标签 / 数值 / 英文副标，整格水平居中。
-        #    设计稿里这四格是裸在背景上的，只有下面的分布图才包卡片，照抄。
-        col = room / 4.0
-        # 「运行中」用绿：和列表 / 详情里 Active 胶囊同一套语义色，扫一眼就能对上
-        colors = (theme.text(), theme.down(), theme.text(), theme.text())
-        label_font = ui_font(10.5)
-        value_font = ui_font(20, W.DemiBold, num=True)
+        # ── 四张 KPI 卡：等高、等宽、间距 10，各自一层淡投影
+        gap = _KPI_GAP
+        col = (room - gap * 3) / 4.0
+        colors = self._stat_colors()
+        sub_font = ui_font(9.5)
         for i, (val, (name, sub)) in enumerate(zip(self.counts, self._STATS)):
-            x = left + i * col
-            p.setFont(label_font)
+            box = QRectF(i * (col + gap), 0.0, col, _KPI_H)
+            _shadow(p, box.adjusted(1.0, 0.0, -1.0, -2.0), _KPI_R)
+            p.setPen(QtGui.QPen(theme.outline(), 1))
+            p.setBrush(theme.card(0.62 if theme.dark else 0.5))
+            p.drawRoundedRect(box, _KPI_R, _KPI_R)
+
+            left = box.left() + _KPI_PAD
+            right = box.right() - _KPI_PAD
+            inner = right - left
+
+            # 顶部：一个语义色小圆点 + 标签，让颜色和名字绑在一起（颜色不只在数字上）
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(colors[i])
+            p.drawEllipse(QRectF(left, box.top() + 11.0, 5.0, 5.0))
+            p.setFont(ui_font(10))
             p.setPen(theme.text3())
-            p.drawText(QRectF(x, y, col, 13),
-                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, name)
-            p.setFont(value_font)
+            p.drawText(QRectF(left + 9.0, box.top() + 7.0, inner - 9.0, 13),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+
+            # 中部：放大后的数字。单行 26 px 占 33 高，基线压在卡片中下
+            p.setFont(ui_font(26, W.DemiBold, num=True))
             p.setPen(colors[i])
-            p.drawText(QRectF(x, y + 11.0, col, 23),
-                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, str(val))
-            p.setFont(label_font)
-            p.setPen(theme.text3(0.72))
-            p.drawText(QRectF(x, y + 34.0, col, 12),
-                       Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, sub)
-        y += _OV_TILE
+            p.drawText(QRectF(left, box.top() + 22.0, inner, 33),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, str(val))
 
-        # ── Provider 分布：一张描边卡，里面「名称 · 条数 · 占比」+ 一条进度条
-        panel = QRectF(0.5, y + _OV_GAP - 0.5, card.width() - 1.0,
-                       card.height() - y - _OV_GAP - 0.5)
+            # 底部：英文副标，压在数字下面当脚注
+            p.setFont(sub_font)
+            p.setPen(theme.text3(0.6))
+            p.drawText(QRectF(left, box.bottom() - 19.0, inner, 11),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub)
+
+        # ── Provider 分布卡：标题行 + 一条堆叠条 + 一行图例
+        panel = QRectF(0.0, _KPI_H + _OV_GAP, room, _DIST_H)
+        _shadow(p, panel.adjusted(1.0, 0.0, -1.0, -2.0), _DIST_R)
         p.setPen(QtGui.QPen(theme.outline(), 1))
-        p.setBrush(theme.card(0.45))
-        p.drawRoundedRect(panel, _OV_R, _OV_R)
+        p.setBrush(theme.card(0.5))
+        p.drawRoundedRect(panel, _DIST_R, _DIST_R)
 
-        left = panel.left() + 12.0
-        right = panel.right() - 12.0
-        room = right - left
-        y = panel.top() + _OV_CARD_PAD
+        left = panel.left() + _DIST_PAD
+        right = panel.right() - _DIST_PAD
+        inner = right - left
+        y = panel.top() + 9.0
 
-        p.setFont(ui_font(11))
-        p.setPen(theme.text3(0.9))
-        p.drawText(QRectF(left, y, room * 0.6, 14),
+        p.setFont(ui_font(10))
+        p.setPen(theme.text3(0.85))
+        p.drawText(QRectF(left, y, inner * 0.6, 12),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Provider 分布")
-        p.setFont(ui_font(10.5))
-        p.setPen(theme.text3(0.7))
-        p.drawText(QRectF(left, y, room, 14),
+        p.setFont(ui_font(10))
+        p.setPen(theme.text3(0.65))
+        p.drawText(QRectF(left, y, inner, 12),
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                    f"{self.total} 个会话")
-        y += _OV_HEAD
 
+        # 堆叠条：一段一种 Provider 色，段与段之间留 2 px 的白缝（同色相邻时也能分开）
+        bar = QRectF(left, y + 17.0, inner, 7.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.track())
+        p.drawRoundedRect(bar, 3.5, 3.5)
+        if self.providers:
+            share = max(1, self.total)
+            x = bar.left()
+            for pid, n in self.providers:
+                w = max(2.0, inner * min(1.0, n / share))
+                if x + w > bar.right():
+                    w = max(2.0, bar.right() - x)
+                p.setBrush(_provider_color(pid))
+                p.drawRoundedRect(QRectF(x, bar.top(), w, bar.height()), 3.5, 3.5)
+                x += w + 2.0
+
+        # 图例：圆点 · 全名 · 条数 · 占比，横排一行；放不下就整体向右排、由外向内省略
+        y = bar.bottom() + 8.0
         if not self.providers:
-            p.setFont(ui_font(10.5))
-            p.setPen(theme.text3(0.7))
-            p.drawText(QRectF(left, y, room, _OV_ROW),
+            p.setFont(ui_font(10))
+            p.setPen(theme.text3(0.6))
+            p.drawText(QRectF(left, y, inner, 12),
                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        "还没有可统计的会话")
             return
 
-        share_of = max(1, self.total)
-        name_font = ui_font(11.5)
-        num_font = ui_font(12, W.DemiBold, num=True)
-        pct_font = ui_font(10.5)
+        x = left
+        share = max(1, self.total)
         for pid, n in self.providers:
-            color = _provider_color(pid)
-            text_y = y
-            # 行首圆点
+            pct = f"{100.0 * n / share:.0f}%"
+            p.setFont(ui_font(10.5))
+            name = provider_full_name(pid)
+            name_w = float(QtGui.QFontMetrics(p.font()).horizontalAdvance(name))
+            tail = f"  {n} · {pct}"
+            tail_w = float(QtGui.QFontMetrics(p.font()).horizontalAdvance(tail))
+            need = 9.0 + name_w + tail_w
+            if x + need > right:
+                break
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(color)
-            p.drawEllipse(QRectF(left, text_y + 4.5, 6.5, 6.5))
-            p.setFont(name_font)
-            p.setPen(theme.text(0.9))
-            p.drawText(QRectF(left + 14.0, text_y, room - 14.0, 15),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                       provider_full_name(pid))
-            pct = 100.0 * n / share_of
-            pct_text = f"{pct:.1f}%"
-            pct_w = float(QtGui.QFontMetrics(pct_font).horizontalAdvance(pct_text))
-            p.setFont(pct_font)
-            p.setPen(theme.text3(0.75))
-            p.drawText(QRectF(right - pct_w, text_y, pct_w, 15),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, pct_text)
-            p.setFont(num_font)
-            p.setPen(theme.text(0.9))
-            p.drawText(QRectF(right - pct_w - 54.0, text_y, 44.0, 15),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, str(n))
-
-            # 进度条：文字下方留 4px，条高 5，整行 32 使两种颜色之间空出 8px
-            bar = QRectF(left, text_y + 19.0, room, _OV_BAR)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.track())
-            p.drawRoundedRect(bar, _OV_BAR / 2, _OV_BAR / 2)
-            width = max(_OV_BAR, room * min(1.0, n / share_of))
-            p.setBrush(color)
-            p.drawRoundedRect(QRectF(left, bar.top(), width, _OV_BAR),
-                              _OV_BAR / 2, _OV_BAR / 2)
-            y += _OV_ROW
+            p.setBrush(_provider_color(pid))
+            p.drawEllipse(QRectF(x, y + 3.5, 5.0, 5.0))
+            p.setPen(theme.text(0.85))
+            p.drawText(QRectF(x + 9.0, y, name_w + 2.0, 12),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, name)
+            p.setPen(theme.text3(0.8))
+            p.drawText(QRectF(x + 9.0 + name_w, y, tail_w + 4.0, 12),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, tail)
+            x += need + 18.0
 
 
 def _overview_height(provider_rows: int) -> float:
-    return (_OV_TILE + _OV_GAP + 1.0 + 2 * _OV_CARD_PAD + _OV_HEAD
-            + _OV_ROW * max(1, provider_rows))
+    """概览总高。分布卡的图例始终只占一行，所以高度与 Provider 条数无关。
+
+    参数留着不删：调用方（`set_data` / 测试）按条数传，签名稳定，将来要按条数
+    换行排版也不用改外部。
+    """
+    del provider_rows
+    return _KPI_H + _OV_GAP + _DIST_H
 
 
 class AgentList(QtWidgets.QWidget, Themed):
-    """会话卡片列表。高度 = 卡片数 × 74，交给外层 ScrollArea 滚。"""
+    """会话卡片列表。高度 = 卡片数 × 54，交给外层 ScrollArea 滚。
+
+    卡片是**两行**（标题 + 徽标 / 来源 · 简路径 + 时间）。早期三行 74 高，
+    在 616 宽的面板里一屏只放四条，读起来像功能列表；压到两行之后同样高度能
+    放六条，路径只剩「项目 / 末级目录」，完整路径在 hover 时替换显示。
+    """
 
     picked = QtCore.Signal(object)
 
@@ -626,7 +708,7 @@ class AgentList(QtWidgets.QWidget, Themed):
 
     def _paint_card(self, p, index: int, s: AgentSession, width: float, now: int) -> None:
         top = index * _ROW_H
-        card = QRectF(0.6, top + 3.0, width - 1.2, _ROW_H - 6.0)
+        card = QRectF(0.6, top + 2.5, width - 1.2, _ROW_H - 5.0)
         selected = index == self.sel
         p.setPen(Qt.PenStyle.NoPen)
         if selected:
@@ -638,76 +720,88 @@ class AgentList(QtWidgets.QWidget, Themed):
             p.setBrush(theme.hover())
         else:
             p.setBrush(theme.card())
-        p.drawRoundedRect(card, 10, 10)
+        p.drawRoundedRect(card, 9, 9)
+        # 未选中卡补一道极淡描边：毛玻璃底上淡白填充边界本来就模糊，没这条线
+        # 卡片会像糊在一起（浅色主题尤其明显）。选中卡用强调色描边，不叠这道。
         if selected:
             pen = QtGui.QPen(theme.accent)
             pen.setWidthF(1.2)
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawRoundedRect(card, 10, 10)
+            p.drawRoundedRect(card, 9, 9)
+        else:
+            pen = QtGui.QPen(theme.outline())
+            pen.setWidthF(0.8)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(card, 9, 9)
 
         left = card.left() + _CARD_PAD
         right = card.right() - _CARD_PAD
         room = right - left
 
-        # ── 第一行：标题 + 状态徽标（徽标贴右）
+        # ── 第一行：状态小徽标（左）+ 标题。徽标放左边当「色标」，
+        #    标题从统一位置起排，比贴右更容易纵向扫读。
         status_text = STATUS_LABELS.get(s.status, s.status)
-        badge_font = ui_font(10.5, W.Medium)
-        badge_w = float(QtGui.QFontMetrics(badge_font).horizontalAdvance(status_text)) + 16.0
-        badge = QRectF(right - badge_w, card.top() + 9.0, badge_w, 17)
+        badge_font = ui_font(9.5, W.Medium)
+        badge_w = float(QtGui.QFontMetrics(badge_font).horizontalAdvance(status_text)) + 13.0
+        badge = QRectF(left, card.top() + 8.0, badge_w, 15.0)
         _pill(p, badge, status_text, _status_color(s.status), badge_font)
+
+        when = _rel_time(s.updated_at, now)
+        p.setFont(ui_font(10))
+        when_w = float(QtGui.QFontMetrics(p.font()).horizontalAdvance(when)) if when else 0.0
+        title_left = badge.right() + 8.0
+        title_room = max(10.0, right - title_left - (when_w + 10.0 if when else 0.0))
 
         p.setFont(ui_font(12.5, W.DemiBold))
         p.setPen(theme.text())
-        fm = QtGui.QFontMetrics(p.font())
         title = s.title or "（无标题）"
         if not s.on_disk:
-            title += "  ·  本地文件缺失"
-        title_room = max(10.0, badge.left() - left - 8.0)
-        p.drawText(QRectF(left, card.top() + 9.0, title_room, 18),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   fm.elidedText(title, Qt.TextElideMode.ElideRight, int(title_room)))
-
-        # ── 第二行：来源圆点 + Provider 全名 · 项目
-        meta_y = card.top() + 30.0
-        dot = _provider_color(s.provider_id)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(dot)
-        p.drawEllipse(QRectF(left, meta_y + 5.0, 5.0, 5.0))
-        meta = provider_full_name(s.provider_id)
-        if s.project_path:
-            meta += "  ·  " + s.project_path
-        p.setFont(ui_font(11))
-        p.setPen(theme.text3())
-        p.drawText(QRectF(left + 11.0, meta_y, max(10.0, room - 11.0), 15),
+            title += "  ·  文件缺失"
+        p.drawText(QRectF(title_left, card.top() + 8.0, title_room, 15.0),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    QtGui.QFontMetrics(p.font()).elidedText(
-                       meta, Qt.TextElideMode.ElideRight, int(max(10.0, room - 11.0))))
-
-        # ── 第三行：工作目录（左）+ 相对时间（右）
-        when = _rel_time(s.updated_at, now)
-        line_y = card.top() + 47.0
-        p.setFont(ui_font(10.5))
-        p.setPen(theme.text3(0.7))
-        when_w = float(QtGui.QFontMetrics(p.font()).horizontalAdvance(when)) if when else 0.0
-        dir_room = max(10.0, room - when_w - 10.0)
-        path = s.working_directory or s.project_path or "—"
-        p.drawText(QRectF(left, line_y, dir_room, 14),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   QtGui.QFontMetrics(p.font()).elidedText(
-                       path, Qt.TextElideMode.ElideMiddle, int(dir_room)))
+                       title, Qt.TextElideMode.ElideRight, int(title_room)))
         if when:
-            p.drawText(QRectF(right - when_w, line_y, when_w, 14),
+            p.setFont(ui_font(10))
+            p.setPen(theme.text3(0.6))
+            p.drawText(QRectF(right - when_w, card.top() + 8.0, when_w, 15.0),
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, when)
+
+        # ── 第二行：来源圆点 + Provider 全名 · 项目/末级目录
+        #    平时只给「项目 / 末级目录」（344 宽铺完整路径只会剩下省略号），
+        #    悬停这一行时换成完整工作目录 —— 这就是「完整路径放在 hover 里」。
+        meta_y = card.top() + 28.0
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(_provider_color(s.provider_id))
+        p.drawEllipse(QRectF(left, meta_y + 3.5, 5.0, 5.0))
+        meta = provider_full_name(s.provider_id)
+        hovered = index == self._hover
+        if hovered and s.working_directory:
+            meta += "   " + s.working_directory
+        else:
+            brief = _brief_path(s)
+            if brief and brief != "—":
+                meta += "   " + brief
+        p.setFont(ui_font(10.5))
+        p.setPen(theme.text2(0.85) if hovered else theme.text3(0.92))
+        meta_room = max(10.0, room - 11.0)
+        p.drawText(QRectF(left + 11.0, meta_y, meta_room, 13.0),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   QtGui.QFontMetrics(p.font()).elidedText(
+                       meta, Qt.TextElideMode.ElideMiddle if hovered
+                       else Qt.TextElideMode.ElideRight, int(meta_room)))
 
 
 class AgentDetail(QtWidgets.QWidget, Themed):
     """右侧详情：会话头 / Token 使用情况 / 会话信息 / 两个操作。
 
-    整块自绘，避免堆几十个控件。**不画外框**：设计稿里详情就是直接落在毛玻璃
-    上的，只有 Token 格子与操作按钮各有一层淡底。早期版本套了一整张描边卡，
-    在深色主题下和左侧卡片叠成两层边框，看着很脏。
+    整块自绘，避免堆几十个控件。现在它是一张**滑出式卡片**：默认不显示，点一行
+    会话才展开，所以它必须自带卡面（淡底 + 描边 + 投影）才能从背景里立起来。
+    早期它是常驻栏，靠左侧一条 1px 竖线分区；改成浮出层之后竖线反而是多余的。
 
+    右上角一个小叉（`G.CLOSE`）收回面板，走 `action` 发 `"close"`，由页面收起。
     操作按钮固定在底部、按矩形命中；中间的信息区按剩余高度裁剪（`limit`），
     面板被压矮时宁少一行，也不让文字压到按钮上。
     """
@@ -715,7 +809,7 @@ class AgentDetail(QtWidgets.QWidget, Themed):
     action = QtCore.Signal(str)
 
     _ACTIONS = (
-        ("copy_id", G.COPY, "复制 Session ID"),
+        ("copy_id", _ICON_COPY, "复制 Session ID"),
         ("open_dir", G.OPEN, "打开项目目录"),
     )
 
@@ -776,22 +870,35 @@ class AgentDetail(QtWidgets.QWidget, Themed):
     # ------------------------------------------------------------ 绘制
     def paintEvent(self, e):
         p = painter(self)
-        card = QRectF(self.rect())
+        card = QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6)
 
-        # 不画外框：详情是直接落在毛玻璃上的。左侧一条 1px 竖线把两栏分开，
-        # 这比在右栏外面再套一层描边卡干净得多（深色主题下尤其明显）。
+        # 浮出层：一层投影 + 一张淡底描边卡。收起时整块 `hide()`，所以这里
+        # 不必考虑「半展开」的过渡态，画满即可。
+        _shadow(p, card, 13.0)
         p.setPen(QtGui.QPen(theme.outline(), 1))
-        p.drawLine(QtCore.QPointF(card.left() + 0.5, card.top() + 2.0),
-                   QtCore.QPointF(card.left() + 0.5, card.bottom() - 2.0))
+        p.setBrush(theme.card(0.86 if theme.dark else 0.95))
+        p.drawRoundedRect(card, 13, 13)
 
         pad = 12.0
         left = card.left() + pad
-        right = card.right() - pad
+        right = card.right() - pad - 16.0      # 右上角给收起按钮让出位置
         room = right - left
         s = self.session
         self._acts = []
 
-        y = card.top() + 1.0
+        y = card.top() + 10.0
+
+        # ── 收起按钮：右上角一个小叉，命中区 18×18
+        close_box = QRectF(card.right() - 27.0, card.top() + 8.0, 18.0, 18.0)
+        self._acts.append((close_box, "close", True))
+        hot_close = self._hover == len(self._acts) - 1
+        if hot_close:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.hover())
+            p.drawRoundedRect(close_box, 6, 6)
+        p.setFont(icon_font(9))
+        p.setPen(theme.text2() if hot_close else theme.text3(0.8))
+        p.drawText(close_box, Qt.AlignmentFlag.AlignCenter, G.CLOSE)
 
         if s is None:
             p.setFont(ui_font(11.5))
@@ -801,14 +908,14 @@ class AgentDetail(QtWidgets.QWidget, Themed):
             return
 
         # ── 标题（单行省略：面板只有 ~240px，两行换行会挤掉 Token 区）
-        p.setFont(ui_font(13.5, W.DemiBold))
+        p.setFont(ui_font(13, W.DemiBold))
         p.setPen(theme.text())
         fm = QtGui.QFontMetrics(p.font())
         p.drawText(QRectF(left, y, room, 19),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    fm.elidedText(s.title or "（无标题）", Qt.TextElideMode.ElideRight,
                                  int(room)))
-        y += 20.0
+        y += 21.0
 
         # ── 状态胶囊 + Provider 胶囊（+ 右侧模型名，放得下才画）
         status_text = STATUS_LABELS.get(s.status, s.status)
@@ -883,7 +990,7 @@ class AgentDetail(QtWidgets.QWidget, Themed):
                 self._acts.append((icon_box, "copy_dir", True))
                 hot = self._hover == len(self._acts) - 1
                 p.drawPixmap(icon_box.topLeft().toPoint(),
-                             glyph_pixmap(G.COPY, 11,
+                             glyph_pixmap(_ICON_COPY, 11,
                                           theme.text2() if hot else theme.text3(0.7)))
             return y0 + _ROW_STEP
 
@@ -898,8 +1005,15 @@ class AgentDetail(QtWidgets.QWidget, Themed):
             if y0 + _CELL_H > limit:
                 return
             box = QRectF(x0, y0, half, _CELL_H)
+            # 深色主题：格子要比卡面亮（白 70%）。浅色主题反过来 —— 白卡上再叠白
+            # 等于没画（实测 #f8f8fa 底上铺 #fafbfc，肉眼分不出），必须换成淡黑。
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.card(0.7))
+            if theme.dark:
+                p.setBrush(theme.card(0.7))
+            else:
+                tint = QtGui.QColor(theme.text())
+                tint.setAlphaF(0.075)
+                p.setBrush(tint)
             p.drawRoundedRect(box, 7, 7)
             p.setFont(ui_font(9.0))
             p.setPen(theme.text3(0.8))
@@ -969,17 +1083,6 @@ class AgentDetail(QtWidgets.QWidget, Themed):
             p.setOpacity(1.0)
 
 
-def _section(text: str) -> QtWidgets.QWidget:
-    """段标题：一行加粗小标题，下面带一点呼吸空间。
-
-    设计稿里标题前有「01」「02」编号，落地时去掉了 —— 浮屿的页面本身就是
-    一屏到底，编号除了占位没有导航价值，反而让标题看起来像目录条目。
-    """
-    box = QtWidgets.QWidget()
-    box.setLayout(hbox(Label(text, 12.5, W.DemiBold), None))
-    return box
-
-
 class AgentPage(Page):
     key, glyph, title, height = "agent", G.CPU, "Agent", 620
 
@@ -995,6 +1098,7 @@ class AgentPage(Page):
         self._sessions: list[AgentSession] = []
         self._selected_id = ""
         self._narrow = False
+        self._detail_open = False
 
         # ── 标题行：标题 + 状态胶囊 + 刷新（副标题说明这个页面是干什么的）
         self.pill = _StatusPill()
@@ -1007,14 +1111,12 @@ class AgentPage(Page):
         self.header = QtWidgets.QWidget()
         self.header.setLayout(vbox(self.title_row, self.subtitle, spacing=1))
 
-        # ── 数据概览
-        self.sec_overview = _section("数据概览")
+        # ── 数据概览：四张 KPI 卡 + 一条分布，正好一屏宽，不需要段标题
         self.overview = _Overview()
 
         # ── 会话监控：搜索独占一行，筛选胶囊与排序在第二行
         #    616 的展开宽度里，搜索框 + 三个 Provider 胶囊 + 排序挤一行会把
         #    「DeepSeek Harness」压到排序控件底下（真机实测），所以拆两行。
-        self.sec_monitor = _section("会话监控")
         self.search = LineEdit("搜索会话、项目或工作目录…")
         self.search.focus_wanted.connect(self._want_focus)
         self.search.textChanged.connect(self._on_search)
@@ -1025,7 +1127,7 @@ class AgentPage(Page):
         self.filters = QtWidgets.QWidget()
         self.filters.setLayout(hbox(self.providers, None, self.sort))
         self.tools = QtWidgets.QWidget()
-        self.tools.setLayout(vbox(self.search, self.filters, spacing=6))
+        self.tools.setLayout(vbox(self.search, self.filters, spacing=8))
 
         self.status = Label("", 11, level=3)
         self.status.hide()
@@ -1036,12 +1138,13 @@ class AgentPage(Page):
         self.scroll = ScrollArea()
         self.scroll.inner.setLayout(vbox(self.lst, None))
 
-        # ── 右栏：详情
+        # ── 右栏：详情（滑出式，默认收起）
         #  262 是「Input / Output 两列 + Cache Read / Cache Write 两列」不省略的
-        #  下限：616 的内容宽里，列表留 344 仍能放下三行文字，所以取 262。
+        #  下限。收起时不占位置，列表因此拿到完整的 616 宽，标题不再被省略号吃掉。
         self.detail = AgentDetail()
-        self.detail.setFixedWidth(262)
+        self.detail.setFixedWidth(int(_DETAIL_W))
         self.detail.action.connect(self._on_action)
+        self.detail.hide()
 
         self.body = QtWidgets.QWidget()
         self.body.setLayout(hbox((self.scroll, 1), self.detail, spacing=10))
@@ -1050,21 +1153,42 @@ class AgentPage(Page):
         # `66 + page.height`；620 对应的内容区是 686，比窗口高 6 —— 溢出发生在
         # 底部，详情面板最后一颗按钮会被切掉半行。底部留 6px，让 620 的内容
         # 真正落在窗口里，页面的 height 契约保持 620 不动。
-        self.setLayout(vbox(self.header, self.sec_overview, self.overview,
-                            self.sec_monitor, self.tools, self.status, (self.body, 1),
-                            margins=(0, 0, 0, 6)))
+        self.setLayout(vbox(self.header, self.overview, self.tools, self.status,
+                            (self.body, 1), spacing=10, margins=(0, 0, 0, 6)))
         self.destroyed.connect(self._on_destroyed)
 
     # ------------------------------------------------------------ 尺寸适配
     def resizeEvent(self, e):
         super().resizeEvent(e)
         width = e.size().width()
-        # 双栏在 616 的展开宽度里刚好；再窄就把详情整栏收起来，只留列表 ——
-        # 反过来压列表宽度会让标题和目录全被省略号吃掉。
         narrow = width < 520
         if narrow != self._narrow:
             self._narrow = narrow
-            self.detail.setVisible(not narrow)
+            self._layout_body()
+
+    def _layout_body(self) -> None:
+        """按「是否窄栏 × 详情是否展开」把两块摆好。
+
+        窄栏（<520）放不下列表和 262 宽的详情，所以改成一次只看一块：没点会话
+        时全是列表，点了就整块换成详情，靠详情右上角的叉回来。这时详情要拉满
+        整个宽度 —— 只占 262 会留下一条空荡荡的右半边。
+        """
+        open_ = self._detail_open
+        if self._narrow:
+            self.scroll.setVisible(not open_)
+            self.detail.setVisible(open_)
+            if open_:
+                self.detail.setFixedWidth(max(220, self.width()))
+        else:
+            self.detail.setFixedWidth(int(_DETAIL_W))
+            self.scroll.show()
+            self.detail.setVisible(open_)
+
+    def _set_detail_open(self, open_: bool) -> None:
+        if open_ == self._detail_open:
+            return
+        self._detail_open = open_
+        self._layout_body()
 
     def _want_focus(self):
         # 岛可能是 None（测试里直接构造页面），不能无条件转发
@@ -1232,7 +1356,8 @@ class AgentPage(Page):
         if not self._alive:
             return
         rows = self._visible()
-        # 选中项被筛掉 / 刷新后消失时，落到第一条可见会话上（详情栏不留空）
+        # 选中项只用来决定「点开详情时看哪一条」，所以被筛掉时静默落到第一条，
+        # 不主动展开面板 —— 展开是用户的动作，不是筛选的副作用。
         if rows:
             if not self._selected_id or not any(s.id == self._selected_id for s in rows):
                 self._selected_id = rows[0].id
@@ -1244,12 +1369,22 @@ class AgentPage(Page):
 
     # ------------------------------------------------------------ 交互
     def _on_pick(self, session: AgentSession):
+        """点一行会话：选中它并展开详情。
+
+        再点同一行则是收起 —— 列表占满宽度时用户想「回去看列表」，最自然的
+        动作就是再点一下当前这条，不用去右上角找小叉。
+        """
+        same = session.id == self._selected_id and self._detail_open
         self._selected_id = session.id
         self.lst.sel_id = self._selected_id
         self.lst.set_rows(self._visible(), self._empty_text())
         self.detail.set_session(session)
+        self._set_detail_open(not same)
 
     def _on_action(self, kind: str):
+        if kind == "close":
+            self._on_pick_close()
+            return
         s = self._selected()
         if s is None:
             return
@@ -1270,6 +1405,9 @@ class AgentPage(Page):
             else:
                 self.status.setText("目录不存在：" + path)
                 self.status.show()
+
+    def _on_pick_close(self) -> None:
+        self._set_detail_open(False)
 
     # ------------------------------------------------------------ 生命周期
     def close(self) -> bool:

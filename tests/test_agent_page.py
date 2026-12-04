@@ -34,7 +34,7 @@ from floatisle.services.agent.model import (
 )
 from floatisle.services.agent.providers import ScanResult
 from floatisle.services.agent.service import RoundResult
-from floatisle.ui.pages.agent import AgentPage, _rel_time
+from floatisle.ui.pages.agent import AgentPage, _ROW_H, _rel_time
 from floatisle.ui.pages.home import ACTIONS, PAGE_ACTIONS
 from floatisle.ui.theme import G, theme
 
@@ -283,9 +283,9 @@ class DetailActionTests(_Base):
         self.assertTrue(_short_id("abcdef01-2345-6789-abcd-ef0123456789").startswith("abcdef01…"))
 
 
-# ---------------------------------------------------------------- 双栏适配
+# ---------------------------------------------------------------- 详情折叠
 class LayoutTests(_Base):
-    """双栏在窄宽度下收成单栏。
+    """详情是滑出层：默认收起；点会话展开；窄宽度下变成「一次只看一块」。
 
     不能用 `resize()` —— 页面里有布局，Qt 会把尺寸夹回 `minimumSizeHint`，
     在离屏环境里根本到不了 400。直接投递 resize 事件才测得到分支。
@@ -295,21 +295,45 @@ class LayoutTests(_Base):
         self.page.resizeEvent(QtGui.QResizeEvent(QtCore.QSize(width, 570),
                                                  self.page.size()))
 
-    def test_detail_visible_at_full_width(self):
+    def test_detail_hidden_by_default(self):
         self._resize(616)
         self.assertFalse(self.page._narrow)
+        self.assertTrue(self.page.detail.isHidden())
+
+    def test_pick_opens_detail(self):
+        self._resize(616)
+        self.render([_session("a"), _session("b", updated=1764736300000)])
+        self.page._on_pick(self.page.lst.rows[0])
         self.assertFalse(self.page.detail.isHidden())
 
-    def test_detail_collapses_when_narrow(self):
+    def test_second_pick_closes_detail(self):
+        self._resize(616)
+        self.render([_session("a")])
+        self.page._on_pick(self.page.lst.rows[0])
+        self.page._on_pick(self.page.lst.rows[0])
+        self.assertTrue(self.page.detail.isHidden())
+
+    def test_close_action_collapses(self):
+        self._resize(616)
+        self.render([_session("a")])
+        self.page._on_pick(self.page.lst.rows[0])
+        self.page._on_action("close")
+        self.assertTrue(self.page.detail.isHidden())
+
+    def test_narrow_hides_list_while_detail_open(self):
+        """窄宽度放不下双栏，所以点开会话时整块换成详情。"""
+        self.render([_session("a")])
+        self.page._on_pick(self.page.lst.rows[0])
+        self._resize(400)
+        self.assertTrue(self.page._narrow)
+        self.assertFalse(self.page.detail.isHidden())
+        self.assertTrue(self.page.scroll.isHidden())
+
+    def test_narrow_shows_list_when_detail_closed(self):
         self._resize(400)
         self.assertTrue(self.page._narrow)
         self.assertTrue(self.page.detail.isHidden())
-
-    def test_detail_restores_when_wide(self):
-        self._resize(400)
-        self._resize(616)
-        self.assertFalse(self.page._narrow)
-        self.assertFalse(self.page.detail.isHidden())
+        self.assertFalse(self.page.scroll.isHidden())
 
 
 # ---------------------------------------------------------------- 刷新节流
@@ -424,7 +448,7 @@ class RenderTests(_Base):
 
     def test_rows_height_follows_count(self):
         self.render([_session("s%d" % i) for i in range(4)])
-        self.assertEqual(self.page.lst.height(), 4 * 74)
+        self.assertEqual(self.page.lst.height(), int(round(4 * _ROW_H)))
 
     def test_theme_switch_does_not_crash(self):
         self.render([_session("a")])
@@ -524,14 +548,14 @@ class ListHitTests(_Base):
     def test_row_at_maps_y_to_index(self):
         self.render([_session("s%d" % i) for i in range(3)])
         self.assertEqual(self.page.lst._row_at(0), 0)
-        self.assertEqual(self.page.lst._row_at(80), 1)
-        self.assertEqual(self.page.lst._row_at(150), 2)
+        self.assertEqual(self.page.lst._row_at(_ROW_H + 6), 1)
+        self.assertEqual(self.page.lst._row_at(_ROW_H * 2 + 6), 2)
         self.assertEqual(self.page.lst._row_at(-1), -1)
         self.assertEqual(self.page.lst._row_at(10_000), -1)
 
     def test_empty_list_has_one_row_height(self):
         self.render([])
-        self.assertEqual(self.page.lst.height(), 74)
+        self.assertEqual(self.page.lst.height(), int(round(_ROW_H)))
 
 
 if __name__ == "__main__":

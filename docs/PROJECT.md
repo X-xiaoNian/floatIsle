@@ -217,7 +217,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
-| `ui/pages/agent.py` | 1211 | Agent 页：「数据概览」居中四格统计 + Provider 分布卡（每行圆点 / 条数 / 占比 / 进度条），「会话监控」搜索 / Provider 胶囊 / 排序与「会话卡片列表 ⇄ 详情面板」双栏、按 `agent.refresh_s` 节流；窄宽度自动收成单栏 |
+| `ui/pages/agent.py` | 1316 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 两个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽 |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
 | `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 234 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
 
@@ -309,7 +309,7 @@ cd D:\wisland-src
 | `test_agent_model.py` | 18 | `fmt_tokens` 边界（`None`/`0`/万/K/M）、`total_of` 缺项、五种状态标签 |
 | `test_agent_providers.py` | 64 | DSH 三态真值表 9 行 + 4 类类型异常、Claude usage 主源七情形与兜底去重、cwd 取末值、坏行阈值、增量缓存与淘汰 |
 | `test_agent_service.py` | 27 | 两阶段扫描、`expected=0` 也要放 `_busy`、代次丢弃迟到结果、`close()` 幂等、缓存三种淘汰结局、排序 |
-| `test_agent_page.py` | 67 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动、详情操作（复制 Session ID / 复制目录 / 打开目录）、窄宽度收单栏、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条 |
+| `test_agent_page.py` | 70 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动（默认收起 / 点开 / 再点收回 / × 收起）、详情操作（复制 Session ID / 复制目录 / 打开目录）、窄宽度二选一布局、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条 |
 | `test_usage.py` | 6 | 用量解析、Codex 会话计数、错误映射 |
 | `test_lyrics.py` | 4 | 歌词时间轴、翻译合并 |
 | `test_codex_process.py` | 2 | Codex 进程识别 |
