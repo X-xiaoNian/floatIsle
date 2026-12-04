@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                12 个 unittest 文件，142 个用例
+├─ tests\                17 个 unittest 文件，329 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 18 张截图
@@ -308,7 +308,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**142 个用例全过**（`test_weather_geo` 44 / `test_youdao` 23 / `test_mail_accounts` 16 / `test_mail_dedupe` 12 / `test_favicon` 12 / `test_longshot` 10 / `test_clip_pin` 8 / `test_usage` 6 / `test_lyrics` 4 / `test_desktop` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 35 秒。
+当前基线：**329 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_weather_geo` 44 / `test_agent_service` 27 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_mail_dedupe` 12 / `test_favicon` 12 / `test_longshot` 10 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_usage` 6 / `test_lyrics` 4 / `test_desktop` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 40 秒。
 
 测试五条纪律：
 

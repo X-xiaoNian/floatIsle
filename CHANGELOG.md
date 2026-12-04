@@ -7,7 +7,7 @@
 > 因此本文件的第一条正式版本是 `1.0.0`；`1.3.0` 及更早的提交属于上游历史，
 > 只在下文「上游历史」里保留一行摘要，不再作为本项目的版本号使用。
 
-## [未发布]
+## [1.5.0] — 2026-12-04
 
 ### 新增
 
@@ -69,6 +69,12 @@
 
 ### 修复
 
+- **前台切换钩子每秒抛一次 TypeError，实际从未生效**：`ForegroundWatcher` 注册
+  `SetWinEventHook` 时写成 `ctypes.WINFUNCTYPE(W.DWORD, W.DWORD, W.HWND, W.LONG, W.LONG,
+  W.DWORD, W.DWORD)(self._on_event)` —— `WINFUNCTYPE` 的第一个参数是**返回类型**，于是
+  只给 `WINEVENTPROC` 声明了 6 个入参（应 7 个），每次 `EVENT_SYSTEM_FOREGROUND` 回调都抛
+  `TypeError: missing 1 required positional argument: '_ms'`（实测单次会话累积 19 条），
+  形态记忆一直靠 800 ms 定时器兜底。返回类型改 `None`、入参补齐 7 个后钩子正常触发。
 - **设置页「配色」一行的十档主题挤成一串**：`Row` 右列固定 240 px，原先用的是 `Segmented`
   分段条，每格宽度 = `240 / 项数`；主题加到十档后每格只剩 24 px，而最宽的标签要 60 px，
   于是十个标签全部溢出、互相压字（实测离屏渲染墨迹全部落在前两格里）。
