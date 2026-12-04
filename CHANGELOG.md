@@ -7,6 +7,20 @@
 > 因此本文件的第一条正式版本是 `1.0.0`；`1.3.0` 及更早的提交属于上游历史，
 > 只在下文「上游历史」里保留一行摘要，不再作为本项目的版本号使用。
 
+## [1.4.1] — 2026-12-04
+
+### 修复
+
+- **Agent 页「切到 Harness」唤出来的窗口点不动**：原先用 `ShowWindow(SW_SHOW)` 把
+  DeepSeek Harness 从托盘强显出来，Win32 侧一切指标都正常（可见、前台、`WM_NCHITTEST`
+  返回 `HTCLIENT`、没有窗口遮挡），但画面停在旧帧、hover / 点击 / 滚轮全被丢弃 —— Electron
+  主进程并不知道窗口"已经可见"，Chromium 合成器据此停摆。现在改成替用户点一下托盘图标：
+  对 `Electron_NotifyIconHostWindow` 发 `WM_APP+1`（icon id 0..15 逐个试到窗口真的可见为止，
+  每次发完要留 ~50 ms 回读，因为 `show()` 是转到窗口侧异步执行的），让应用自己执行
+  `show() + focus()`。实测唤出约 0.21 s，唤出后 hover / 点击 / 滚轮重绘恢复正常。
+- `WindowService` 新增 `show_from_tray()` 与 `_notify_hosts()`；`reveal()` 的 docstring
+  写明它只对「可见但最小化 / 被挡住」的窗口可靠，Electron 应用请改用 `show_from_tray()`。
+
 ## [1.4.0] — 2026-12-04
 
 ### 变更
