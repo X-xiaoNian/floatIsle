@@ -85,11 +85,16 @@ _OV_GAP = 8.0
 # 330 高，扣掉底部两个按钮（55）与内边距后信息区剩约 250，正好够
 # 「2×2 格子 + Total + 会话信息 4 行」；工作目录挂在「项目」行尾，不单独占行。
 _ROW_STEP = 13.5
-_CELL_H = 26.0
+_CELL_H = 24.0
 _CELL_GAP = 3.0
 # 详情面板宽度：262 是「Input / Output 两列 + Cache Read / Cache Write 两列」
 # 都不省略的下限；窄栏展开时改用整块宽度（见 AgentPage._layout_body）。
 _DETAIL_W = 262.0
+# 面板底部操作按钮：高度与间距。三项时 23×3 + 4×2 = 77 高（原 25/5 = 85）。
+# 详情面板只有 329 高，加上「打开会话」变成三项之后，四项会话信息里的最后一行
+# 被 limit 裁掉了 —— 这几像素就是从这里、格子高度和第二条分隔线上省出来的。
+_ACT_H = 23.0
+_ACT_GAP = 4.0
 
 # 卡片选中态：强调色淡底（透明 30/255 ≈ 设计稿的 8% 蓝），配 1.2 px 描边
 _SEL_ALPHA = 30
@@ -963,7 +968,7 @@ class AgentDetail(QtWidgets.QWidget, Themed):
         y += 5.0
 
         # ── 操作按钮固定在底部，中间的信息区按剩余高度裁剪
-        acts_h = len(self._ACTIONS) * 25.0 + (len(self._ACTIONS) - 1) * 5.0
+        acts_h = len(self._ACTIONS) * _ACT_H + (len(self._ACTIONS) - 1) * _ACT_GAP
         acts_top = card.bottom() - pad - acts_h
         limit = acts_top - 5.0
         has_dir = bool(s.working_directory)
@@ -1074,8 +1079,11 @@ class AgentDetail(QtWidgets.QWidget, Themed):
         y = row("最后活动", _rel_time(s.updated_at, int(time.time() * 1000)) or "—", y)
 
         # ── 操作按钮（固定在底部，位置与上面裁剪用的 limit 一致）
+        #    按钮数量会随功能增加（现在是「打开会话 / 复制 ID / 打开目录」三项），
+        #    25 高 + 5 间距在 329 的面板里已经容不下四行会话信息了，所以压到
+        #    23 高、4 间距：三项正好省出 7 px，刚好够「最后活动」那一行。
         for i, (kind, glyph, text) in enumerate(self._ACTIONS):
-            rect = QRectF(left, acts_top + i * 30.0, room, 25.0)
+            rect = QRectF(left, acts_top + i * (_ACT_H + _ACT_GAP), room, _ACT_H)
             enabled = kind in ("copy_id", "open_session") or has_dir
             self._acts.append((rect, kind, enabled))
             p.setPen(Qt.PenStyle.NoPen)
@@ -1091,7 +1099,7 @@ class AgentDetail(QtWidgets.QWidget, Themed):
             p.setPen(theme.text(0.9))
             label = text
             if kind == "open_session" and s is not None:
-                label = "在终端打开" if s.provider_id == "claude" else "在 Harness 中打开"
+                label = "在终端打开" if s.provider_id == "claude" else "切到 Harness"
             if self._flash == kind:
                 label = "已打开" if kind == "open_session" else "已复制"
             p.drawText(QRectF(rect.left() + 31, rect.top(), rect.width() - 40,
@@ -1101,12 +1109,12 @@ class AgentDetail(QtWidgets.QWidget, Themed):
 
 
 
-def _open_session(s: AgentSession) -> tuple[bool, str]:
+def _open_session(s: AgentSession, windows=None) -> tuple[bool, str]:
     """打开对应工具的会话。
 
     Claude Code：新开终端，在工作目录执行 `claude --resume <id>`。
-    DeepSeek Harness：走官方桌面的 `dsh://open?session=<id>` 协议；
-    协议打不开时再尝试启动已安装的桌面应用（只聚焦窗口）。
+    DeepSeek Harness：把桌面应用唤到前台（见 `_open_dsh` 的说明）。
+    `windows` 是 `ctx.windows`（`WindowService`），只用来唤窗口，缺失时退化成直接启动。
     """
     raw = _session_id_of(s)
     if not raw:
@@ -1114,7 +1122,7 @@ def _open_session(s: AgentSession) -> tuple[bool, str]:
     if s.provider_id == "claude":
         return _open_claude(s, raw)
     if s.provider_id == "dsh":
-        return _open_dsh(raw)
+        return _open_dsh(windows)
     return False, "不支持的 Provider"
 
 
@@ -1143,24 +1151,68 @@ def _open_claude(s: AgentSession, raw_id: str) -> tuple[bool, str]:
         return False, "打开终端失败，请确认已安装 Claude Code"
 
 
-def _open_dsh(raw_id: str) -> tuple[bool, str]:
-    """打开官方 DeepSeek Harness 桌面应用，尽量定位到对应会话。"""
-    url = f"dsh://open?session={raw_id}"
+_DSH_EXE = "DeepSeek Harness.exe"
+"""桌面应用的进程名，唤起窗口时按它找进程。"""
+
+_DSH_PATHS = (
+    r"%LOCALAPPDATA%\Programs\DeepSeek Harness\DeepSeek Harness.exe",
+    r"%LOCALAPPDATA%\Programs\DeepSeek-Harness\DeepSeek Harness.exe",
+    r"%PROGRAMFILES%\DeepSeek Harness\DeepSeek Harness.exe",
+    r"%PROGRAMFILES%\DeepSeek\DeepSeek Harness.exe",
+    r"D:\deepSeek\DeepSeek Harness.exe",
+)
+"""兜底安装位置。优先用注册表里 `dsh://` 协议登记的路径，那才是真的装在哪。"""
+
+
+def _dsh_exe() -> str:
+    """定位 Harness 的可执行文件：先读协议注册项，再试常见安装目录。"""
     try:
-        os.startfile(url)  # noqa: S606
-        return True, "已尝试打开 Harness（若未定位到会话，请在列表中手动选择）"
-    except Exception:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"SOFTWARE\Classes\dsh\shell\open\command") as key:
+            command = str(winreg.QueryValueEx(key, "")[0] or "")
+        # 形如 "D:\deepSeek\DeepSeek Harness.exe" "%1"
+        if command.startswith('"'):
+            end = command.find('"', 1)
+            exe = command[1:end] if end > 0 else ""
+            if exe and os.path.isfile(exe):
+                return exe
+    except Exception:  # noqa: BLE001
         pass
-    # 协议失败时找常见安装路径，只启动应用本身
-    candidates = [
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\DeepSeek Harness\DeepSeek Harness.exe"),
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\DeepSeek-Harness\DeepSeek Harness.exe"),
-        os.path.expandvars(r"%PROGRAMFILES%\DeepSeek Harness\DeepSeek Harness.exe"),
-    ]
-    for exe in candidates:
-        if os.path.isfile(exe) and bg.launch(exe):
-            return True, "已打开 Harness，请在会话列表中手动选择"
-    return False, "未找到 DeepSeek Harness 桌面应用"
+    for raw in _DSH_PATHS:
+        exe = os.path.expandvars(raw)
+        if os.path.isfile(exe):
+            return exe
+    return ""
+
+
+def _open_dsh(windows=None) -> tuple[bool, str]:
+    """把 DeepSeek Harness 唤到前台。
+
+    桌面端没有「按会话 ID 直达」的能力：`main.js` 里的 `open-url` 只认完全相等的
+    `dsh://open`（且 Windows 上根本不触发），第二实例只聚焦窗口、不解析 argv，
+    前端也不从 URL 恢复会话。所以这里能做的是把应用唤出来，会话仍由用户在列表里点。
+
+    关到托盘时窗口 `IsWindowVisible` 是 False。**不能** `ShowWindow(SW_SHOW)` 强显：
+    Electron 仍以为自己在托盘里，合成器停摆 —— 画面停在旧帧、点哪都没反应。
+    正确做法是替用户点一下托盘图标（`show_from_tray`），让应用自己 `show() + focus()`。
+    """
+    if windows is not None:
+        try:
+            if windows.show_from_tray(_DSH_EXE):
+                return True, "已切到 DeepSeek Harness，会话请在列表中选择"
+            hwnd = windows.find_app_window(_DSH_EXE)
+            if hwnd and windows.activate(hwnd):
+                return True, "已切到 DeepSeek Harness，会话请在列表中选择"
+            if windows.find_main_window(_DSH_EXE):
+                return False, "Harness 已在运行，但没能切到前台"
+        except Exception:  # noqa: BLE001
+            pass
+    exe = _dsh_exe()
+    if exe and bg.launch(exe):
+        return True, "已启动 DeepSeek Harness，会话请在列表中选择"
+    return False, "未找到 DeepSeek Harness"
 
 
 class AgentPage(Page):
@@ -1473,7 +1525,7 @@ class AgentPage(Page):
             self.detail.flash(kind)
             return
         if kind == "open_session":
-            ok, msg = _open_session(s)
+            ok, msg = _open_session(s, getattr(self.ctx, "windows", None))
             self.detail.flash(kind)
             if msg:
                 self.status.setText(msg)

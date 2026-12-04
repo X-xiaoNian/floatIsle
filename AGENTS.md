@@ -110,7 +110,7 @@ D:\wisland-src\
 | --- | ---: | --- |
 | `ui/island.py` | 1410 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
 | `ui/pages/tools.py` | 915 | 剪贴板页 + 翻译页（含实时字幕视图） |
-| `services/system.py` | 893 | 音频设备、无线电、窗口枚举、性能采样 |
+| `services/system.py` | 1077 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
 | `app.py` | 737 | 装配、菜单、热键、自启、崩溃提示 |
 | `ui/widgets.py` | 728 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit`…） |
 | `ui/compact.py` | 719 | 收起态三视图（时钟 / 形象 / 音乐）与表情 |

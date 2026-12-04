@@ -217,7 +217,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
-| `ui/pages/agent.py` | 1316 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 两个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽 |
+| `ui/pages/agent.py` | 1562 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达） |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
 | `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 234 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
 
@@ -225,7 +225,7 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 文件 | 行 | 职责 | 外部依赖 |
 | --- | ---: | --- | --- |
-| `services/system.py` | 893 | 音频设备、无线电、窗口枚举、性能采样 | `pycaw`, `winrt` |
+| `services/system.py` | 1077 | 音频设备、无线电、窗口枚举（托盘窗口唤出：`summon` 走热键、`show_from_tray` 发 Electron 托盘回调、`reveal` 只救可见窗口）、性能采样 | `pycaw`, `winrt` |
 | `services/audio.py` | 557 | 音量 / 亮度（WASAPI、DDC-CI） | `pycaw`, `comtypes` |
 | `services/weather.py` | 819 | 天气（8 个 3 小时步长 + 最多 5 天）+ 候选地点搜索 | Open-Meteo / OpenWeather / Photon / Nominatim |
 | `services/clash.py` | 406 | Clash Verge Rev 状态、切节点、系统代理 | mihomo REST |

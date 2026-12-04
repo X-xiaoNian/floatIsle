@@ -207,6 +207,11 @@ GCLP_HICON, GCLP_HICONSM = -14, -34
 SMTO_ABORTIFHUNG = 0x0002
 SW_RESTORE, SW_SHOW = 9, 5
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+# Electron 托盘：主进程把图标挂在 Electron_NotifyIconHostWindow 上，真正的点击回调
+# 是 WM_APP+1，wParam = 图标 id，lParam = 鼠标消息。实测 DeepSeek Harness 的 id 是 3。
+WM_APP = 0x8000
+WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0201, 0x0202
+NOTIFY_HOST_CLASS = "Electron_NotifyIconHostWindow"
 VK_MENU, KEYEVENTF_KEYUP = 0x12, 0x0002
 _VK = {"ctrl": 0x11, "control": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B}
 
@@ -252,6 +257,8 @@ _u32.SendMessageTimeoutW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT,
                                      ctypes.POINTER(ctypes.c_size_t)]
 _u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
 _u32.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+_u32.SendMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+_u32.SendMessageW.restype = ctypes.c_ssize_t
 _u32.IsWindowVisible.argtypes = [W.HWND]
 _u32.IsWindow.argtypes = [W.HWND]
 _u32.IsIconic.argtypes = [W.HWND]
@@ -540,6 +547,51 @@ class WindowService(QtCore.QObject):
                 continue
         return None
 
+    def find_main_window(self, exe: str, titles: list[str] | None = None) -> int | None:
+        """找某个进程的主窗口，**包括被藏进托盘的**。
+
+        与 `find_app_window` 的区别：那个走 `_is_alt_tab`，应用一旦把窗口藏起来就
+        返回 None；这里放宽到不可见窗口，只按「无 owner + 有标题 + 够大 + exe 对得上」
+        判断，用来把托盘里的应用重新叫出来。
+        `titles` 给了就只认标题完全等于其中之一的窗口，否则任取面积最大的那个。
+        """
+        exe = os.path.basename(exe or "").lower()
+        if not exe:
+            return None
+        want = [t.lower() for t in titles or []]
+        hwnds: list[int] = []
+
+        def cb(h, lp):
+            hwnds.append(h)
+            return True
+        try:
+            _u32.EnumWindows(_WNDENUMPROC(cb), 0)
+        except Exception:  # noqa: BLE001
+            return None
+        best = None
+        for h in hwnds:
+            try:
+                if _u32.GetWindow(h, GW_OWNER):       # 有 owner 的是子面板，不是主窗口
+                    continue
+                title = _title(h).strip()
+                if not title:
+                    continue
+                if want and title.lower() not in want:
+                    continue
+                name = os.path.basename(self._exe_for(_pid(h))).lower()
+                if name != exe:
+                    continue
+                r = W.RECT()
+                _u32.GetWindowRect(h, ctypes.byref(r))
+                area = (r.right - r.left) * (r.bottom - r.top)
+                if area < 200 * 200:
+                    continue
+                if best is None or area > best[1]:
+                    best = (int(h), area)
+            except Exception:  # noqa: BLE001
+                continue
+        return best[0] if best else None
+
     def find_hidden_main_window(self, exe: str, titles: list[str]) -> int | None:
         """托盘里的应用：主窗口只是被隐藏了。按标题在该进程的顶层窗口里找（包括不可见的）。
 
@@ -607,9 +659,15 @@ class WindowService(QtCore.QObject):
             self.notice.emit(f"没能唤出 {exe} 的窗口")
 
     def show_hidden(self, hwnd: int) -> bool:
-        """把隐藏窗口强行显形。**别拿它唤出 QQ**：Chromium 外壳被 SW_SHOW 之后，
-        它会以为面板还留在托盘里，画面画得出来但点哪都没反应（且只有重启 QQ 能恢复）。
-        托盘应用一律走 `summon()` 的热键路线。
+        """把隐藏窗口强行显形，并切到前台。
+
+        **尽量不要用。** `ShowWindow(SW_SHOW)` 只改 Win32 的 `WS_VISIBLE`，应用自己
+        还以为窗口是隐藏的：QQ / 微信这类 Chromium 外壳被强显后面板画得出来却不响应
+        鼠标，Electron 应用（DeepSeek Harness、VS Code 等）实测更糟 —— 合成器直接
+        停摆，输出恒定在旧帧、hover / click / wheel 全丢。它们分别走 `summon()`（热键）
+        与 `show_from_tray()`（托盘回调）。
+
+        留着它只为了少数「确实是纯 Win32、自己不管理可见状态」的程序。
         """
         try:
             _u32.ShowWindow(hwnd, SW_SHOW)
@@ -618,6 +676,96 @@ class WindowService(QtCore.QObject):
             return self.activate(hwnd)
         except Exception:  # noqa: BLE001
             return False
+
+    def _notify_hosts(self, exe: str) -> list[int]:
+        """Electron 应用的托盘宿主窗口（类名 `Electron_NotifyIconHostWindow`）。
+
+        每个进程一个，尺寸 0×0、永远不可见；它只是 Electron 接收托盘消息的窗口，
+        真正的图标画在 explorer 那边，所以**不能**从它身上截图或取位置。
+        """
+        exe = os.path.basename(exe or "").lower()
+        if not exe:
+            return []
+        out: list[int] = []
+
+        def cb(h, lp):
+            try:
+                if _class(h) == NOTIFY_HOST_CLASS:
+                    if os.path.basename(self._exe_for(_pid(h))).lower() == exe:
+                        out.append(int(h))
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+        try:
+            _u32.EnumWindows(_WNDENUMPROC(cb), 0)
+        except Exception:  # noqa: BLE001
+            return []
+        return out
+
+    def show_from_tray(self, exe: str, main: int | None = None) -> bool:
+        """让被藏进托盘的 Electron 应用**自己**把窗口显示出来（推荐做法）。
+
+        原理：Electron 主进程用 `Tray` 建图标，点击事件由 `Electron_NotifyIconHostWindow`
+        收到 `WM_APP+1`（wParam = 图标 id，lParam = 鼠标消息）后回调，应用在回调里
+        调 `window.show() + window.focus()`。这里就是替用户点那一下。
+
+        为什么必须走这条路：`ShowWindow(SW_SHOW)` 只把 Win32 的 `WS_VISIBLE` 位补回去，
+        Electron/Chromium 侧仍认为窗口是隐藏的，合成器于是停摆 —— 画面停在旧帧、光标
+        划过不重绘、点击与滚轮全部丢弃（实测 DeepSeek Harness：`PrintWindow` 拿到的
+        每一帧像素差恒为 0，hover / click / wheel 全无效）。走托盘回调则由应用自己
+        走完整的显形流程，实测 hover 重绘 18 731 px、点击重绘 18 741 px、滚轮 267 934 px。
+
+        图标 id 无法从外部查到，按 0..15 试：id 不对时 Electron 直接忽略，无副作用。
+        每次发完要**等一会儿**再回读——`show()` 由主进程转到窗口那边执行，不是同步完成；
+        实测约 100~300 ms 才变可见，所以每个 id 之后小等一次，全部试完再补一次长等。
+        """
+        main = main if main is not None else self.find_main_window(exe)
+        try:
+            if main and _u32.IsWindowVisible(main):
+                return self.activate(main)
+        except Exception:  # noqa: BLE001
+            pass
+
+        def shown() -> bool:
+            nonlocal main
+            if main is None:
+                main = self.find_main_window(exe)
+            return bool(main) and bool(_u32.IsWindowVisible(main))
+
+        for host in self._notify_hosts(exe):
+            for icon_id in range(0, 16):
+                try:
+                    _u32.SendMessageW(host, WM_APP + 1, icon_id, WM_LBUTTONDOWN)
+                    _u32.SendMessageW(host, WM_APP + 1, icon_id, WM_LBUTTONUP)
+                except Exception:  # noqa: BLE001
+                    continue
+                time.sleep(0.05)
+                if shown():
+                    return self.activate(main)
+            for _ in range(20):                   # 全部试完再等最多约 1 s
+                if shown():
+                    return self.activate(main)
+                time.sleep(0.05)
+        return False
+
+    def reveal(self, hwnd: int) -> bool:
+        """把窗口叫到前台，连藏进托盘的也算。
+
+        **只对「可见但最小化 / 被挡住」的窗口可靠。** 窗口一旦被应用自己藏起来
+        （`IsWindowVisible` 为 False，Electron 关到托盘就是这种），这里会退化成
+        `ShowWindow(SW_SHOW)` 强显 —— 像素画得出来，但应用仍以为自己在托盘里，
+        点哪都没反应（画面停在旧帧）。Electron 应用请改用 `show_from_tray(exe)`，
+        让应用自己走显形流程。
+        """
+        try:
+            hwnd = int(hwnd)
+            if not _u32.IsWindow(hwnd):
+                return False
+            if not _u32.IsWindowVisible(hwnd):
+                _u32.ShowWindow(hwnd, SW_SHOW)
+        except Exception:  # noqa: BLE001
+            pass
+        return self.activate(hwnd)
 
     def restore_running(self, exe: str) -> bool:
         return self.summon(exe)
