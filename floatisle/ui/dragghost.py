@@ -7,8 +7,8 @@
 不需要跨进程：源和落点都在浮屿自己家里，用普通鼠标事件就够（Qt 在按住期间有
 隐式抓取，鼠标出了窗口也照样收得到 move / release，滑块拖出窗口就是这么工作的）。
 
-长按分裂小卫星也是同一套动作（按住 → 跟着走 → 松手落点），只是落点之后做的事
-不同，所以合成一个 DragSession：谁发起谁负责在 move / release 里转发坐标，
+整条动作就是「按住 → 跟着走 → 松手落点」，落点之后做的事由发起方决定，
+所以合成一个 DragSession：谁发起谁负责在 move / release 里转发坐标，
 落点由 app 注册的 on_drop 决定去向。
 """
 from __future__ import annotations
@@ -86,16 +86,14 @@ class DragSession(QtCore.QObject):
     def __init__(self):
         super().__init__(None)
         self.payload: dict | None = None
-        self.mode = "absorb"             # "absorb" 拖去吞；"satellite" 拖去分裂
+        self.mode = "absorb"             # 落点类型，交给 app 的 on_drop 判断
         self._ghost = _Ghost()
         self._active = False
         self._origin = QtCore.QPoint(0, 0)   # 起手位置，用来算「拖出去多远」
         self.travel = 0                      # 到目前为止离起手点的最大距离（px）
-        self._carry_offset = QtCore.QPoint(0, 0)   # 拖真窗口时：窗口相对光标的位置
         self._on_drop = None             # (payload, mode, QPoint) -> bool
         self._on_begin = None            # () -> None
         self._on_finish = None           # () -> None
-        self._carry = None               # 直接拖着走真窗口（长按拖出小卫星）
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
@@ -111,30 +109,19 @@ class DragSession(QtCore.QObject):
 
     # ---------------------------------------------------------------- 生命周期
     def start(self, payload: dict | None, preview: str = "", mode: str = "absorb",
-              glyph: str | None = None, carry=None) -> bool:
-        """起手。
-
-        carry 给一个真窗口时（长按拖出小卫星），就不显示幽灵，直接拖着那个窗口走 ——
-        用户要看到的是卫星跟着手，不是一条占位提示。
-        """
+              glyph: str | None = None) -> bool:
+        """起手。payload 为空直接拒绝；已在拖的会先收掉上一次。"""
         if not payload:
             return False
         self.cancel()
         self.payload = dict(payload)
-        self.mode = mode if mode in ("absorb", "satellite") else "absorb"
+        self.mode = mode or "absorb"
         self._active = True
         self._origin = QtGui.QCursor.pos()
         self.travel = 0
-        if carry is not None:
-            self._carry = carry
-            self._carry_offset = carry.pos() - self._origin
-            self._ghost.hide()
-        else:
-            self._carry = None
-            self._carry_offset = QtCore.QPoint(0, 0)
-            self._ghost.set_content(preview or "拖到岛上松开", glyph)
-            self._ghost.move(self._origin + QtCore.QPoint(16, 14))
-            self._ghost.show()
+        self._ghost.set_content(preview or "拖到岛上松开", glyph)
+        self._ghost.move(self._origin + QtCore.QPoint(16, 14))
+        self._ghost.show()
         self._timer.start()
         if self._on_begin is not None:
             try:
@@ -148,16 +135,6 @@ class DragSession(QtCore.QObject):
             return
         gp = gpos or QtGui.QCursor.pos()
         self.travel = max(self.travel, (gp - self._origin).manhattanLength())
-        if self._carry is not None:
-            p = gp + self._carry_offset
-            try:
-                # 拖真窗口时要跟着屏幕边界夹住，否则能一路拖出可见区
-                from .satellite import _clamp_to_screens
-                p = _clamp_to_screens(p, self._carry.size())
-            except Exception:            # noqa: BLE001
-                pass
-            self._carry.move(p)
-            return
         self._ghost.move(gp + QtCore.QPoint(16, 14))
 
     def _tick(self):
@@ -197,7 +174,6 @@ class DragSession(QtCore.QObject):
     def _close(self):
         self._active = False
         self.payload = None
-        self._carry = None
         self._timer.stop()
         self._ghost.hide()
         if self._on_finish is not None:

@@ -40,7 +40,6 @@ from ...services.agent.model import (STATUS_ACTIVE, STATUS_COMPLETED, STATUS_IDL
                                      STATUS_LABELS, AgentSession, fmt_tokens,
                                      provider_full_name, provider_label)
 from ...services.agent.service import AgentService, RoundResult
-from ..longpress import LongPress
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (IconButton, Label, LineEdit, ScrollArea, Themed, glyph_pixmap,
                        hbox, painter, vbox)
@@ -633,7 +632,6 @@ class AgentList(QtWidgets.QWidget, Themed):
     """
 
     picked = QtCore.Signal(object)
-    row_long = QtCore.Signal(object)     # 长按 400ms：分裂成小卫星（活岛阶段 C）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -644,18 +642,10 @@ class AgentList(QtWidgets.QWidget, Themed):
         self._hover = -1
         self._hit = -1
         self._now = 0
-        self._hold = LongPress(self)
-        self._hold.fired.connect(self._on_long)
-        self._hold_row = -1
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setMouseTracking(True)
         self.setFixedHeight(int(_ROW_H))
         self._hook_theme()
-
-    def _on_long(self) -> None:
-        row, self._hold_row = self._hold_row, -1
-        if 0 <= row < len(self.rows):
-            self.row_long.emit(self.rows[row])
 
     # ------------------------------------------------------------ 数据
     def set_rows(self, rows: list[AgentSession], empty: str = "") -> None:
@@ -687,12 +677,9 @@ class AgentList(QtWidgets.QWidget, Themed):
         if row != self._hover:
             self._hover = row
             self.update()
-        if self._hold.pending():
-            self._hold.move(e.position())
         super().mouseMoveEvent(e)
 
     def leaveEvent(self, e):
-        self._hold.cancel()
         if self._hover != -1 or self._hit != -1:
             self._hover = -1
             self._hit = -1
@@ -708,17 +695,12 @@ class AgentList(QtWidgets.QWidget, Themed):
         # 拿到隐式 grab，之后的 release 只送给岛，行就永远响应不了。
         if e.button() == Qt.MouseButton.LeftButton:
             self._hit = row
-            self._hold_row = row
-            self._hold.press(e.position())
             self.update()
         e.accept()
 
     def mouseReleaseEvent(self, e):
         row = self._row_at(e.position().y())
         hit, self._hit = self._hit, -1
-        if self._hold.release():
-            e.accept()
-            return
         if row >= 0 and row == hit and 0 <= row < len(self.rows):
             self.picked.emit(self.rows[row])
         self.update()
@@ -1285,7 +1267,6 @@ class AgentPage(Page):
         # ── 左栏：会话卡片
         self.lst = AgentList()
         self.lst.picked.connect(self._on_pick)
-        self.lst.row_long.connect(self._pin_session)
         self.scroll = ScrollArea()
         self.scroll.inner.setLayout(vbox(self.lst, None))
 
@@ -1531,15 +1512,6 @@ class AgentPage(Page):
         self.lst.set_rows(self._visible(), self._empty_text())
         self.detail.set_session(session)
         self._set_detail_open(not same)
-
-    def _pin_session(self, session: AgentSession):
-        """长按一条会话：分裂成小卫星，之后会话状态实时跟着它。"""
-        feed = getattr(self.ctx, "feed", None)
-        if feed is None or session is None:
-            return
-        feed.spawn_agent(session)
-        if self.island is not None:
-            self.island.activity({"glyph": G.PIN, "title": "已分裂到桌面"}, 2.0)
 
     def _on_action(self, kind: str):
         if kind == "close":

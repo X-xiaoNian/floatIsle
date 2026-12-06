@@ -48,8 +48,6 @@ DEFAULTS: dict = {
             "morph": True,          # 形态记忆：按前台应用变形（细长 / 鼓起 / 细边）
             "visual": True,         # 活的视觉：专辑主色染色、脉搏、全屏透明
             "absorb": True,         # 可吞噬：剪贴板吸入与拖出
-            "satellites": True,     # 小卫星：长按分裂出的活胶囊
-            "max_satellites": 3,    # 同时最多几颗小卫星（超出回收最旧；独立于 snip.max_pins）
             "debug": False,         # 收起态角落显示当前模式与前台分类
         },
     },

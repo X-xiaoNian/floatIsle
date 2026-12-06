@@ -7,6 +7,27 @@
 > 因此本文件的第一条正式版本是 `1.0.0`；`1.3.0` 及更早的提交属于上游历史，
 > 只在下文「上游历史」里保留一行摘要，不再作为本项目的版本号使用。
 
+## [未发布]
+
+### 移除
+
+- **小卫星整条线撤掉**（用户反馈「独立出来一个岛就没必要」）：长按分裂出的浮动小胶囊从来没
+  比岛上的结果条多装一点东西 —— 岛收起态的 result 视图是 60 px 两行文字 + 工具键，卫星是
+  40 px 一行字 + 一个叉，而落点就在鼠标旁 `(+14, +10)`，所谓「拖到任意位置」根本走不出岛边。
+  代价却是一整套第二窗口生命周期（跨屏 DPR、分层窗口拖动、截图排除、穿透、焦点、回收时机）。
+  - 删 `ui/satellite.py`（`Satellite` / `SatelliteHost` / `_clamp_to_screens`）、`ui/feed.py`
+    （`SatelliteFeed`）、`ui/longpress.py`（`LongPress`）。
+  - 删四处长按入口：消息历史、自选股、Agent 会话、译文卡片；删收起态长按岛本身分裂最近一条
+    未读（`Island.long_press` 信号与 `lp_timer` 一并移除，`ui/island.py` 里的鼠标事件不再有
+    dragghost 转发分支）。
+  - `ui/living.py` 去掉 `MODE_SATELLITE` 及其合法转换，状态机剩 `idle` / `context` / `absorbing`。
+  - `ui/absorb.py` 的 `_spawn()` 只保留「就地 `compact.show_result()`」，删掉吐卫星的回退分支。
+  - `ui/dragghost.py` 删 `carry` 机制（直接拖着真窗口走），拖动会话只剩「幽灵 + 落点」。
+  - 配置删 `island.living.satellites` / `max_satellites`，设置页「活岛效果」少一行开关。
+    `_merge` 不删多余键，老 `config.json` 里留着的这两个键没有任何代码读，无害。
+
+- 保留不动：剪贴板 / 外部文件拖进岛被吸入（`absorb` + `dragghost`）这条线一行未改。
+
 ## [1.5.0] — 2026-12-04
 
 ### 新增

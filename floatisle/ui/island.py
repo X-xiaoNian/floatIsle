@@ -220,7 +220,6 @@ class Island(QtWidgets.QWidget):
     mode_changed = QtCore.Signal(str)
 
     play_pause_requested = QtCore.Signal()      # 收起态音乐视图的播放 / 暂停键
-    long_press = QtCore.Signal()                # 收起态长按（阶段 C：分裂小卫星）
 
     def __init__(self, pages: list, peak_fn=None, living=None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
@@ -334,7 +333,6 @@ class Island(QtWidgets.QWidget):
         self.timer.setInterval(16)
         self.timer.timeout.connect(self._tick)
         self.poll = QtCore.QTimer(self, interval=25, timeout=self._poll_hover)
-        self.lp_timer = QtCore.QTimer(self, singleShot=True, interval=400, timeout=self._long_press)
         self._click_timer = QtCore.QTimer(self, singleShot=True, timeout=self._single_click)
         self._dbl_filter = _BlankDoubleClick(self)
         QtWidgets.QApplication.instance().installEventFilter(self._dbl_filter)
@@ -1426,7 +1424,7 @@ class Island(QtWidgets.QWidget):
         if not (user32.GetAsyncKeyState(0x01) & 0x8000):
             self._drop_band_pt = None
             return False
-        # 岛内拖动（拖岛、拖小卫星、岛内拖条目）自己会画幽灵，别掺和
+        # 岛内拖动（拖岛、拖剪贴板条目）自己会画幽灵，别掺和
         from . import dragghost
         if dragghost.busy() or self.mode == "drag":
             return False
@@ -1458,7 +1456,7 @@ class Island(QtWidgets.QWidget):
         if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
             self._prev_fg = None
             self.release_focus()
-        # 正拖着小卫星出岛：鼠标一定压在岛上，别让悬停展开把岛撑大（拖到一半岛变形很难受）
+        # 正拖着剪贴板条目出岛：鼠标一定压在岛上，别让悬停展开把岛撑大（拖到一半岛变形很难受）
         from . import dragghost
         if dragghost.busy():
             self._hover_since = self._out_since = None
@@ -1542,18 +1540,13 @@ class Island(QtWidgets.QWidget):
             e.ignore()
             return
         if e.button() == Qt.MouseButton.LeftButton:
-            # 结果条上的工具键优先：按下就吃掉，不给长按分裂、也不给拖动岛
+            # 结果条上的工具键优先：按下就吃掉，不给拖动岛
             btn = self._on_result_button(e.position())
             if btn:
                 self._hit_result(btn)
                 e.accept()
                 return
             self._press = e.position()
-            # 收起态按住不放 → 400ms 后分裂小卫星（展开态与细边态不接管）
-            if (not self.expanded and self.mode == "anchored" and not self.edge_strip
-                    and not self.passthrough()):
-                # 位移超过 4px 会在 mouseMoveEvent 里 stop()，不用另外记起点
-                self.lp_timer.start()
         elif e.button() == Qt.MouseButton.RightButton:
             # 只有「没人认领」的右键才落到这里：列表行（消息 / 自选股）会在自己的
             # mousePressEvent 里 accept 掉右键，否则菜单会在按下瞬间弹出并抢走鼠标，
@@ -1561,15 +1554,8 @@ class Island(QtWidgets.QWidget):
             self.menu_requested.emit(e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
-        # 正拖着小卫星：不进拖动岛本体，也不展开，只把坐标转给拖动会话
-        from . import dragghost
-        sess = dragghost.session()
-        if sess.active():
-            sess.move(e.globalPosition().toPoint())
-            return
-        # 按住并移动即开始拖动（不需要长按）；固定时不允许拖动
+        # 按住并移动即开始拖动岛（不需要长按）；固定时不允许拖动
         if self._press is not None and (e.position() - self._press).manhattanLength() > 4:
-            self.lp_timer.stop()
             self._press = None
             if not self.pinned_position():
                 self.begin_drag(QtGui.QCursor.pos())
@@ -1629,14 +1615,6 @@ class Island(QtWidgets.QWidget):
             self.activity({"glyph": G.CLOSE, "title": "打不开"}, 2.0)
 
     def mouseReleaseEvent(self, e):
-        self.lp_timer.stop()
-        # 长按拖出的小卫星：松手就是落点
-        from . import dragghost
-        sess = dragghost.session()
-        if sess.active():
-            self._press = None
-            sess.drop(e.globalPosition().toPoint())
-            return
         if self._press is not None and self._on_play_button(e.position()) and self._on_play_button(self._press):
             self._press = None
             self.play_pause_requested.emit()
@@ -1672,20 +1650,6 @@ class Island(QtWidgets.QWidget):
             self.locks.discard("pin")
             self.release_focus()
             self.collapse()
-
-    def _long_press(self):
-        """收起态按住 400ms：从岛里「捏」出一颗小卫星，跟着鼠标走，松手落地。
-
-        内容由 app 决定（它才知道最近一条消息是什么），这里只发信号；拖动会话由
-        app 那条回调起，落点是松手时的鼠标位置，不是岛的锚点 —— 早先直接 spawn 到
-        锚点会让卫星跑到屏幕左上角，用户根本看不见。
-        """
-        if self.expanded or self.mode != "anchored" or self.living is None:
-            return
-        if not self.living.enabled or not self.living.satellites:
-            return
-        self._press = None
-        self.long_press.emit()
 
     # ---------------- 穿透模式 ----------------
     def passthrough(self) -> bool:

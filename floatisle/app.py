@@ -318,64 +318,19 @@ def main():
     ctx.living = island.living
     compact = island.compact
 
-    # ---------------- 可吞噬（阶段 B）：被吞的东西变成小卫星 ----------------
+    # ---------------- 可吞噬（阶段 B）：被吞的东西就地摊在胶囊上 ----------------
     from .ui.absorb import Absorb
-    from .ui.feed import SatelliteFeed
-    from .ui.satellite import SatelliteHost
 
-    satellites = SatelliteHost()
-    satellites.max_count = int(getattr(island.living, "max_satellites", 3) or 3)
-    satellites.is_on_island = island._inside     # 拖回岛上就融合
-    ctx.satellites = satellites
     absorb = Absorb(ctx)
-    absorb.attach(island, island.living, satellites)
+    absorb.attach(island, island.living)
     island.absorb = absorb
     ctx.absorb = absorb
-    # 阶段 C：长按分裂出来的卫星挂在数据源上，靠现有服务信号换字
-    feed = SatelliteFeed(ctx, satellites, island)
-    feed.attach()
-    ctx.feed = feed
 
-    # ---------------- 拖拽（剪贴板吸入 / 长按拖出小卫星） ----------------
+    # ---------------- 拖拽（剪贴板吸入） ----------------
     # 不用 QDrag：OLE 落到分层窗口上不可靠。这里用普通鼠标事件 + 幽灵，
     # 落点统一走 on_drop，见 ui/dragghost.py 的模块说明。
     from .ui import dragghost
     from .ui.absorb import payload_for_clip
-
-    def drop_satellite(payload: dict, gp: QtCore.QPoint) -> bool:
-        """长按拖出的小卫星：松手处就是落点；落在岛上则收回（融合）。"""
-        carried = (payload or {}).get("carried")
-        if carried is not None:
-            # 这颗是长按当场建好、一路拖过来的（见 pin_latest）：位置已经跟手走完了，
-            # 这里只补两件事 —— 拖回岛上就融合，没拖远就贴到岛下方别被压住。
-            # 绝不能再 spawn 一颗，否则同一条消息会变成两个窗口。
-            anchor = island.mapToGlobal(island.body.center().toPoint())
-            satellites.set_anchor(anchor)
-            moved = dragghost.session().travel > 24
-            if island._inside(gp) and moved:
-                carried.recall(anchor)
-            elif island._inside(gp):
-                # 长按后原地松手：还是要给个能看见的地方，否则「长按没反应」
-                carried.move(satellites.birth_position(carried.size()))
-            return True
-        rows = list(getattr(ctx.notify, "history", None) or [])
-        counts = getattr(ctx.notify, "counts", {}) or {}
-        pick = next((r for r in rows if int(counts.get(str(r.get("kind") or ""), 0) or 0) > 0),
-                    rows[0] if rows else None)
-        if pick is None:
-            island.activity({"glyph": G.PIN, "title": "还没有消息"}, 2.0)
-            return False
-        at = QtCore.QPoint(gp)
-        if island._inside(gp):
-            body = island.body
-            at = island.mapToGlobal(QtCore.QPoint(int(body.center().x()),
-                                                  int(body.bottom()) + 16))
-        sat = feed.spawn_message(pick, at=at)
-        if sat is None:
-            return False
-        satellites.set_anchor(island.mapToGlobal(island.body.center().toPoint()))
-        island.activity({"glyph": G.PIN, "title": "已拖到桌面"}, 1.8)
-        return True
 
     def drop_absorb(payload: dict, gp: QtCore.QPoint) -> bool:
         """剪贴板条目拖到岛上：松开处命中岛本体才吞。"""
@@ -389,8 +344,6 @@ def main():
         return bool(absorb.absorb(plug))
 
     def on_drop(payload: dict, mode: str, gp: QtCore.QPoint) -> bool:
-        if mode == "satellite":
-            return drop_satellite(payload, gp)
         return drop_absorb(payload, gp)
 
     def drag_begin():
@@ -406,32 +359,6 @@ def main():
         island.locks.discard("pin")
 
     dragghost.session().bind(on_drop=on_drop, on_begin=drag_begin, on_finish=drag_finish)
-
-    def pin_latest():
-        """收起态长按：把那颗卫星**当场拖出来**，松手才落定。
-
-        以前是长按一响就直接 spawn 到锚点，锚点还是 (0,0)，于是卫星跑到左上角、
-        用户根本看不到 —— 看不见的东西也没法「跟着拖」。现在先建出来摆在手边，
-        再交给 DragSession 拖着走，松手处就是最终位置。
-        """
-        rows = list(getattr(ctx.notify, "history", None) or [])
-        counts = getattr(ctx.notify, "counts", {}) or {}
-        pick = next((r for r in rows if int(counts.get(str(r.get("kind") or ""), 0) or 0) > 0),
-                    rows[0] if rows else None)
-        if pick is None:
-            island.activity({"glyph": G.PIN, "title": "还没有消息"}, 2.0)
-            return
-        gp = QtGui.QCursor.pos()
-        sat = feed.spawn_message(pick, at=gp)
-        if sat is None:
-            island.activity({"glyph": G.PIN, "title": "拖不出来"}, 2.0)
-            return
-        satellites.set_anchor(island.mapToGlobal(island.body.center().toPoint()))
-        dragghost.session().start({"kind": "satellite", "carried": True}, mode="satellite",
-                                  carry=sat)
-        dragghost.session().move(gp)
-
-    island.long_press.connect(pin_latest)
 
     # ---------------- 媒体 ----------------
     media_st = {"key": None, "lyr": None, "prev_view": None, "playing": False}
@@ -704,7 +631,6 @@ def main():
         ctx.weather.refresh()
         if island.living is not None:
             apply_living_cfg(island.living)
-            satellites.max_count = int(getattr(island.living, "max_satellites", 3) or 3)
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
     ctx.reload_cfg = reload_cfg
@@ -886,24 +812,19 @@ def main():
     pulse_svc = AgentService()
 
     def agent_count_done(result):
-        sessions = []
+        n = 0
         try:
-            sessions = result.sessions()
-            n = sum(1 for s in sessions if s.status == STATUS_ACTIVE)
+            n = sum(1 for s in result.sessions() if s.status == STATUS_ACTIVE)
         except Exception:      # noqa: BLE001
             n = 0
         if n != compact.agent_count:
             compact.agent_count = n
             island._kick()
-        # 挂着的 Agent 卫星顺手换一次状态：复用同一轮扫描，不另开轮询
-        if feed.wanted_agents():
-            feed.update_agents(sessions)
 
     def poll_agents():
         living = island.living
-        wanted = feed.wanted_agents()      # 桌面上挂着 Agent 卫星时要一直跟状态
-        if living is None or not living.enabled or (living.context != "ide" and not wanted):
-            # 只在 IDE / 终端在前台、或桌面上有 Agent 卫星时才扫：别的时候省掉整轮 IO
+        if living is None or not living.enabled or living.context != "ide":
+            # 只在 IDE / 终端在前台时才扫：别的时候省掉整轮 IO
             if compact.agent_count:
                 compact.agent_count = 0
                 island._kick()

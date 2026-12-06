@@ -11,7 +11,6 @@ from ...core import langs
 from ...core.config import cfg
 from ...live import models as live_models
 from ..anim import clamp
-from ..longpress import LongPress
 from ..theme import G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Combo, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea,
                        Segmented, TextEdit, hbox, painter, vbox)
@@ -677,38 +676,6 @@ class WordbookView(QtWidgets.QWidget):
         self.count.setText(f"{len(cards)} 个词")
 
 
-class _PinCard(Card):
-    """译文卡片：按住 400ms 把它分裂成小卫星（活岛阶段 C）。
-
-    卡片里放的是可选中的 QLabel，按下事件会被它吃掉，所以这里给子控件装
-    事件过滤器，长按判定与点选文字互不干扰（移动超过 6px 就自动取消）。
-    """
-
-    long_pressed = QtCore.Signal()
-
-    def __init__(self):
-        super().__init__(radius=16)
-        self._hold = LongPress(self)
-        self._hold.fired.connect(self.long_pressed)
-
-    def watch(self, *widgets):
-        for w in widgets:
-            w.installEventFilter(self)
-        return self
-
-    def eventFilter(self, obj, e):
-        t = e.type()
-        if t == QtCore.QEvent.Type.MouseButtonPress:
-            if e.button() == Qt.MouseButton.LeftButton:
-                self._hold.press(e.position())
-        elif t == QtCore.QEvent.Type.MouseMove:
-            if self._hold.pending():
-                self._hold.move(e.position())
-        elif t == QtCore.QEvent.Type.MouseButtonRelease:
-            self._hold.release()
-        return super().eventFilter(obj, e)
-
-
 class TranslatePage(Page):
     key, glyph, title, height = "trans", G.TRANSLATE, "翻译", 330
 
@@ -725,8 +692,7 @@ class TranslatePage(Page):
         clipb.clicked.connect(lambda: ctx.actions.translate_clipboard(show_page=True))
         self.copy = IconButton(G.COPY, 30, 13, "复制译文")
         self.copy.clicked.connect(self._copy)
-        self.out_card = _PinCard()
-        self._pin_src = ""
+        self.out_card = Card(radius=16)
         self.out = QtWidgets.QLabel()
         self.out.setWordWrap(True)
         self.out.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -745,8 +711,6 @@ class TranslatePage(Page):
         self._auto_sentence = ""
         self.out_card.setLayout(vbox(hbox(self.state, None, self.copy),
                                      (sc, 1), spacing=2, margins=(14, 6, 8, 10)))
-        self.out_card.watch(self.out, sc, sc.viewport())
-        self.out_card.long_pressed.connect(self._pin_translation)
         text_w = QtWidgets.QWidget()
         text_w.setLayout(vbox(self.input, hbox(go, clipb, self.add_btn, None, spacing=6),
                               (self.out_card, 1), spacing=8))
@@ -1066,19 +1030,7 @@ class TranslatePage(Page):
         if rid == self.req:
             self.out.setText(text)
             self.state.setText("")
-            self._pin_src = self.input.toPlainText().strip()
             self._flush_auto_add(text)
-
-    def _pin_translation(self):
-        """长按译文卡片：把「原文 → 译文」分裂成一颗小卫星。"""
-        out = self.out.text().strip()
-        src = self._pin_src or self.input.toPlainText().strip()
-        feed = getattr(self.ctx, "feed", None)
-        if feed is None or not out or out.startswith("翻译失败"):
-            return
-        feed.spawn_translation(src, out)
-        if self.island is not None:
-            self.island.activity({"glyph": G.PIN, "title": "已分裂到桌面"}, 2.0)
 
     def _fail(self, rid, err):
         if rid == self.req:

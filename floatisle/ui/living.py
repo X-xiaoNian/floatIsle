@@ -1,16 +1,15 @@
 # -*- coding: utf-8 -*-
-"""活岛：形态记忆 + 活视觉 + 可吞噬 + 小卫星的总调度。
+"""活岛：形态记忆 + 活视觉 + 可吞噬的总调度。
 
 这个模块是「Living Island」唯一允许判断前台窗口、唯一持有活岛状态的地方。
 `ui/island.py` 只从这里读三个数字：尺寸倍数、形变波函数、染色层，加上一个
 「要不要变成细边」的布尔；它不认识 ide / media / chat，也不认识任何服务。
 
-四个状态（规范 §1.4）：
+三个状态（规范 §1.4）：
 
     idle       什么都没发生，岛跟以前完全一样
     context    前台应用给出上下文（IDE / 媒体 / 全屏 / 聊天）
     absorbing  正在把东西吸进去（颈部收缩 + 内容缩小淡出）
-    satellite  已经吐出小卫星
 
 状态转换必须走 set_mode()，那里有白名单和日志；形状不在这个类里改 —— 这里只产出
 参数（倍数 / 波函数 / 颜色），真正动形状的还是 island 的 _update_geometry。
@@ -33,8 +32,7 @@ from .shape import bulge, pulse, tint as tint_color
 MODE_IDLE = "idle"
 MODE_CONTEXT = "context"
 MODE_ABSORBING = "absorbing"
-MODE_SATELLITE = "satellite"
-MODES = (MODE_IDLE, MODE_CONTEXT, MODE_ABSORBING, MODE_SATELLITE)
+MODES = (MODE_IDLE, MODE_CONTEXT, MODE_ABSORBING)
 
 KIND_IDE = "ide"
 KIND_MEDIA = "media"
@@ -43,10 +41,9 @@ KIND_CHAT = "chat"
 KIND_OTHER = "other"
 
 _LEGAL = {
-    MODE_IDLE: {MODE_CONTEXT, MODE_ABSORBING, MODE_SATELLITE},
-    MODE_CONTEXT: {MODE_IDLE, MODE_ABSORBING, MODE_SATELLITE},
-    MODE_ABSORBING: {MODE_IDLE, MODE_CONTEXT, MODE_SATELLITE},
-    MODE_SATELLITE: {MODE_IDLE, MODE_CONTEXT, MODE_ABSORBING},
+    MODE_IDLE: {MODE_CONTEXT, MODE_ABSORBING},
+    MODE_CONTEXT: {MODE_IDLE, MODE_ABSORBING},
+    MODE_ABSORBING: {MODE_IDLE, MODE_CONTEXT},
 }
 
 ABSORB_S = 0.28          # 吸入动画时长（规范阶段 B）
@@ -102,9 +99,7 @@ class Living(QtCore.QObject):
         self.morph = bool(node.get("morph", True))
         self.visual = bool(node.get("visual", True))
         self.absorb = bool(node.get("absorb", True))
-        self.satellites = bool(node.get("satellites", True))
         self.debug = bool(node.get("debug", False))
-        self.max_satellites = max(1, int(node.get("max_satellites", 3) or 3))
 
     def reload(self):
         """设置页改完调这个：关掉总开关会立刻停轮询并把所有形变归零。"""
@@ -147,7 +142,7 @@ class Living(QtCore.QObject):
         self.prev_mode = self.mode
         self.mode = mode
         self._mode_at = time.perf_counter()
-        if mode in (MODE_ABSORBING, MODE_SATELLITE):
+        if mode == MODE_ABSORBING:
             self._reentry = self.prev_mode
         note(f"活岛状态：{self.prev_mode} -> {mode}（{reason or '未说明'}）")
         self.mode_changed.emit(mode)
@@ -161,8 +156,8 @@ class Living(QtCore.QObject):
             self._proportion.to(0.0)
             self._pulse.to(0.0)
             return
-        # 吸入/吐卫星期间不让前台抢状态；结束后自然回落
-        if self.mode in (MODE_ABSORBING, MODE_SATELLITE):
+        # 吸入期间不让前台抢状态；结束后自然回落
+        if self.mode == MODE_ABSORBING:
             return
         self.set_mode(MODE_IDLE if kind == KIND_OTHER else MODE_CONTEXT, f"前台 {kind}")
         self._proportion.to(1.0 if kind == KIND_IDE else 0.0, 220.0, 0.8)
@@ -210,29 +205,16 @@ class Living(QtCore.QObject):
         self._absorb.snap(0.0)
         self._absorb_until = 0.0
         cb, self._on_done = self._on_done, None
-        if ok and self.enabled and self.satellites:
-            self.set_mode(MODE_SATELLITE, "吐出小卫星")
-        else:
-            self.set_mode(self._fallback_mode(), "吸入结束")
+        self.set_mode(self._fallback_mode(), "吸入结束")
         if callable(cb):
             cb(ok)
 
     def _fallback_mode(self) -> str:
-        """退出吸入/卫星时回哪个状态：记得进来之前是什么，别一律回 idle。"""
+        """退出吸入口时回哪个状态：记得进来之前是什么，别一律回 idle。"""
         base = self._reentry if self._reentry in (MODE_IDLE, MODE_CONTEXT) else MODE_IDLE
         if self.morph:
             return MODE_CONTEXT if self.context != KIND_OTHER else MODE_IDLE
         return base
-
-    # -------------------------------------------------- 阶段 C：卫星
-    def enter_satellite(self, reason: str = "吐出小卫星"):
-        if not self.enabled or not self.satellites:
-            return False
-        return self.set_mode(MODE_SATELLITE, reason)
-
-    def leave_satellite(self):
-        if self.mode == MODE_SATELLITE:
-            self.set_mode(self._fallback_mode(), "小卫星收回")
 
     # -------------------------------------------------- 出参：给 island 的三个数字
     def size_mul(self) -> tuple[float, float]:
@@ -385,5 +367,5 @@ def apply_living_cfg(living: "Living | None") -> bool:
 
 
 __all__ = ["Living", "apply_living_cfg", "dominant_color", "MODE_IDLE", "MODE_CONTEXT",
-           "MODE_ABSORBING", "MODE_SATELLITE", "MODES", "KIND_IDE", "KIND_MEDIA",
+           "MODE_ABSORBING", "MODES", "KIND_IDE", "KIND_MEDIA",
            "KIND_FULLSCREEN", "KIND_CHAT", "KIND_OTHER"]

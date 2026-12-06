@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""可吞噬（阶段 B）：把拖到岛上的东西吸进去，按类型分发，再把结果吐成小卫星。
+"""可吞噬（阶段 B）：把拖到岛上的东西吸进去，按类型分发，结果就地摊在胶囊上。
 
 只有这一个模块知道「文本→翻译 / 图片→识别+翻译 / 程序→启动器」这条映射；
 拖动本身由 `ui/dragghost.py` 管（普通鼠标事件，不走 OLE，否则落到分层窗口上没反应），
@@ -180,7 +180,7 @@ def payload_from_mime(mime) -> dict | None:
 
 
 class Absorb(QtCore.QObject):
-    """把一次「吞」拆成三步：起动画 → 干活 → 吐卫星 / 回弹。"""
+    """把一次「吞」拆成三步：起动画 → 干活 → 就地摊结果 / 回弹。"""
 
     done = QtCore.Signal(str, bool)          # (kind, ok)
 
@@ -191,11 +191,10 @@ class Absorb(QtCore.QObject):
         self.ctx = ctx
         self.island = None
         self.living = None
-        self.host = None
         self._payload: dict | None = None
         self._kind = ""
         self._ready = False                  # 结果是否已经拿到
-        self._result: dict | None = None     # 待吐出的卫星内容
+        self._result: dict | None = None     # 待摊开的结果内容
         self._failed = ""
         self._req = -1
         self._spawned = False
@@ -207,10 +206,9 @@ class Absorb(QtCore.QObject):
         self._peek_timer.timeout.connect(self._restore_view)
 
     # ---------------- 装配 ----------------
-    def attach(self, island, living, host):
+    def attach(self, island, living):
         self.island = island
         self.living = living
-        self.host = host
         if self.ctx is not None and hasattr(self.ctx, "translate"):
             self.ctx.translate.finished.connect(self._on_translated)
             self.ctx.translate.failed.connect(self._on_trans_failed)
@@ -462,7 +460,7 @@ class Absorb(QtCore.QObject):
             warn(f"吸入多个文件失败：{e}")
             self._fail("这些加不进去")
             return
-        # add_programs 自己去重并提示；这里只补一句小卫星（失败时它内部已提示过）
+        # add_programs 自己去重并提示；这里只补一句结果（失败时它内部已提示过）
         rows = []
         try:
             from .pages.home import launcher_rows
@@ -593,32 +591,14 @@ class Absorb(QtCore.QObject):
         isl = self.island
         compact = getattr(isl, "compact", None) if isl is not None else None
         if compact is not None and hasattr(compact, "show_result"):
-            # 就地摊在胶囊上（带复制 / 关闭工具条），不再另开一颗小卫星：
+            # 就地摊在胶囊上（带复制 / 关闭工具条），不另开窗口：
             # 用户明确要求「翻译直接显示在岛上面」，另开窗口既抢焦点又挡住原来那一块。
             info = dict(info)
             info.setdefault("copy", str(info.get("value") or ""))
             compact.show_result(info, RES_HOLD_S)
-            # finish_absorb() 成功时会把活岛切到「吐卫星」态，这里不进卫星，退回常态
-            self.living.leave_satellite()
             kick = getattr(isl, "_kick", None)
             if callable(kick):
                 kick()
-            self.done.emit(self._kind, True)
-            self._payload = None
-            return
-        self.living.enter_satellite("吸入完成")
-        host = self.host
-        if host is None:
-            self.living.leave_satellite()
-            return
-        if isl is not None:
-            c = isl.body.center().toPoint() if isl.body is not None else QtCore.QPoint(0, 0)
-            host.set_anchor(isl.mapToGlobal(c))
-        sat = host.spawn(info.get("kind", "text"), info.get("title", ""), info.get("value", ""),
-                         info.get("sub", ""), glyph=info.get("glyph"), key=info.get("key", ""))
-        if sat is None:
-            self.living.leave_satellite()
-            return
         self.done.emit(self._kind, True)
         self._payload = None
 

@@ -1,6 +1,6 @@
 # 浮屿 Living Island 规划规范
 
-**文档目的**：把「形态记忆」「活的视觉语言」「可吞噬交互」「小卫星」四个方向写成可执行、可验收、不跑偏的实现规范。
+**文档目的**：把「形态记忆」「活的视觉语言」「可吞噬交互」三个方向写成可执行、可验收、不跑偏的实现规范。
 **读者**：未来实现这些功能的 AI 或开发者。
 **约束**：必须复用现有模块，禁止为新功能重新实现已有能力。
 **版本**：草案 v1.3（2026-12-04）
@@ -24,8 +24,7 @@
 |------|--------|----------|----------|
 | 前台窗口分类 | `services/system.py` 的窗口枚举 | 增加 `classify_foreground()`，返回 `ide` / `media` / `fullscreen` / `chat` / `other`。只做白名单，轮询 ≥ 800ms | 能正确识别常见 IDE、播放器、全屏窗口；匹配不到归 `other` |
 | 液态形变参数 | `ui/shape.py` 的 `deform` / `neck_path` | 增加 `pulse(amount)`、`tint(color, strength)`、`bulge(scale)` 三个纯函数 | 调用后形状路径正确变化，不影响现有拖拽吸附 |
-| 小卫星载体 | 新建（可参考 `snip/pin.py` 的窗口标志与 owner 机制） | 新建 `Satellite` 类（活内容、可拖回岛、不抢焦点、可跨屏） | 现有截图贴图（`PinWindow`）完全不受影响 |
-| 状态机 | 新建 `ui/living.py` | `IslandMode` 状态机（`idle` / `context` / `absorbing` / `satellite`） | 状态转换有日志，禁止直接改形状 |
+| 状态机 | 新建 `ui/living.py` | `IslandMode` 状态机（`idle` / `context` / `absorbing`） | 状态转换有日志，禁止直接改形状 |
 | OCR | 无（当前仓库无 OCR） | 轻量本地 OCR（优先 Windows.Media.Ocr，不引新依赖） | 截图工具条与拖入共用同一路径 |
 
 **禁止**：
@@ -34,8 +33,8 @@
 
 > **状态：已完成（2026-12-04）**。落地位置：`classify_foreground()` / `foreground_info()` /
 > `ForegroundWatcher`（事件钩子 + 800ms 兜底）在 `services/system.py`；`pulse` / `bulge` / `tint`
-> 在 `ui/shape.py`；`Satellite` / `SatelliteHost` 在 `ui/satellite.py`；状态机在 `ui/living.py`
-> 的 `Living`（`MODE_IDLE` / `MODE_CONTEXT` / `MODE_ABSORBING` / `MODE_SATELLITE`）；
+> 在 `ui/shape.py`；状态机在 `ui/living.py`
+> 的 `Living`（`MODE_IDLE` / `MODE_CONTEXT` / `MODE_ABSORBING`）；
 > OCR 在 `core/ocr.py`，截图工具条「识别并翻译」与 `Actions.ocr_translate()` 共用。
 > 偏差说明：OCR 需要 `winrt-Windows.Media.Ocr` 与 `winrt-Windows.Graphics.Imaging` 两个包
 > （原先仓库未装），已获准加入 `requirements.txt` 与 `packaging/windows-x64-constraints.txt`。
@@ -76,7 +75,7 @@
 > 想要旧行为把「形态记忆」关掉。
 
 ### 阶段 B：可吞噬交互（2）
-**目标**：拖入内容被岛「吸入」并分发，拖出时「吐」出可独立存在的小卫星。
+**目标**：拖入内容被岛「吸入」并分发，结果就地摊在收起态胶囊上。
 
 **交互规范**：
 - 文件夹 / 应用：复用首页启动器（加入 `launcher` 数组，取系统图标），效果与现在点「＋」添加一致。
@@ -87,7 +86,7 @@
   - 吸入过程中，收起态的小形象切换到新的「吞噬 / 吃」表情。提供两种表情（吞噬、吃），每次随机一种。动画结束后自动回到之前的表情。
   - 吸入失败（无法识别）时，小形象短暂切换到「困惑 / 吐出」表情（约 1.2 秒），随后恢复。
   - 必须复用现有 `ui/compact.py` 的表情系统，不另做一套。
-- 吐出：从岛中心生成小卫星，可拖动，双击回归岛。
+- 吐出：结果直接摊在收起态胶囊上（`compact.show_result()`），右上有复制 / 关闭。
 - 失败处理：无法识别的内容回弹并显示「不支持」2 秒后消失。
 - 外部拖放（浏览器文字 / 网页图片 / 资源管理器文件与文件夹）与岛内拖动、剪贴板吸入同属「怎么进岛」，三类都要支持：
   岛是 `WA_TranslucentBackground` 的分层窗口，Windows 按逐像素 alpha 做命中测试，**胶囊以外的透明区对 OLE 完全不存在**
@@ -98,15 +97,15 @@
 - 启动器 → 首页现有 launcher 逻辑
 - 翻译 → `services/translate.py`
 - OCR → 新增轻量本地实现（与截图共用）
-- 小卫星载体 → 新建 `Satellite`
+- 结果承载 → `ui/compact.py` 的 result 视图（不另开窗口）
 - 动画 → `shape.py` + `anim.py`
 - 小形象表情 → `ui/compact.py` 现有表情系统
 
 **验收标准**：
-- 拖入文本后 1 秒内出现译文小卫星。
+- 拖入文本后 1 秒内在胶囊上出现译文结果。
 - 吸入动画期间小形象显示吞噬/吃表情（随机），结束后恢复。
 - 失败时小形象短暂显示困惑/吐出表情。
-- 拖回岛时小卫星正确融合消失，不残留窗口。
+- 结果条按 `RES_HOLD_S` 自动收起，不残留窗口。
 - 现有截图贴图功能完全不受影响。
 
 > **状态：已完成（2026-12-04）**。落地位置：`ui/absorb.py`（`Absorb`，拖放 / 剪贴板的唯一分发口，
@@ -114,9 +113,9 @@
 > `ui/island.py` 的 `dragEnterEvent/dragMoveEvent/dragLeaveEvent/dropEvent` 只做转交；
 > 吸入视觉在 `island._update_geometry()`（宽 ×0.86、高 ×0.70）与 `_paint_rest()`（内容 ×0.78 + 淡出）；
 > 表情走 `PetFace.flash()`（`EAT_MOODS=("devour","chew")` 随机、`FAIL_MOODS=("confused","spit")` 1.2 s）；
-> 吐出走 `SatelliteHost.spawn()`，拖回融合靠新增的 `SatelliteHost.hit_test`（实测融合后
-> `count == 0` 且无可见顶层窗口）。实测数据：`absorb_progress` 在 24 帧（约 280 ms）内从 0.045
-> 平滑到 0.995；拖入文本后 20 ms 的假翻译即吐出小卫星；非法内容走 `reject()`（2 s 提示 + 表情）。
+> 吐出改为就地摊在胶囊上：`compact.show_result()`（`mode == "result"`，高 `H_RES` 60、宽 360~680），
+> 不再另开窗口。实测数据：`absorb_progress` 在 24 帧（约 280 ms）内从 0.045
+> 平滑到 0.995；拖入文本后 20 ms 的假翻译即出结果条；非法内容走 `reject()`（2 s 提示 + 表情）。
 >
 > **外部拖放（2026-12-06 补齐）**：`Island.setAcceptDrops(True)` 注册 IDropTarget，OLE 的
 > `dragEnter/dragMove/dragLeave/drop` 全部由 `ui/island.py` 接住后转交 `Absorb`。落点区
@@ -128,14 +127,22 @@
 > 负载在胶囊下方 100 物理像素处松手都能吞下，文件写入 `launcher`，text/html/image 得到
 > `DROPEFFECT_COPY`；落点超出感应带（如 150 px）正确判为不收。
 >
-> **结果就地显示（2026-12-06 改）**：吞下东西处理完之后**不再吐小卫星**，改为摊在收起态胶囊上
+> **结果就地显示（2026-12-06 改）**：吞下东西处理完之后**不再另开窗口**，改为摊在收起态胶囊上
+> （`compact.show_result()`，`RES_HOLD_S` 14 s 后自动收掉，右上有复制 / 关闭）。
+> **旧的小卫星方案已整节撤销**（见阶段 C 的开头说明），`Absorb._spawn()` 里只剩这一条路径。
 > （`CompactView.show_result()` → 新 `mode == "result"`，高 `H_RES`(60)、宽 360~680 自适应）。
-> 上面「吐出：从岛中心生成小卫星」「拖入文本后 1 秒内出现译文小卫星」两条只对**阶段 C 的长按分裂**
-> 成立；`Absorb._spawn()` 里走 `compact.show_result()` 并 `living.leave_satellite()`，只有
-> `compact` 不存在时才退回 `SatelliteHost.spawn()`。结果条右侧一排工具键：`copy` 复制、`close`
+> 上面「吐出：从岛中心生成小卫星」「拖入文本后 1 秒内出现译文小卫星」两条属于**已撤销的阶段 C**，
+> 现在不成立。`Absorb._spawn()` 只走 `compact.show_result()` 这一条路径。结果条右侧一排工具键：`copy` 复制、`close`
 > 收起，文件 / 文件夹 / 网址类结果多一个 `open`（`os.startfile` / `QDesktopServices.openUrl`），
 > 底部一条按剩余时间缩短的进度线（`RES_HOLD_S` 14 s），展开面板或再吞一次立即收掉。
-### 阶段 C：小卫星（5）
+### 阶段 C：小卫星（5）——**已撤销（2026-12-06）**
+
+> **这一段整节作废，仅作历史记录保留。** 用户判断「独立出来一个岛就没必要」：卫星能装的内容
+> 不如岛收起态的结果条，落点又只是在岛边几像素，代价却是一整套第二窗口生命周期。
+> 已删除 `ui/satellite.py` / `ui/feed.py` / `ui/longpress.py`、四处长按入口、`Island.long_press`
+> 与 `lp_timer`、`Living.MODE_SATELLITE`、`Absorb` 的吐卫星回退、`DragSession` 的 `carry`，
+> 以及配置里的 `island.living.satellites` / `max_satellites`。下面内容不再作为实现依据。
+
 **目标**：长按内容可从岛分裂出保持实时更新的小胶囊，拖回即融合。
 
 **规范**：
@@ -158,7 +165,8 @@
 - 超过 3 颗时自动回收最旧的。
 - 可以拖到其他屏幕并正常显示。
 
-> **状态：已完成（2026-12-04）**。长按判定在 `ui/longpress.py`（`LongPress`：400 ms、位移 6 px
+> **状态：曾于 2026-12-04 实现，2026-12-06 整体删除**。下面这段是实现记录，用来对照「为什么删」。
+> 长按判定在 `ui/longpress.py`（`LongPress`：400 ms、位移 6 px
 > 内算长按，`release()` 返回本次按下是否已被长按消费，消费掉就不再触发点击）；数据绑定在
 > `ui/feed.py`（`SatelliteFeed`：消息跟 `notify.counts_changed`、股票跟 `stocks.updated`、
 > Agent 复用 `app.py` 里已有的 `agent_count_done` 那一轮扫描、译文是长按当时的快照）；
@@ -173,7 +181,10 @@
 > `completed` 同步；spawn 5 颗恒为 3 颗且最旧被回收；拖到 `(2000, 900)` 仍可见；`hit_test` 命中
 > 后 `count` 减一且窗口 `isVisible()` 为 False；收起态长按岛能出 `long_press`，展开态不启动定时器。
 > 与规范的差异：`Island.lp_timer` 原先只 `stop()` 从不 `start()`（`_long_press` 是死代码），
-> 本次在收起态 `mousePressEvent` 里补了 `start()`，并保持展开态 / 细边 / 穿透不接管。
+> 当年在收起态 `mousePressEvent` 里补了 `start()`，并保持展开态 / 细边 / 穿透不接管。
+> **2026-12-06 全部移除**：上面提到的 `lp_timer` / `_long_press` / `long_press` 信号、
+> `LongPress`、`SatelliteFeed`、`SatelliteHost`、五处长按入口、`Living.MODE_SATELLITE`、
+> `DragSession.carry` 都不在源码里了，本节只作为决策记录保留。
 
 ## 3. 配置键（必须同时改三处）
 
@@ -185,8 +196,6 @@
   "morph": true,
   "visual": true,
   "absorb": true,
-  "satellites": true,
-  "max_satellites": 3,
   "debug": false
 }
 ```
@@ -200,7 +209,7 @@
 
 - 不做语音输入 / 环境耳语。
 - 不做新的导航页面。
-- 不做云同步小卫星。
+- 不做跨屏漂浮的独立内容窗口（小卫星方案已撤销）。
 - 不修改现有九个页面的布局与高度。
 - 不引入新的第三方图像处理或动画库。
 - 不在 `island.py` 里堆业务逻辑（必须下沉到 `ui/living.py`）。
@@ -216,9 +225,8 @@
 
 ## 6. 补充建议
 
-- **性能开关**：在设置页「外观」增加「活岛效果」总开关，关闭后立即停止所有轮询、形变和小卫星更新（不只是隐藏）。
+- **性能开关**：在设置页「外观」增加「活岛效果」总开关，关闭后立即停止所有轮询、形变和吸入更新（不只是隐藏）。
 - **调试模式**：`living.debug = true` 时在收起态角落显示当前模式与前台分类，方便排查。
-- **小卫星持久化**：位置与类型写入 `data/satellites.json`，重启后可选恢复（默认关闭）。
 - **无障碍**：所有形状变化必须保留文字或数字提示，不能只靠颜色/形变传达信息。
 - **OCR 与截图**：补 OCR 时同步在截图工具条增加「识别并翻译」入口，与拖入共用。
 

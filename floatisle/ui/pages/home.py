@@ -17,7 +17,6 @@ from ...services.favicon import (cached_image, cached_site, fetch_image_async, f
 from ...services.notify import mail_preview, mail_subject
 from ..anim import Spring, clamp
 from ..icons import any_pixmap, is_dark, load_icon, load_image
-from ..longpress import LongPress
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed,
                        fmt_time, glyph_pixmap, hbox, painter, rounded_pixmap, vbox)
@@ -1631,7 +1630,6 @@ def row_desc(r: dict) -> str:
 class HistoryList(QtWidgets.QWidget, Themed):
     row_clicked = QtCore.Signal(dict)
     row_menu = QtCore.Signal(dict)
-    row_long = QtCore.Signal(dict)      # 长按 400ms：分裂成小卫星（活岛阶段 C）
 
     ROW_H = 30.0        # 固定行高，每条消息只占一行
     TEXT_X = 100.0      # 描述列左边界（分类名列之后）
@@ -1647,9 +1645,6 @@ class HistoryList(QtWidgets.QWidget, Themed):
         self._press_row = -1
         self._tops: list[float] = []
         self._total = self.ROW_H
-        self._hold = LongPress(self)
-        self._hold.fired.connect(self._on_long)
-        self._hold_row = -1
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setMouseTracking(True)
         self._hook_theme()
@@ -1697,8 +1692,6 @@ class HistoryList(QtWidgets.QWidget, Themed):
         if i != self._hover:
             self._hover = i
             self.update()
-        if self._hold is not None:
-            self._hold.move(e.position())
         super().mouseMoveEvent(e)
 
     def leaveEvent(self, e):
@@ -1716,28 +1709,15 @@ class HistoryList(QtWidgets.QWidget, Themed):
             super().mousePressEvent(e)     # 行外：让岛去处理拖动 / 右键菜单
             return
         self._press_row = i if e.button() == Qt.MouseButton.LeftButton else -1
-        if self._press_row >= 0:
-            self._hold_row = i
-            self._hold.press(e.position())
         e.accept()
 
     def mouseReleaseEvent(self, e):
         row, self._press_row = self._press_row, -1
-        held = self._hold.release()
         # 按下与抬起之间列表可能被刷新（新消息进来 / 清空），row 要重新校验
-        if held:
-            e.accept()
-            return
         if e.button() == Qt.MouseButton.LeftButton and 0 <= row < len(self.rows) \
                 and self._row_at(e.position().y()) == row:
             self.row_clicked.emit(self.rows[row])
         e.accept()
-
-    def _on_long(self):
-        # 按住 400ms：把这一条消息分裂成一颗小卫星（活岛阶段 C）。
-        row, self._hold_row = self._hold_row, -1
-        if 0 <= row < len(self.rows):
-            self.row_long.emit(self.rows[row])
 
     def contextMenuEvent(self, e):
         # 右键落在某条消息上：弹详情，并吃掉事件 —— 不吃会继续冒泡到岛，
@@ -1811,7 +1791,6 @@ class MessagesPage(Page):
         self.hist = HistoryList()
         self.hist.row_clicked.connect(self._open_row)
         self.hist.row_menu.connect(self._show_detail)
-        self.hist.row_long.connect(self._pin_row)
         self.popup = MessagePopup()
         self.popup.closed.connect(self._popup_closed)
         sc = ScrollArea()
@@ -1853,15 +1832,6 @@ class MessagesPage(Page):
             self.ctx.notify.open(kind)
         if self.island:
             self.island.collapse()
-
-    def _pin_row(self, row: dict):
-        """长按一条消息：分裂成小卫星，之后这条消息的未读数实时跟着它。"""
-        feed = getattr(self.ctx, "feed", None)
-        if feed is None or not row:
-            return
-        feed.spawn_message(row)
-        if self.island:
-            self.island.activity({"glyph": G.PIN, "title": "已分裂到桌面"}, 2.0)
 
     def _open(self, kind):
         self.ctx.notify.open(kind)

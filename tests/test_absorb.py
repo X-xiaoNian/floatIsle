@@ -30,11 +30,9 @@ class _FakeLiving(QtCore.QObject):
 
     enabled = True
     absorb = True
-    satellites = True
     morph = True
     visual = False
     debug = False
-    max_satellites = 3
 
     def __init__(self):
         super().__init__()
@@ -77,12 +75,6 @@ class _FakeLiving(QtCore.QObject):
 
     def absorb_progress(self):
         return 0.0
-
-    def enter_satellite(self, *a, **k):
-        pass
-
-    def leave_satellite(self, *a, **k):
-        pass
 
 
 class _FakeAbsorb:
@@ -316,7 +308,7 @@ class DropRoutingTests(unittest.TestCase):
 class ResultStripTests(unittest.TestCase):
     """吞下东西之后的结果条：就地摊在胶囊上，右侧一排工具键。
 
-    覆盖的是「不再吐小卫星」那条改动：结果要有自己的 mode、高度、能宽到放下文字，
+    覆盖的是「结果就地摊在岛上」这条改动：结果要有自己的 mode、高度、能宽到放下文字，
     以及工具键的命中区（复制 / 打开 / 关闭）跟结果类型对应。
     """
 

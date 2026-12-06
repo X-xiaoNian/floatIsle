@@ -28,8 +28,6 @@
       "morph": true,
       "visual": true,
       "absorb": true,
-      "satellites": true,
-      "max_satellites": 3,
       "debug": false
     }
   },

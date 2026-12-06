@@ -8,7 +8,6 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ...core.config import cfg
 from ..anim import clamp
-from ..longpress import LongPress
 from ..theme import G, W, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
                        Sparkline, Themed, hbox, painter, vbox)
@@ -27,7 +26,6 @@ def _pct_color(pct):
 class StockList(QtWidgets.QWidget, Themed):
     picked = QtCore.Signal(dict)
     menu_requested = QtCore.Signal(dict)
-    row_long = QtCore.Signal(dict)      # 长按 400ms：分裂成小卫星（活岛阶段 C）
     ROW = 36
 
     def __init__(self, parent=None):
@@ -37,15 +35,7 @@ class StockList(QtWidgets.QWidget, Themed):
         self.hover = -1
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._hold = LongPress(self)
-        self._hold.fired.connect(self._on_long)
-        self._hold_row = -1
         self._hook_theme()
-
-    def _on_long(self):
-        row, self._hold_row = self._hold_row, -1
-        if 0 <= row < len(self.rows):
-            self.row_long.emit(self.rows[row])
 
     def set_rows(self, rows):
         self.rows = rows
@@ -57,30 +47,22 @@ class StockList(QtWidgets.QWidget, Themed):
         if i != self.hover:
             self.hover = i
             self.update()
-        if self._hold.pending():
-            self._hold.move(e.position())
 
     def leaveEvent(self, e):
         self.hover = -1
-        self._hold.cancel()
         self.update()
 
     def mousePressEvent(self, e):
         # 行内按下必须 accept：不接的话 press 冒泡到岛，岛拿到隐式 grab，
-        # 这里的 release 就永远收不到（长按与点击都会失效）。
+        # 这里的 release 就永远收不到（点击会失效）。
         i = int(e.position().y() // self.ROW)
         if not (0 <= i < len(self.rows)) or e.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(e)
             return
-        self._hold_row = i
-        self._hold.press(e.position())
         e.accept()
 
     def mouseReleaseEvent(self, e):
         i = int(e.position().y() // self.ROW)
-        if self._hold.release():
-            e.accept()
-            return
         if e.button() == Qt.MouseButton.RightButton:
             if 0 <= i < len(self.rows):
                 self.menu_requested.emit(self.rows[i])
@@ -160,7 +142,6 @@ class StocksPage(Page):
         self.list = StockList()
         self.list.picked.connect(self._pick)
         self.list.menu_requested.connect(self._row_menu)
-        self.list.row_long.connect(self._pin_stock)
         sc = ScrollArea()
         lay = QtWidgets.QVBoxLayout(sc.inner)
         lay.setContentsMargins(0, 0, 4, 0)
@@ -186,15 +167,6 @@ class StocksPage(Page):
         code = s.get("code")
         prev = s.get("prev_close")
         self.ctx.stocks.minute(code, lambda pts, prev=prev: self._minute(code, pts, prev))
-
-    def _pin_stock(self, s: dict):
-        """长按一只自选股：分裂成小卫星，之后价格与涨跌实时跟着它。"""
-        feed = getattr(self.ctx, "feed", None)
-        if feed is None or not s:
-            return
-        feed.spawn_stock(s)
-        if self.island is not None:
-            self.island.activity({"glyph": G.PIN, "title": "已分裂到桌面"}, 2.0)
 
     # ---------- 添加 / 删除自选 ----------
     def _start_add(self):

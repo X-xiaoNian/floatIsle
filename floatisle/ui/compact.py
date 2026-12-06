@@ -22,7 +22,7 @@ H_SUB = 60          # 实时字幕：上源语言、下译文两行
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
 W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普通收起态的 3 倍）
 
-# 吸入结果（拖进来的东西被吞掉之后，结果直接摊在岛上，不再吐小卫星）
+# 吸入结果（拖进来的东西被吞掉之后，结果直接摊在岛上）
 H_RES = 60          # 和字幕同高：上面一行原文、下面一行结果，右侧一排工具按钮
 RES_HOLD_S = 14.0   # 结果自己停留多久；点关闭或再吞一次会提前结束
 RES_W_MIN = 360.0
@@ -528,7 +528,7 @@ class CompactView:
         # 收起态音乐视图右侧的播放 / 暂停键（灵动岛坐标，绘制时更新）
         self.play_rect: QtCore.QRectF | None = None
         self.play_hover = 0.0
-        # 拖入结果：吞进来的东西处理完就地摊在胶囊上（不再吐小卫星）
+        # 拖入结果：吞进来的东西处理完就地摊在胶囊上
         self.result: dict | None = None
         self.res_hover = ""                        # 光标停在哪个工具按钮上（copy / close）
         self.res_rects: dict[str, QtCore.QRectF] = {}   # 绘制时更新，岛用它做命中
@@ -592,7 +592,7 @@ class CompactView:
         a["start"] = time.monotonic()
         self.activity = a
 
-    # --- 拖入结果（就地显示，不吐小卫星） ---
+    # --- 拖入结果（就地显示） ---
     def show_result(self, info: dict, duration: float = RES_HOLD_S):
         """把吞噬处理完的结果摊在胶囊上。info 至少要有 title / value。"""
         r = dict(info or {})
@@ -789,8 +789,8 @@ class CompactView:
     def _paint_result(self, p, r, a):
         """结果就地显示：左边一枚图标，中间两行（上面原文、下面结果），右边工具键。
 
-        这是「拖进来的东西处理完之后」的落点 —— 以前这里会吐一颗小卫星，用户嫌它
-        另开一个窗口太吵，改成直接摊在胶囊上，顺手把复制 / 关闭放在右边。
+        这是「拖进来的东西处理完之后」的落点 —— 结果直接摊在胶囊上，顺手把
+        复制 / 关闭放在右边。
         """
         d = self.result or {}
         sub = str(d.get("sub") or "")
