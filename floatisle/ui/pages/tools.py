@@ -261,6 +261,11 @@ class ClipboardPage(Page):
         clear.clicked.connect(lambda: ctx.clipboard.clear())
         shot = PillButton("截图", G.SNIP, height=28)
         shot.clicked.connect(lambda: ctx.actions.snip())
+        # 保留条数最多能调到 200（设置页），没有搜索就只能一直往下滚
+        self.search = LineEdit("搜索剪贴板")
+        self.search.textChanged.connect(lambda _: self.refresh())
+        self.search.focus_wanted.connect(self.want_focus)
+        self.count = Label("", 11.5, level=3)
         self.sc = ScrollArea()
         self.list = QtWidgets.QGridLayout(self.sc.inner)
         self.list.setContentsMargins(36, 2, 40, 10)     # 与两侧边缘留出更大距离
@@ -268,7 +273,8 @@ class ClipboardPage(Page):
         self.list.setVerticalSpacing(20)
         self.list.setColumnStretch(0, 1)
         self.list.setColumnStretch(1, 1)
-        self.setLayout(vbox(hbox(None, shot, clear, margins=(0, 0, 14, 0)), (self.sc, 1), spacing=6))
+        self.setLayout(vbox(self.search, hbox(None, self.count, shot, clear, margins=(0, 0, 14, 0)),
+                            (self.sc, 1), spacing=6))
         ctx.clipboard.changed.connect(self._changed)
         self._dirty = True
         self.height = 400 if ctx.clipboard.items() else 150      # 打开时直接用对的高度
@@ -279,15 +285,20 @@ class ClipboardPage(Page):
         if self.active:
             self.refresh()
 
+    def _query(self) -> str:
+        return self.search.text().strip().lower()
+
     def refresh(self):
         self._dirty = False
         while self.list.count():
             it = self.list.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
-        q = ""
+        q = self._query()
+        items = self.ctx.clipboard.items()
         n = 0
-        for item in self.ctx.clipboard.items():
+        for item in items:
+            # 搜索只匹配文本条目：图片没有可搜的正文，留在列表里只会碍事
             if q and (item.get("kind") != "text" or q not in (item.get("text") or "").lower()):
                 continue
             row = ClipRow(item)
@@ -300,7 +311,13 @@ class ClipboardPage(Page):
             if self._just and self._just[0] == iid and time.monotonic() - self._just[1] < 0.9:
                 row.mark_copied()
             n += 1
+        if q and n == 0:
+            self.list.addWidget(Label("没有匹配的条目", 12.5, level=3,
+                                      align=Qt.AlignmentFlag.AlignCenter), 0, 0, 1, 2)
         self.list.setRowStretch(max(1, (n + 1) // 2), 1)
+        total = len(items)
+        self.search.setVisible(total > 0)
+        self.count.setText(f"{n} / {total} 条" if q else f"{total} 条")
         self.sc.setVisible(n > 0)
         self.clear_btn.setVisible(n > 0)
         self.set_height(400 if n > 0 else 150)        # 没有内容时回到默认高度
@@ -676,6 +693,102 @@ class WordbookView(QtWidgets.QWidget):
         self.count.setText(f"{len(cards)} 个词")
 
 
+class HistoryRow(Hoverable):
+    """一条翻译历史：源文小字 + 译文；点一下回填输入框。"""
+    clicked = QtCore.Signal(dict)
+
+    def __init__(self, rec: dict, parent=None):
+        super().__init__(parent)
+        self.rec = rec
+        self.setMinimumHeight(58)
+        self.setMouseTracking(True)
+        self.setToolTip("点击把这条放回翻译框")
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        sc = self.press_scale()
+        p.translate(r.center())
+        p.scale(sc, sc)
+        p.translate(-r.center())
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.card(0.55 + 0.7 * self._hover.x))
+        p.drawRoundedRect(r, 14, 14)
+        src = " ".join((self.rec.get("src") or "").split())
+        dst = " ".join((self.rec.get("dst") or "").split())
+        p.setPen(theme.text2(0.85))
+        p.setFont(ui_font(11.5))
+        p.drawText(QtCore.QRectF(r.x() + 12, r.y() + 6, r.width() - 24, 16),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                   src[:200])
+        p.setPen(theme.text())
+        p.setFont(ui_font(13))
+        p.drawText(QtCore.QRectF(r.x() + 12, r.y() + 24, r.width() - 24, r.height() - 30),
+                   int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop), dst[:300])
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit(self.rec)
+            return
+        super().mouseReleaseEvent(e)
+
+
+class TranslationHistoryView(QtWidgets.QWidget):
+    """翻译历史：本地 data/translate_history.json，最多 HISTORY_MAX 条。
+
+    以前这份数据只写不读——用户既看不见也清不掉，白占磁盘。
+    """
+    def __init__(self, ctx, restore_cb, parent=None):
+        super().__init__(parent)
+        self.ctx = ctx
+        self.restore_cb = restore_cb
+        self.search = LineEdit("搜索历史")
+        self.search.textChanged.connect(lambda _: self.refresh())
+        clear = IconButton(G.TRASH, 30, 12, "清空历史")
+        clear.clicked.connect(self._clear)
+        self.count = Label("", 11.5, level=3)
+        self.sc = ScrollArea()
+        self.list = QtWidgets.QVBoxLayout(self.sc.inner)
+        self.list.setContentsMargins(0, 0, 4, 0)
+        self.list.setSpacing(6)
+        self.setLayout(vbox(self.search, hbox(None, self.count, clear, spacing=6),
+                            (self.sc, 1), spacing=8))
+        self._dirty = True
+
+    def want_focus(self, cb):
+        self.search.focus_wanted.connect(cb)
+
+    def showEvent(self, e):
+        if self._dirty:
+            self.refresh()
+
+    def _clear(self):
+        self.ctx.translate.clear_history()
+        self.refresh()
+
+    def refresh(self):
+        self._dirty = False
+        while self.list.count():
+            it = self.list.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        q = self.search.text().strip().lower()
+        rows = list(getattr(self.ctx.translate, "history", []) or [])
+        if q:
+            rows = [r for r in rows
+                    if q in (r.get("src") or "").lower() or q in (r.get("dst") or "").lower()]
+        for rec in rows[:60]:
+            row = HistoryRow(rec)
+            row.clicked.connect(self.restore_cb)
+            self.list.addWidget(row)
+        if not rows:
+            self.list.addWidget(Label("没有匹配的记录" if q else "还没有翻译记录", 12.5, level=3,
+                                      align=Qt.AlignmentFlag.AlignCenter))
+        self.list.addStretch(1)
+        total = len(getattr(self.ctx.translate, "history", []) or [])
+        self.count.setText(f"{len(rows)} / {total} 条" if q else f"{total} 条")
+
+
 class TranslatePage(Page):
     key, glyph, title, height = "trans", G.TRANSLATE, "翻译", 330
 
@@ -738,9 +851,12 @@ class TranslatePage(Page):
         self.view.word_clicked.connect(self._word_clicked)   # tokens_fn 由 _sync_langs 按源语言设置
         self.book = WordbookView(ctx, self.lookup)
         self.book.want_focus(self.want_focus)
+        # 翻译历史：数据一直在落盘（services/translate.py），这里终于有人读它
+        self.history = TranslationHistoryView(ctx, self._restore_history)
+        self.history.want_focus(self.want_focus)
 
-        self.mode = Segmented(["文本", "实时字幕", "单词本"])
-        self.mode.setFixedWidth(228)
+        self.mode = Segmented(["文本", "实时字幕", "单词本", "历史"])
+        self.mode.setFixedWidth(300)
         # 语言方向：和设置页那份是同一对配置键，两边改了互相回填
         self.lang_from = Combo([], width=96)
         self.lang_to = Combo([], width=96)
@@ -754,6 +870,7 @@ class TranslatePage(Page):
         self.modes.addWidget(text_w)
         self.modes.addWidget(live_w)
         self.modes.addWidget(self.book)
+        self.modes.addWidget(self.history)
         self.mode.changed.connect(self.modes.setCurrentIndex)
         self.setLayout(vbox(
             hbox(self.mode, None, self.lang_from, Label("→", 12, level=3), self.lang_to, self.prov, spacing=6),
@@ -1031,6 +1148,23 @@ class TranslatePage(Page):
             self.out.setText(text)
             self.state.setText("")
             self._flush_auto_add(text)
+            self.history._dirty = True          # 刚翻完，历史里多了一条
+            if self.history.isVisible():
+                self.history.refresh()
+
+    def _restore_history(self, rec: dict):
+        """点历史：把源文放回输入框、译文放回结果卡（不重新请求，省 token）。"""
+        src = rec.get("src") or ""
+        dst = rec.get("dst") or ""
+        if not src:
+            return
+        self.mode.set_index(0)
+        self.modes.setCurrentIndex(0)
+        self.input.setPlainText(src)
+        self.req = -1
+        self._buf = dst
+        self.out.setText(dst)
+        self.state.setText("历史记录")
 
     def _fail(self, rid, err):
         if rid == self.req:

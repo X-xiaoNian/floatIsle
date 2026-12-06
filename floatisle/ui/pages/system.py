@@ -408,6 +408,11 @@ class PerfPage(Page):
 
     def on_show(self):
         super().on_show()
+        # 采样线程只在页面露脸时跑：1 Hz 常驻采样对「从不打开性能页」的人是白烧 CPU
+        try:
+            self.ctx.perf.start()
+        except Exception:      # noqa: BLE001
+            pass
         st = getattr(self.ctx.perf, "state", None)
         if st:
             self.set_data(st)
@@ -417,3 +422,7 @@ class PerfPage(Page):
     def on_hide(self):
         super().on_hide()
         self.ttimer.stop()
+        try:
+            self.ctx.perf.stop()
+        except Exception:      # noqa: BLE001
+            pass

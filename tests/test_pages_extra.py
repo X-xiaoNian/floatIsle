@@ -1,0 +1,261 @@
+# -*- coding: utf-8 -*-
+"""新增/改造页面的回归：剪贴板搜索、翻译历史、消息筛选、截图画廊、性能页接线。
+
+这些页面都靠 ctx 上的服务，替身写在本文件里（不给生产代码加钩子）。
+"""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from floatisle.core.config import cfg
+
+
+class FakeClipboard(QtCore.QObject):
+    changed = QtCore.Signal()
+
+    def __init__(self, items=None):
+        super().__init__()
+        self._items = list(items or [])
+        self.pinned = {}
+
+    def items(self):
+        return list(self._items)
+
+    def pin(self, iid, on=True):
+        self.pinned[iid] = on
+
+    def remove(self, iid):
+        self._items = [i for i in self._items if i["id"] != iid]
+
+    def clear(self):
+        self._items = []
+
+    def copy(self, iid):
+        return True
+
+
+class FakeTranslate(QtCore.QObject):
+    delta = QtCore.Signal(int, str)
+    finished = QtCore.Signal(int, str)
+    failed = QtCore.Signal(int, str)
+
+    def __init__(self, history=None):
+        super().__init__()
+        self.history = list(history or [])
+        self.cleared = 0
+
+    def clear_history(self):
+        self.cleared += 1
+        self.history = []
+
+
+class FakeNotify(QtCore.QObject):
+    notified = QtCore.Signal(dict)
+    counts_changed = QtCore.Signal(dict)
+
+    def __init__(self, history=None):
+        super().__init__()
+        self.counts = {}
+        self.history = list(history or [])
+        self.opened = []
+
+    def open(self, kind, row=None):
+        self.opened.append(kind)
+
+    def clear(self, kind):
+        self.counts.pop(kind, None)
+
+
+class PageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}, snip={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    # ---------------- 剪贴板 ----------------
+    def test_clipboard_search_filters_text_items_only(self):
+        from floatisle.ui.pages.tools import ClipboardPage
+
+        clip = FakeClipboard([
+            {"id": 1, "kind": "text", "text": "hello world", "pinned": True},
+            {"id": 2, "kind": "text", "text": "第二条 中文", "pinned": False},
+            {"id": 3, "kind": "image", "text": "", "image_path": "x.png"},
+        ])
+        ctx = SimpleNamespace(clipboard=clip, actions=SimpleNamespace(snip=lambda: None))
+        page = ClipboardPage(ctx)
+        self.addCleanup(page.deleteLater)
+
+        page.refresh()
+        self.assertEqual(page.list.count(), 3)
+        self.assertIn("3", page.count.text())
+
+        page.search.setText("hello")
+        page.refresh()
+        self.assertEqual(page.list.count(), 1)       # 只有一条文本命中
+        self.assertIn("1 / 3", page.count.text())
+
+        # 图片条目没有正文，搜索时不该被当成命中（只剩那句「没有匹配的条目」占位）
+        page.search.setText("png")
+        page.refresh()
+        self.assertTrue(page.count.text().startswith("0 / 3"))
+        self.assertIsNone(page.list.itemAt(0).widget().path if hasattr(page.list.itemAt(0).widget(), "path") else None)
+
+        page.search.setText("")
+        page.refresh()
+        self.assertEqual(page.list.count(), 3)
+
+    def test_clipboard_empty_hides_search_and_shrinks(self):
+        from floatisle.ui.pages.tools import ClipboardPage
+
+        ctx = SimpleNamespace(clipboard=FakeClipboard(), actions=SimpleNamespace(snip=lambda: None))
+        page = ClipboardPage(ctx)
+        self.addCleanup(page.deleteLater)
+        page.refresh()
+        self.assertFalse(page.search.isVisibleTo(page))
+        self.assertEqual(page.height, 150)
+
+    # ---------------- 翻译历史 ----------------
+    def test_translation_history_filters_and_clears(self):
+        from floatisle.ui.pages.tools import TranslationHistoryView
+
+        trans = FakeTranslate([
+            {"src": "おはよう", "dst": "早上好", "time": 2},
+            {"src": "ありがとう", "dst": "谢谢", "time": 1},
+        ])
+        ctx = SimpleNamespace(translate=trans)
+        view = TranslationHistoryView(ctx, lambda rec: None)
+        self.addCleanup(view.deleteLater)
+
+        view.refresh()
+        self.assertIn("2", view.count.text())
+
+        view.search.setText("ありがとう")       # 命中源文
+        view.refresh()
+        self.assertIn("1 / 2", view.count.text())
+
+        view.search.setText("早上好")           # 命中译文
+        view.refresh()
+        self.assertIn("1 / 2", view.count.text())
+
+        view._clear()
+        self.assertEqual(trans.cleared, 1)
+        self.assertIn("0", view.count.text())
+
+    def test_history_row_click_restores_without_new_request(self):
+        from floatisle.ui.pages.tools import TranslatePage
+
+        # TranslatePage 构造需要一整套服务，这里只验证回填逻辑本身
+        page = TranslatePage.__new__(TranslatePage)
+        QtWidgets.QWidget.__init__(page)
+        self.addCleanup(page.deleteLater)
+        page.input = QtWidgets.QPlainTextEdit()
+        page.out = QtWidgets.QLabel()
+        page.state = QtWidgets.QLabel()
+        page.mode = SimpleNamespace(set_index=lambda i: setattr(page, "_mode_i", i))
+        page.modes = QtWidgets.QStackedWidget()
+        page.modes.addWidget(QtWidgets.QWidget())
+        page.req = 7
+        page._buf = ""
+
+        TranslatePage._restore_history(page, {"src": "こんにちは", "dst": "你好"})
+        self.assertEqual(page.input.toPlainText(), "こんにちは")
+        self.assertEqual(page.out.text(), "你好")
+        self.assertEqual(page.req, -1)          # 置为无效请求号，迟到的流式分片不会覆盖
+        self.assertEqual(page._buf, "你好")
+        self.assertEqual(page._mode_i, 0)       # 切回「文本」页
+
+    # ---------------- 消息筛选 ----------------
+    def test_messages_filter_by_kind_and_text(self):
+        from floatisle.ui.pages.home import MessagesPage
+
+        notify = FakeNotify([
+            {"kind": "qq", "name": "QQ", "body": "在吗", "time": 3},
+            {"kind": "mail", "name": "邮件", "body": "发票", "subject": "发票", "time": 2},
+            {"kind": "feishu", "name": "飞书", "body": "周会", "chat_name": "研发", "time": 1},
+        ])
+        ctx = SimpleNamespace(notify=notify)
+        page = MessagesPage(ctx)
+        self.addCleanup(page.deleteLater)
+
+        page.refresh()
+        self.assertEqual(len(page.hist.rows), 3)
+
+        page.filter.set_index(2, emit=True)     # 微信
+        self.assertEqual(len(page.hist.rows), 0)
+        page.filter.set_index(3, emit=True)     # 邮件
+        self.assertEqual([r["kind"] for r in page.hist.rows], ["mail"])
+
+        page.filter.set_index(0, emit=True)     # 回到全部
+        self.assertEqual(len(page.hist.rows), 3)
+        page.search.setText("研发")             # 命中会话名
+        self.assertEqual(len(page.hist.rows), 1)
+        page.search.setText("发票")             # 命中标题
+        self.assertEqual([r["kind"] for r in page.hist.rows], ["mail"])
+
+    # ---------------- 截图画廊 ----------------
+    def test_shots_page_lists_pngs_newest_first(self):
+        from floatisle.ui.pages.shots import ShotsPage
+
+        tmp = Path(tempfile.mkdtemp(prefix="floatisle-shots-"))
+        for i, name in enumerate(("截图_20260101_000000.png", "截图_20260102_000000.png")):
+            img = QtGui.QImage(40, 30, QtGui.QImage.Format.Format_RGB32)
+            img.fill(QtGui.QColor("#4f8cff" if i else "#30d158"))
+            img.save(str(tmp / name), "PNG")
+        (tmp / "note.txt").write_text("x", encoding="utf-8")
+
+        ctx = SimpleNamespace(snip=SimpleNamespace(save_dir=lambda: tmp), island=None)
+        page = ShotsPage(ctx)
+        self.addCleanup(page.deleteLater)
+        page.on_show()
+
+        self.assertEqual(page.grid.count(), 2)          # 只认 .png
+        self.assertIn("2", page.count.text())
+        names = [page.grid.itemAt(i).widget().path.name for i in range(page.grid.count())]
+        self.assertEqual(names[0], "截图_20260102_000000.png")   # 新的在前
+
+        # 删除后重新扫描
+        page._delete(tmp / names[0])
+        self.assertEqual(page.grid.count(), 1)
+
+    # ---------------- 性能页 ----------------
+    def test_perf_page_starts_and_stops_sampling(self):
+        from floatisle.ui.pages.system import PerfPage
+
+        calls = []
+
+        class FakePerf(QtCore.QObject):
+            updated = QtCore.Signal(dict)
+            state = {}
+
+            def start(self):
+                calls.append("start")
+
+            def stop(self):
+                calls.append("stop")
+
+            def top_processes(self, n=5, by="cpu"):
+                return []
+
+        ctx = SimpleNamespace(perf=FakePerf())
+        page = PerfPage(ctx)
+        self.addCleanup(page.deleteLater)
+        page.on_show()
+        self.assertIn("start", calls)
+        page.on_hide()
+        self.assertIn("stop", calls)
+        page.ttimer.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

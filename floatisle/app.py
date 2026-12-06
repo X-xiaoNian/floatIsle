@@ -251,7 +251,7 @@ def main():
     from .services.media import MediaService
     from .services.notify import NotifyService
     from .services.stocks import StockService
-    from .services.system import RadioService, WindowService
+    from .services.system import PerfService, RadioService, WindowService
     from .services.lyrics import LyricsService
     from .services.translate import TranslateService
     from .services.weather import WeatherService, weather_glyph
@@ -259,10 +259,11 @@ def main():
     from .ui.living import Living, apply_living_cfg, dominant_color
     from .ui.pages.home import HomePage, MessagesPage
     from .ui.pages.info import StocksPage, WeatherPage
-    from .ui.pages.system import ControlsPage, styled_menu
+    from .ui.pages.system import ControlsPage, PerfPage, styled_menu
     from .ui.pages.settings import SettingsPage
     from .ui.pages.tools import ClipboardPage, TranslatePage
     from .ui.pages.agent import AgentPage
+    from .ui.pages.shots import ShotsPage
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
     from .ui.widgets import glyph_pixmap
 
@@ -282,6 +283,7 @@ def main():
     ctx.brightness = BrightnessService()
     ctx.radio = RadioService()
     ctx.windows = WindowService()
+    ctx.perf = PerfService()
     ctx.notify = NotifyService()
     ctx.stocks = StockService()
     ctx.weather = WeatherService()
@@ -303,7 +305,8 @@ def main():
     ctx.island = None
 
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
-             ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx), SettingsPage(ctx)]
+             PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx), ShotsPage(ctx),
+             SettingsPage(ctx)]
     ctx.pages = {p.key: p for p in pages}
     P = ctx.pages
 
@@ -442,6 +445,7 @@ def main():
     island.wheel_compact.connect(on_wheel)
     ctx.brightness.changed.connect(P["ctl"].set_brightness)
     ctx.radio.changed.connect(P["ctl"].set_radio)
+    ctx.perf.updated.connect(P["perf"].set_data)
 
     # ---------------- Clash ----------------
     clash_state = {"mode": None}
@@ -905,7 +909,7 @@ def main():
             crash.note("实时字幕已停")
         except Exception as e:  # noqa: BLE001
             crash.warn(f"停止实时字幕失败：{e}")
-        for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.notify, ctx.stocks,
+        for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.perf, ctx.notify, ctx.stocks,
                   ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck,
                   ctx.feishu, ctx.learn):
             try:

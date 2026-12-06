@@ -18,8 +18,8 @@ from ...services.notify import mail_preview, mail_subject
 from ..anim import Spring, clamp
 from ..icons import any_pixmap, is_dark, load_icon, load_image
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
-from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Themed,
-                       fmt_time, glyph_pixmap, hbox, painter, rounded_pixmap, vbox)
+from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
+                       Themed, fmt_time, glyph_pixmap, hbox, painter, rounded_pixmap, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -1800,8 +1800,32 @@ class MessagesPage(Page):
         lay.addStretch(1)
         clear = PillButton("全部已读", G.CHECK, height=26)
         clear.clicked.connect(self._clear_all)
-        head = hbox(None, clear)
+        # 历史一多就只能往下翻：给一个按应用筛选 + 正文搜索
+        self.filter = Segmented(["全部", "QQ", "微信", "邮件", "飞书"])
+        self.filter.setFixedWidth(260)
+        self.filter.changed.connect(lambda _: self._apply())
+        self.search = LineEdit("搜索消息")
+        self.search.textChanged.connect(lambda _: self._apply())
+        self.search.focus_wanted.connect(self.want_focus)
+        head = hbox(self.filter, (self.search, 1), clear, spacing=8)
         self.setLayout(vbox(hbox(*self.tiles.values(), spacing=8), head, (sc, 1), spacing=8))
+        self._all: list[dict] = []
+
+    _FILTER_KINDS = ["", "qq", "wechat", "mail", "feishu"]
+
+    def _apply(self):
+        """按筛选分段 + 搜索词过滤历史，再交给列表绘制。"""
+        kind = self._FILTER_KINDS[self.filter.index] if self.filter.index < len(self._FILTER_KINDS) else ""
+        q = self.search.text().strip().lower()
+        rows = self._all
+        if kind:
+            rows = [r for r in rows if r.get("kind") == kind]
+        if q:
+            # 隐私模式下正文是空的，只剩发送者与标题可搜，这里自然就退化成按人搜
+            rows = [r for r in rows
+                    if q in " ".join(str(r.get(k) or "") for k in
+                                     ("name", "sender", "body", "subject", "tag", "chat_name")).lower()]
+        self.hist.set_rows(rows)
 
     def _show_detail(self, row: dict):
         # 邮件不弹详情：通知里没有正文，弹出来只是重复一遍标题（右键也当作打开网页版）
@@ -1851,7 +1875,8 @@ class MessagesPage(Page):
             last = next((h for h in hist if h.get("kind") == k), None)
             t.set_count(counts.get(k, 0), fmt_when(last["time"], compact=True) if last else "")
         self.hist.set_privacy(bool(cfg.get("notify.privacy")))
-        self.hist.set_rows(hist)
+        self._all = hist
+        self._apply()
 
     def on_hide(self):
         super().on_hide()

@@ -187,7 +187,7 @@ app.py ──► ui/ ──► services/ ──► core/
 
 16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
-9 个页面（`app.py:256` 的 `pages` 列表，key / 标题 / 默认高度）：
+11 个页面（`app.py` 的 `pages` 列表，key / 标题 / 默认高度）：
 
 | key | 标题 | 高 | 文件 |
 | --- | --- | ---: | --- |
@@ -196,9 +196,11 @@ app.py ──► ui/ ──► services/ ──► core/
 | `stock` | 股票 | 330 | `ui/pages/info.py`（同文件另有 `WeatherPage`） |
 | `weather` | 天气 | 318 | 同上 |
 | `ctl` | 控制 | 180 | `ui/pages/system.py` |
+| `perf` | 性能 | 296 | 同上（`PerfPage`） |
 | `clip` | 剪贴板 | 400 | `ui/pages/tools.py`（同文件另有 `TranslatePage`） |
 | `trans` | 翻译 | 330 | 同上 |
 | `agent` | Agent | 620 | `ui/pages/agent.py` |
+| `shots` | 截图 | 380 | `ui/pages/shots.py` |
 | `cfg` | 设置 | 360 | `ui/pages/settings.py` |
 
 新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key` / `glyph` / `title` / `height`）+ 加进 `app.py:256` 的列表。导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 过滤后自动生成，不需要手动改图标组。
@@ -216,7 +218,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ui/icons.py` | 145 | 图标取用：图片 / SVG / 程序与快捷方式的系统图标，带缓存；`load_icon()` 统一处理「网络图片 → 本地文件 → 站点图标 → 程序图标」 |
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
-| `ui/pages/system.py` | 407 | 控制中心 + 未注册的 `TasksPage` / `PerfPage` |
+| `ui/pages/system.py` | 407 | 控制中心 + 性能页（已接进导航）+ 未注册的 `TasksPage` |
 | `ui/pages/agent.py` | 1562 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达） |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
 | `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 234 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
@@ -387,13 +389,13 @@ cd D:\wisland-src
 1. **安装包未签名**：SmartScreen 拦截。需要代码签名证书，成本问题不是技术问题。
 2. **只能单实例**：`QLockFile` 抢不到锁就打印「浮屿已在运行」并退出，不会把已有窗口拉出来。
 3. **实时字幕的模型不在安装包里**：安装包只有 146 MB（不含任何 ASR 模型），模型在翻译页点「下载模型」按需下载（Whisper Tiny 104 MB 起）。下载器自研（`live/download.py`），走 `.part` 临时文件支持 HTTP Range 续传，下完按字节数校验，长度不符会删掉重下。
-4. **翻译历史只存不读**：`floatisle/services/translate.py:30-31` 定义路径与上限、`:283` 起写入、`:294` 有 `clear_history()`，但**没有任何 UI 读取或调用**。要么补一个「历史」弹层，要么把存储删掉——现在纯占磁盘。
+4. ~~**翻译历史只存不读**~~：已补「翻译 → 历史」页（ui/pages/tools.py 的 TranslationHistoryView），读取 data/translate_history.json，可搜索、点回填、清空。
 5. **`island.scale` 是死配置**：`floatisle/core/config.py:31` 有 `"scale": 1.0`，全项目无人读取。要么接上缩放，要么删。
 
 ### 只影响维护的
 
 6. **`Config.changed` 是死信号**：`floatisle/core/config.py:167` 声明了 `changed = QtCore.Signal()`，全项目无人 `emit`、无人 `connect`。想让设置页改造后自动刷新其他页面时才会用到它。
-7. **`ui/pages/system.py` 里的 `TasksPage` / `PerfPage` 没注册**：`:269` 与 `:339` 定义了窗口页和性能页，但 `app.py:256` 的 `pages` 列表里没有它们，用户点不到。要么接进导航，要么删掉。
+7. **`ui/pages/system.py` 里的 `TasksPage` 没注册**：窗口页定义完整但 `pages` 列表里没有，用户点不到。要么接进导航，要么删掉。`PerfPage` 已接进导航（key `perf`，只在页面打开时采样）。
 8. **`app.py` 697 行且职责偏多**：页面装配、菜单、热键、自启、影像都在里面。真要拆，优先把「注册表 / 自启」（`_autostart_cmd` / `sync_autostart` / `set_autostart`）与「右键菜单」（`build_menu`）拆成 `core/startup.py` 和 `ui/menu.py`——但改动面大，收益只是好看，不急。
 9. **`ui/island.py` 1457 行**：走位、弹簧、绘制、命中、热键混在一起。同理，不急。
 10. **`data/floatisle.log` 只追加不轮转**：`run.pyw` 的 `_Tee` 没有上限，长期运行会一直长。量不大（正常一天几十 KB），但要知道它就在那儿。
