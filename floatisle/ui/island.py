@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import ctypes
 import math
+import os
 import time
 from ctypes import wintypes
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg
+from ..core.crash import note, warn
 from .anim import Spring, clamp, lerp, smooth
 from .compact import CompactView
 from .glass import Backdrop, exclude_from_capture
@@ -40,6 +42,9 @@ BREAK = 64.0                     # 液桥拉断距离
 JOIN = 30.0                      # 靠近到这个距离时液桥伸出
 EDGE_MARGIN = 6
 STRIP_LENGTH, STRIP_DEPTH = 96.0, 4.0
+DROP_SLACK = 40.0                # 拖放感应带：胶囊外这一圈都算落点、都会出吞噬表情
+DROP_BAND_A = 1                  # 感应带的 alpha，1 就能被分层窗口命中（肉眼看不见）
+DROP_BAND_REACH = 48.0           # 感应带提前量：光标进到离本体这么近就先铺，拖得到才吞得下
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
@@ -57,6 +62,8 @@ user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintyp
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.RegisterWindowMessageW.restype = wintypes.UINT
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 
 
 def parse_hotkey(s: str) -> tuple[int, int] | None:
@@ -231,8 +238,17 @@ class Island(QtWidgets.QWidget):
             living.effects_changed.connect(self._kick)
 
         # 可吞噬（阶段 B）：ui/absorb.py 负责「吞什么、怎么分发」，这里只负责把落点
-        # 判定交出去（accepts_drop / _drop_absorb）。拖拽本身不走 OLE，见 ui/dragghost.py。
+        # 判定交出去（accepts_drop / _drop_absorb）。岛内拖动不走 OLE，见 ui/dragghost.py；
+        # 外部拖放（浏览器 / 资源管理器）走的是 Windows 的 OLE，必须让窗口注册成
+        # IDropTarget —— 少了下面这一行，系统会直接给「禁止」光标，事件一个都收不到。
         self.absorb = None
+        self.setAcceptDrops(True)
+        self._drop_mime = None          # 本次拖拽缓存（mime → payload，别每帧解析图片）
+        self._drop_plug: dict | None = None
+        self._dropping = False          # 外部拖放正压在岛上（OLE 期间不响应悬停展开）
+        self._drop_zone: QtCore.QRectF | None = None   # 本次拖拽的固定命中区（全局坐标）
+        self._drop_band = False         # 是否正铺着拖放感应带（拖拽期间才有，见 _poll_hover）
+        self._drop_band_pt = None       # 上一帧的光标位置：判「按住之后有没有动过」
 
         self.backdrop = Backdrop()
         self.compact = CompactView()
@@ -457,6 +473,10 @@ class Island(QtWidgets.QWidget):
     def expand(self, page: str | None = None):
         if self.mode != "anchored" or self._fs_hidden:
             return
+        if self.compact.result_active():
+            # 展开就把结果条收掉：面板盖上来之后那段文字再也看不见，
+            # 留着只会让紧凑态在收起时又突然冒出来。
+            self.compact.clear_result()
         if not self.expanded:
             # 打开时停留在上次收起前的页面（热键 / 托盘等指定了页面的除外）
             self.show_page(page or self._page_key)
@@ -1094,6 +1114,14 @@ class Island(QtWidgets.QWidget):
         path = self.path
         if path.isEmpty():
             return
+        # 感应带：在落点区上铺一层 alpha=1 的黑。分层窗口按 alpha 判命中，1 就够让这块
+        # 透明区真正接到 OLE 拖放（实测 alpha=0 时事件直接落到下面的 Chrome）；视觉上
+        # 分辨不出。只铺落点区那一圈、只在别的程序拖着东西时铺 —— 铺满整窗会把下面
+        # 整个 900×680 的透明区都挡住，别人的落点全被岛吃掉。
+        if self._drop_band:
+            band = self._drop_box()
+            if not band.isEmpty():
+                p.fillRect(band, QtGui.QColor(0, 0, 0, DROP_BAND_A))
         if self.living is not None:
             p.setOpacity(clamp(self.living.alpha_mul(), 0.0, 1.0))
         if self._strip_wanted() and not self.expanded and self.mode == "anchored" and min(
@@ -1194,19 +1222,180 @@ class Island(QtWidgets.QWidget):
         p.end()
 
     # ================================================================ 拖放（可吞噬）
-    # 拖动不用 QDrag：它走 OLE，落点窗口要注册 IDropTarget，而岛是分层窗口 + 不抢
-    # 焦点，实测拖过去毫无反应。源和落点都在浮屿自己家里，用普通鼠标事件即可
-    # （Qt 按住期间有隐式抓取，鼠标出了窗口也收得到 move / release）。
-    # 壳体这里只当「落点」；发起方在剪贴板行与长按处，见 ui/dragghost.py。
+    # 两条完全不同的通路，别混：
+    # - 岛内拖动（剪贴板行 → 岛）：普通鼠标事件 + ui/dragghost.py 的幽灵，落点走 accepts_drop；
+    # - 外部拖放（网页 / 资源管理器 → 岛）：Windows 的 OLE，靠下面的 dragEnter/Move/Drop 三个
+    #   事件。窗口必须 setAcceptDrops(True) 才会注册 IDropTarget，否则系统直接给禁止光标。
+    #
+    # 落点坐标的换算：Qt 会把拖放事件交给「光标下第一个接受放置的窗口」，岛里的
+    # 子控件（content / stack / 页面）都没开 acceptDrops，所以事件直接落到 Island，
+    # position() 是岛自己的局部坐标 —— mapToGlobal 一次就是全局坐标。万一将来有子
+    # 控件自己收下了拖放（局部坐标会是小一号的坐标系），这里靠「是否落在岛窗口
+    # 矩形内」认出这种情况，退回 QCursor.pos()，不会判错。
+    def _drop_gp(self, e) -> QtCore.QPoint:
+        try:
+            p = e.position().toPoint()
+        except Exception:                    # noqa: BLE001
+            return QtGui.QCursor.pos()
+        if 0 <= p.x() < self.width() and 0 <= p.y() < self.height():
+            return self.mapToGlobal(p)
+        return QtGui.QCursor.pos()
+
+    def dragEnterEvent(self, e):
+        """第一关：**只要内容认得出来就收下**，不管光标在哪。
+
+        这里有个 OLE 的坑：IDropTarget::DragEnter 返回 DROPEFFECT_NONE 之后，源就
+        不再发 DragOver 了 —— 也就是「从窗口透明区（900×680 的大部分）进入」会直接
+        把整次拖拽判死，光标一路红圈，移到胶囊上也不会恢复。所以 enter 一律接受，
+        真正的落点判定交给 dragMoveEvent 每帧算。
+        """
+        plug = self._drop_payload(e.mimeData())
+        if plug is None:
+            self._drop_mime = None
+            self._drop_plug = None
+            self._dropping = False
+            self._drop_zone = None
+            note("拖入被拒：内容认不出来")
+            e.ignore()
+            return
+        self._drop_mime = e.mimeData()
+        self._drop_plug = plug
+        # 落点区域在这里定死：拖进来之后岛可能换视图（切到小形象会变窄），
+        # 每帧重算的话光标会在「里面 / 外面」之间反复跳，表情跟着闪。
+        self._drop_zone = self._drop_zone_rect()
+        gp = self._drop_gp(e)
+        self._dropping = self._drop_inside(gp)
+        z = self._drop_zone
+        ho = None if self.absorb is None else self.absorb.enabled()
+        note(f"拖入：{plug.get('kind')} 落点区={z} 光标={gp} 在区内={self._dropping} 活岛={ho}")
+        self._drop_hover(self._dropping)
+        e.setDropAction(Qt.DropAction.CopyAction)
+        e.accept()
+
+    def dragMoveEvent(self, e):
+        inside = self._drop_inside(self._drop_gp(e))
+        if inside and self._drop_plug is None:
+            plug = self._drop_payload(e.mimeData())
+            if plug is not None:
+                self._drop_mime = e.mimeData()
+                self._drop_plug = plug
+                if self._drop_zone is None:
+                    self._drop_zone = self._drop_zone_rect()
+        self._dropping = inside and self._drop_plug is not None
+        self._drop_hover(self._dropping)
+        if self._dropping:
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+        else:
+            e.ignore()
+
+    def dragLeaveEvent(self, e):
+        self._drop_mime = None
+        self._drop_plug = None
+        self._dropping = False
+        self._drop_zone = None
+        self._drop_hover(False)
+        e.accept()
+
+    def dropEvent(self, e):
+        plug = self._drop_plug or self._drop_payload(e.mimeData())
+        gp = self._drop_gp(e)
+        inside = self._drop_inside(gp)
+        self._drop_mime = None
+        self._drop_plug = None
+        self._dropping = False
+        self._hover_since = None
+        note(f"松手：payload={'无' if plug is None else plug.get('kind')} 光标={gp} "
+             f"在区内={inside}")
+        if plug is None or not inside:
+            self._drop_zone = None
+            self._drop_hover(False)
+            e.ignore()
+            return
+        # 注意顺序：先吞再收表情。absorb() 自己会把「吞噬」表情续到 HOVER_LINGER_S，
+        # 提前 clear_peek() 会让吞下去的那一帧表情突然跳回常态。
+        # 也不能在 _drop_absorb 之前清 _drop_zone：它内部要再算一次 accepts_drop，
+        # 清早了就会退回胶囊本体的 _inside()，落在感应带上的松手会被判成「不在区内」。
+        ok = self._drop_absorb(plug, gp)
+        self._drop_zone = None
+        if ok:
+            e.setDropAction(Qt.DropAction.CopyAction)
+            e.accept()
+        else:
+            self._drop_hover(False)
+            e.ignore()
+
+    def _drop_box(self) -> QtCore.QRectF:
+        """落点区（**岛局部坐标**）：胶囊本体外扩 DROP_SLACK，展开时连面板一起算。
+
+        DROP_SLACK 是给「拖近」留的手感：贴着胶囊边松手也算吞，不用像素级对准；
+        这一圈同时是「拖近了就出吞噬表情」的范围，也是 dragEnter 时铺感应带的位置。
+        宽度兜到 190：时钟视图和形象视图宽度不一样，拖入瞬间切视图会缩窄，
+        按切换前的宽度量完再缩，光标就刚好掉到边上。
+        """
+        b = QtCore.QRectF(self.body)
+        if b.isEmpty():
+            b = QtCore.QRectF(0, 0, WIN_W, WIN_H)
+        if self.expanded and self.content.isVisible():
+            b = b.united(QtCore.QRectF(self.content.geometry()))
+        if b.width() < 190.0:
+            c = b.center()
+            b.setLeft(c.x() - 95.0)
+            b.setRight(c.x() + 95.0)
+        return b.adjusted(-DROP_SLACK, -DROP_SLACK, DROP_SLACK, DROP_SLACK)
+
+    def _drop_zone_rect(self) -> QtCore.QRectF:
+        """落点区（**全局坐标**）：拖入那一刻量一次就定死，内容见 _drop_box。
+
+        不跟着几何动画走 —— 拖进来之后岛可能换视图（切到小形象会变窄），
+        每帧重算的话光标会在「里面 / 在外面」之间反复跳，表情跟着闪。
+        """
+        return self._drop_box().translated(QtCore.QPointF(self._win_origin))
+
+    def _drop_inside(self, gp: QtCore.QPoint) -> bool:
+        """拖放过程中的落点判定：优先用 dragEnter 定下的固定区域，见 dragEnterEvent。"""
+        if self.absorb is None or not self.absorb.enabled():
+            return False
+        if self.passthrough():
+            return False        # 穿透态窗口收不到 OLE，判 true 只会让光标骗人
+        if self._drop_zone is not None:
+            return self._drop_zone.contains(QtCore.QPointF(gp))
+        return self._inside(gp)
+
+    def _drop_payload(self, mime) -> dict | None:
+        """QMimeData → payload。解析失败一律当「吞不了」，不抛异常（拖放回调里抛会静默丢事件）。"""
+        from .absorb import payload_from_mime
+
+        try:
+            return payload_from_mime(mime)
+        except Exception as exc:             # noqa: BLE001
+            warn(f"解析拖入内容失败：{exc}")
+            return None
+
+    def _drop_hover(self, on: bool):
+        """拖到岛上 / 拖走：切「吞噬」表情 + 让岛看起来在准备吞。
+
+        这里不走 _poll_hover —— OLE 拖放期间普通鼠标轮询收不到位置，
+        `compact.near` 那套「靠近随机换表情」根本不会触发（这就是拖近了没表情的原因）。
+        """
+        if self.absorb is None:
+            return
+        if on:
+            self.absorb.peek()
+        else:
+            self.absorb.clear_peek()
+        # 拖拽期间岛不再因为「悬停」而展开，手指一松就吞
+        self._hover_since = None
+
     def accepts_drop(self, gp: QtCore.QPoint) -> bool:
         """落点判定：鼠标在岛的本体上（含细边），且活岛开着可吞噬。
 
         发起拖动的瞬间岛会先收起（见 app.drag_begin），所以这里的「岛」是那颗
         胶囊，不是展开的整块面板 —— 否则从列表里拖一条出来，随便松手都算落点。
+        外部拖放同理：判的是液态外形的实际路径，不是 900×680 的透明窗口矩形。
+        正在外部拖放时（`_drop_zone` 已定）按那次量的区域判，否则按当前几何判。
         """
-        if self.absorb is None or not self.absorb.enabled():
-            return False
-        return self._inside(gp)
+        return self._drop_inside(gp)
 
     def _drop_absorb(self, payload: dict, gp: QtCore.QPoint) -> bool:
         if not self.accepts_drop(gp):
@@ -1222,7 +1411,49 @@ class Island(QtWidgets.QWidget):
             return True
         return self.body.adjusted(-4, -4, 4, 4).contains(lp)
 
+    def _drop_band_wanted(self) -> bool:
+        """别的程序正拖着东西、且已经靠近岛 → 在落点区铺一层感应带（见 paintEvent）。
+
+        为什么不用 GetCapture()：它是**线程级** API，只返回调用线程（本岛）捕获的窗口，
+        别人在拖时这里永远是 0；GetGUIThreadInfo 又只认前台线程，拖拽源不一定是前台。
+        改用「左键按着 + 光标已经进到岛附近 + 这次按住之后光标真的动过」三个条件，
+        实测在真·跨进程 OLE 拖放里稳定成立，且不会误伤普通点击（按下不动不铺）。
+        """
+        if self.absorb is None or not self.absorb.enabled():
+            return False
+        if self.passthrough() or self.mode != "anchored" or self._fs_hidden:
+            return False
+        if not (user32.GetAsyncKeyState(0x01) & 0x8000):
+            self._drop_band_pt = None
+            return False
+        # 岛内拖动（拖岛、拖小卫星、岛内拖条目）自己会画幽灵，别掺和
+        from . import dragghost
+        if dragghost.busy() or self.mode == "drag":
+            return False
+        gp = QtGui.QCursor.pos()
+        prev = self._drop_band_pt
+        self._drop_band_pt = gp
+        near = self._drop_box().translated(QtCore.QPointF(self._win_origin))
+        near = near.adjusted(-DROP_BAND_REACH, -DROP_BAND_REACH,
+                             DROP_BAND_REACH, DROP_BAND_REACH)
+        inside = near.contains(QtCore.QPointF(gp))
+        # 已经铺开就一直铺到松开左键或拖远：拖到目标后手会停住不动，这时收带子会让
+        # OLE 丢掉目标窗口，松开那一刻等于什么都没落上去；但拖远了要收回来，否则这一圈
+        # 会一直挡着别人的落点。
+        if self._drop_band:
+            return inside
+        if prev is None or (gp - prev).manhattanLength() < 3:
+            return False                    # 刚按下 / 按着没动：先当成点击，不铺
+        return inside
+
     def _poll_hover(self):
+        # 拖放感应带：别的程序发起拖拽时，窗口是 alpha 分层的，透明区对 OLE 根本不存在，
+        # 拖近胶囊也只会看到「禁止」光标。在落点区上铺一层 alpha=1 的底色就能让那一圈
+        # 参与命中测试（肉眼看不出来），代价是只有拖拽期间才铺，平时依然是真透明。
+        band = self._drop_band_wanted()
+        if band != self._drop_band:
+            self._drop_band = band
+            self.update()
         # 输入框的键盘焦点：切到别的窗口后立即释放，否则会一直保持展开
         if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
             self._prev_fg = None
@@ -1230,6 +1461,11 @@ class Island(QtWidgets.QWidget):
         # 正拖着小卫星出岛：鼠标一定压在岛上，别让悬停展开把岛撑大（拖到一半岛变形很难受）
         from . import dragghost
         if dragghost.busy():
+            self._hover_since = self._out_since = None
+            return
+        # 外部拖放压在岛上：同样别展开（一展开，落点就从胶囊变成整块面板），
+        # 表情由 _drop_hover() 负责，这里不插手。
+        if self._dropping:
             self._hover_since = self._out_since = None
             return
         if self._fs_hidden or self.mode != "anchored":
@@ -1261,8 +1497,15 @@ class Island(QtWidgets.QWidget):
         if abs(self.compact.play_hover - hv) > 0.01:
             self.compact.play_hover += (hv - self.compact.play_hover) * 0.5
             self._kick()
-        if on_btn and not self.expanded:
-            self._hover_since = None              # 在播放键上停留不展开
+        # 结果条上的工具键：悬停高亮（同一次轮询里顺手做，不另开定时器）
+        res = ""
+        if inside and not self.passthrough():
+            res = self._on_result_button(QtCore.QPointF(QtGui.QCursor.pos()) - QtCore.QPointF(self._win_origin))
+        if res != self.compact.res_hover:
+            self.compact.res_hover = res
+            self._kick()
+        if (on_btn or res) and not self.expanded:
+            self._hover_since = None              # 在播放键 / 工具键上停留不展开
             return
         if inside and self.passthrough():
             inside = False                        # 可穿透：鼠标视为不在灵动岛上（只响应右键）
@@ -1271,6 +1514,10 @@ class Island(QtWidgets.QWidget):
                 return
         if inside:
             self._out_since = None
+            if not self.expanded and self.compact.result_active():
+                # 刚吞完东西、结果正摊在胶囊上：鼠标还压在岛上，别因为悬停就展开把结果顶掉
+                self._hover_since = None
+                return
             if not self.expanded and self.expand_mode() != "never":
                 if self._hover_since is None:
                     self._hover_since = now
@@ -1295,6 +1542,12 @@ class Island(QtWidgets.QWidget):
             e.ignore()
             return
         if e.button() == Qt.MouseButton.LeftButton:
+            # 结果条上的工具键优先：按下就吃掉，不给长按分裂、也不给拖动岛
+            btn = self._on_result_button(e.position())
+            if btn:
+                self._hit_result(btn)
+                e.accept()
+                return
             self._press = e.position()
             # 收起态按住不放 → 400ms 后分裂小卫星（展开态与细边态不接管）
             if (not self.expanded and self.mode == "anchored" and not self.edge_strip
@@ -1326,6 +1579,55 @@ class Island(QtWidgets.QWidget):
         return (not self.edge_strip and r is not None and not self.expanded and self.compact.mode() == "media"
                 and r.adjusted(-6, -8, 6, 8).contains(local))
 
+    def _on_result_button(self, local: QtCore.QPointF) -> str:
+        """结果条右侧那排工具键：返回 "copy" / "open" / "close"，没压到就空串。
+
+        只在收起态、结果还在显示时算 —— 展开态与细边态根本不画工具条。
+        边缘各放宽 3px，26px 的键点起来不至于太挑。
+        """
+        if self.expanded or self.edge_strip:
+            return ""
+        hit = self.compact.hit_result_button(local)
+        if not hit:
+            return ""
+        r = self.compact.res_rects.get(hit)
+        if r is None or not r.adjusted(-3, -3, 3, 3).contains(local):
+            return ""
+        return hit
+
+    def _hit_result(self, btn: str) -> None:
+        if btn == "copy":
+            text = self.compact.result_text()
+            if text:
+                QtWidgets.QApplication.clipboard().setText(text)
+                self.compact.res_copied_t = time.monotonic() + 1.2
+                # 打完勾立刻让这一行重画一次，否则要等下一帧才看到对勾
+                self._kick()
+            return
+        if btn == "open":
+            target = self.compact.result_open_target()
+            if target:
+                self._open_target(target)
+            return
+        if btn == "close":
+            self.compact.clear_result()
+            self._kick()
+            self.locks.discard("pin")
+
+    def _open_target(self, target: str) -> None:
+        """打开结果指向的东西：网址交给浏览器，文件 / 文件夹交给资源管理器。
+
+        `os.startfile` 只认本地路径，网址会当成相对路径找文件，所以先看有没有 "://"。
+        """
+        try:
+            if "://" in target:
+                QtGui.QDesktopServices.openUrl(QtCore.QUrl(target))
+            else:
+                os.startfile(target)       # noqa: S606 - 就是「用默认程序打开」这个动作
+        except Exception as e:             # noqa: BLE001
+            warn(f"打开失败：{e}")
+            self.activity({"glyph": G.CLOSE, "title": "打不开"}, 2.0)
+
     def mouseReleaseEvent(self, e):
         self.lp_timer.stop()
         # 长按拖出的小卫星：松手就是落点
@@ -1354,6 +1656,8 @@ class Island(QtWidgets.QWidget):
         if e.button() == Qt.MouseButton.LeftButton and self._on_play_button(e.position()):
             self.play_pause_requested.emit()       # 快速连点播放键：当作第二次点击，不切换长关
             return
+        if e.button() == Qt.MouseButton.LeftButton and self._on_result_button(e.position()):
+            return                                 # 连点工具键不该被当成「切换长关」
         if e.button() == Qt.MouseButton.LeftButton and self._inside(e.globalPosition().toPoint()):
             self._click_timer.stop()
             self._press = None

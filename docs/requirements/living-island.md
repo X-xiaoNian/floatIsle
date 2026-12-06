@@ -89,7 +89,10 @@
   - 必须复用现有 `ui/compact.py` 的表情系统，不另做一套。
 - 吐出：从岛中心生成小卫星，可拖动，双击回归岛。
 - 失败处理：无法识别的内容回弹并显示「不支持」2 秒后消失。
-- 外部文件拖放到岛上属于高风险路径（分层窗口命中问题），阶段 B 必做范围只包含「岛内部拖出 + 剪贴板吸入 + 启动器复用」。
+- 外部拖放（浏览器文字 / 网页图片 / 资源管理器文件与文件夹）与岛内拖动、剪贴板吸入同属「怎么进岛」，三类都要支持：
+  岛是 `WA_TranslucentBackground` 的分层窗口，Windows 按逐像素 alpha 做命中测试，**胶囊以外的透明区对 OLE 完全不存在**
+  （拖到那里事件直接落到下面的窗口）。所以拖拽期间要在落点区上铺一层 alpha=1 的感应带（肉眼不可辨），
+  否则连「拖近出表情」都收不到任何事件。
 
 **复用点**：
 - 启动器 → 首页现有 launcher 逻辑
@@ -114,7 +117,24 @@
 > 吐出走 `SatelliteHost.spawn()`，拖回融合靠新增的 `SatelliteHost.hit_test`（实测融合后
 > `count == 0` 且无可见顶层窗口）。实测数据：`absorb_progress` 在 24 帧（约 280 ms）内从 0.045
 > 平滑到 0.995；拖入文本后 20 ms 的假翻译即吐出小卫星；非法内容走 `reject()`（2 s 提示 + 表情）。
-> 外部文件拖放按规范排除，仍走系统默认行为。
+>
+> **外部拖放（2026-12-06 补齐）**：`Island.setAcceptDrops(True)` 注册 IDropTarget，OLE 的
+> `dragEnter/dragMove/dragLeave/drop` 全部由 `ui/island.py` 接住后转交 `Absorb`。落点区
+> `_drop_box()` = 胶囊本体外扩 `DROP_SLACK`（40 逻辑 px），展开时连面板一起算，拖入那一刻量一次定死。
+> 分层窗口的透明区不算命中，所以 `_poll_hover()` 里用「左键按住 + 光标移动过 + 进入本体外扩
+> `DROP_BAND_REACH`（48 px）」判断「有人在拖」，据此在 `paintEvent` 里给落点区铺一层
+> `DROP_BAND_A`（alpha=1）的感应带 —— 1 就够被 OLE 命中，肉眼分辨不出，松手或拖远立即收掉。
+> 实测（一次性 Qt `QDrag.exec()` 跨进程探针，验完已删）：text / text/html / image / 文件四种
+> 负载在胶囊下方 100 物理像素处松手都能吞下，文件写入 `launcher`，text/html/image 得到
+> `DROPEFFECT_COPY`；落点超出感应带（如 150 px）正确判为不收。
+>
+> **结果就地显示（2026-12-06 改）**：吞下东西处理完之后**不再吐小卫星**，改为摊在收起态胶囊上
+> （`CompactView.show_result()` → 新 `mode == "result"`，高 `H_RES`(60)、宽 360~680 自适应）。
+> 上面「吐出：从岛中心生成小卫星」「拖入文本后 1 秒内出现译文小卫星」两条只对**阶段 C 的长按分裂**
+> 成立；`Absorb._spawn()` 里走 `compact.show_result()` 并 `living.leave_satellite()`，只有
+> `compact` 不存在时才退回 `SatelliteHost.spawn()`。结果条右侧一排工具键：`copy` 复制、`close`
+> 收起，文件 / 文件夹 / 网址类结果多一个 `open`（`os.startfile` / `QDesktopServices.openUrl`），
+> 底部一条按剩余时间缩短的进度线（`RES_HOLD_S` 14 s），展开面板或再吞一次立即收掉。
 ### 阶段 C：小卫星（5）
 **目标**：长按内容可从岛分裂出保持实时更新的小胶囊，拖回即融合。
 
