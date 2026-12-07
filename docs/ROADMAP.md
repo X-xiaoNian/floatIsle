@@ -137,12 +137,35 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 - Island/Painter：负责窗口与绘制，不直接解释领域事件。
 - 新行为优先映射现有表情与形变；新增表情必须另行定义视觉规范与验收，不破坏已有表情集合。
 
-**完成门****：
+**完成门**：
 - [ ] 同一个 LifeCore 决策可被不同表现适配器消费。
 - [ ] 某个表现适配器失效不影响 LifeCore 状态演化。
 - [ ] 关闭生命功能后，现有浮岛基本行为仍正常。
 - [ ] 每种事件均有来源、可信度、去重键、时间语义和过期策略。
 - [ ] Agent 断开或未安装时生命系统仍完整运行。
+
+**只读盘点结论（2026-12-07，已完成）**：
+- **适配层落点**：`ui/life_host.py` 单模块（`LifeHost` 外壳 + 事件转换纯函数 + 表现映射表）。`ui/` 依赖 `core/` 与 `services/` 都是合法单向边（AGENTS.md §2），`core/life/` 不用改一行——LifeCore 至今无生产调用方，G2 接第一根线。
+- **PetFace 可调用面（已核实 `ui/compact.py`）**：`flash(mood, duration)` 白名单 = 23 个常规表情 + `FLASH_MOODS(devour/chew/spit)` + `REST_MOODS(stretch/yawn)`；另有 `react("surprise")`。六类行为都有现成表情可映射：acknowledge→wink、curious→curious、celebrate→excited（另附 `living.bump()`）、comfort→content、rest→yawn、idle_variation→从常规池受控随机——**零新增表情绘制**。
+- **装配点（已核实 `app.py`）**：构造挂在 `ctx.rest` 旁（island 之后）、接线进现有服务 connect 区、启动区 `start()`、`shutdown()` 里 `close()`、设置页 apply 闭包里 `reload()`——五处全照 RestCoach 现成模式。
+- **设置页（已核实 `ui/pages/settings.py` `_living()`）**：活岛卡加一行「生命感」开关（`island.living.life.enabled`），apply 闭包补 `life_host.reload()`。
+- **高频聚合原则**：音量（250ms 轮询）、封面主色（已有直连染色路径）、滚轮、clash / stocks 常规刷新一律不喂内核；`media.changed` 只取「曲目变化」转移；通知 / 邮件 8s 合并窗；PetFace 靠近节流 60s。
+- **RestCoach 不收编**：它是独立产品功能（自带决策与 snooze 冷却），G2 不动它；LifeCore 的 rest 行为复用 `REST_MOODS` 白名单（`flash()` 已支持），两者不重复打扰。
+
+**任务清单**（实现分支 `feat/life-adapters`，逐任务独立提交与验收）：
+
+| 任务 | 范围 | 验收门 |
+|---|---|---|
+| T1 事件适配纯函数 | `ui/life_host.py` 前半：ctx payload → `LifeEvent` 的纯函数集（notify / mail / stock / media / agent / absorb / interaction / context 八类映射，含 kind、来源、强度与可信度口径）+ `RecentGate` 合并窗（通知邮件 8s、媒体切歌 30s、靠近 60s） | 纯单测：每类 payload→event 字段断言、合并窗节流各一例；不建 QApplication |
+| T2 表现适配器 | 同模块：`BEHAVIOR_FACES` 行为→(表情, 时长) 映射表 + `apply_decision(dec, face, living)`（细边 / 收起不可见时跳过 face、celebrate 附带 `living.bump()`、单适配器异常不外抛） | 替身单测：六类行为各一例、拒绝逻辑、异常隔离；表情全在 `flash()` 白名单内（循环断言） |
+| T3 LifeHost 外壳 | 持 `LifeCore(clock, seed)`、订阅八类信号、30s `QTimer` 调 `due_behaviors()`、开关 reload（关→断开订阅 + 停表 + `reset()`）、`ignored_errors` 增长时 `crash.note` 限频落盘（兑现 G1 豁免义务） | 单测：开关联动启停、信号→事件→决策→替身表现全链路（种子固定）、异常不外抛 |
+| T4 装配与配置 | `app.py` 五处接线 + `DEFAULTS.island.living.life.enabled=false` + `config.example.json` + README 配置段与设置页说明 + 设置页「生命感」行 | 默认关时零开销（不订阅不询问）；compileall + 全套通过；三处配置文档一致 |
+| T5 集成测试与冒烟 | life-core.md §9 集成清单（适配器可消费决策、单适配器失效核心继续、隐藏 / 细边不堆积、无 Agent 完整运行）+ 离屏探针跑通全链路 | 集成测试进 `tests/test_life_host.py`；探针验完即删 |
+| T6 验收审查 | 对照本节完成门逐条核；同步 README（有什么 / 设置页 / 常见问题）、AGENTS.md（模块清单 ui/ 行、§5.1 接线表）、PROJECT.md（模块表） | 完成门全勾，文档一致 |
+
+依赖顺序：T1 → T2 → T3 → T4 → T5 → T6。
+
+**G2 明确不做**：不改 `core/life/` 内核一行（实施中发现缺口，按 life-core.md 使用规则先提证据改规范再动）；不动 `RestCoach`；不新增表情绘制（六类行为全用现有表情）；不新增页面；除 LifeHost 自身的 30s 询问 timer 外不加任何线程 / 定时器 / 第三方依赖；**默认关**——用户不开就零行为、零开销。
 
 ### G3 — Agent Hub 与 Provider 插件化
 
