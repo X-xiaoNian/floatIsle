@@ -14,8 +14,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from floatisle.core.life import kernel
-from floatisle.core.life.kernel import LifeCore
-from floatisle.core.life.model import LifeEvent, Personality
+from floatisle.core.life.kernel import BEHAVIOR_TTL_S, LifeCore
+from floatisle.core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CURIOUS,
+                                       BEHAVIOR_IDLE_VARIATION, LifeEvent,
+                                       PRIORITY_AMBIENT, PRIORITY_CONTEXT,
+                                       PRIORITY_IDLE, Personality, PRIORITY_USER)
 
 
 class _Clock:
@@ -45,7 +48,7 @@ def _evt(source: str = "user", kind: str = "interaction.tap", **kw) -> LifeEvent
 class _Base(unittest.TestCase):
     def setUp(self):
         self.clock = _Clock()
-        self.core = LifeCore(clock=self.clock)
+        self.core = LifeCore(clock=self.clock, seed=0)     # rng 固定种子，全程可复现
 
     def valence(self) -> float:
         return self.core.emotions.valence
@@ -203,3 +206,165 @@ class SnapshotAndPurityTests(unittest.TestCase):
         core = LifeCore(personality=Personality(sociability=1.0), clock=_Clock())
         core.on_event(_evt())                      # sociability=1 → valence 增益 1.4 全开
         self.assertAlmostEqual(core.emotions.valence, 0.15 * 1.4, places=6)
+
+
+def _always_fire():
+    """注入确定概率：p 钉到 1.0，自主行为必定命中，测试不再看运气。"""
+    return patch.object(kernel, "IDLE_PROBABILITY_BASE", 5.0)
+
+
+class DecisionTests(_Base):
+    """T3：来源 → 行为映射、冷却、用户抢占、频率与概率门。"""
+
+    def test_user_event_yields_acknowledge(self):
+        e = _evt(source="user")
+        decs = self.core.on_event(e)
+        self.assertEqual(len(decs), 1)
+        d = decs[0]
+        self.assertEqual(d.kind, BEHAVIOR_ACKNOWLEDGE)
+        self.assertEqual(d.priority, PRIORITY_USER)
+        self.assertEqual(d.reason_event_id, e.event_id)
+        self.assertTrue(d.interruptible)
+        self.assertAlmostEqual(d.created_at, 1000.0, places=6)
+
+    def test_media_yields_ambient_acknowledge(self):
+        e = _evt(source="media", kind="media.started")
+        d, = self.core.on_event(e)
+        self.assertEqual(d.priority, PRIORITY_AMBIENT)
+
+    def test_agent_yields_curious_scaled_by_curiosity(self):
+        e = _evt(source="agent", kind="agent.turn_done")
+        hi = LifeCore(clock=self.clock, personality=Personality(curiosity=1.0), seed=0)
+        lo = LifeCore(clock=self.clock, personality=Personality(curiosity=0.0), seed=0)
+        d_hi, = hi.on_event(e)                     # intensity 1×(0.7+0.6)=1.3 → 裁到 1.0
+        d_lo, = lo.on_event(e)                     # 1×0.7
+        self.assertEqual(d_hi.kind, BEHAVIOR_CURIOUS)
+        self.assertEqual(d_hi.priority, PRIORITY_CONTEXT)
+        self.assertAlmostEqual(d_hi.intensity, 1.0, places=6)
+        self.assertAlmostEqual(d_lo.intensity, 0.7, places=6)
+
+    def test_env_system_yield_no_decision(self):
+        self.assertEqual(self.core.on_event(_evt(source="environment",
+                                                 kind="env.fullscreen")), [])
+        self.assertEqual(self.core.on_event(_evt(source="system", kind="system.start")), [])
+
+    def test_acknowledge_cooldown_shared_across_sources(self):
+        self.core.on_event(_evt(source="user"))            # ack 冷却开表
+        self.assertEqual(self.core.on_event(_evt(source="media", kind="media.started")),
+                         [])                               # 1s 内媒体 ack 被同一冷却压住
+        self.clock.advance(kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_ACKNOWLEDGE])
+        d, = self.core.on_event(_evt(source="media", kind="media.paused"))
+        self.assertEqual(d.kind, BEHAVIOR_ACKNOWLEDGE)     # 冷却过了 → 恢复
+
+    def test_different_kinds_cool_down_independently(self):
+        self.core.on_event(_evt(source="user"))            # acknowledge
+        d, = self.core.on_event(_evt(source="agent", kind="agent.turn_done"))
+        self.assertEqual(d.kind, BEHAVIOR_CURIOUS)         # 不同 kind 不互压
+
+    def test_ttl_and_expiry(self):
+        d, = self.core.on_event(_evt(source="user"))
+        self.assertAlmostEqual(d.expires_at, d.created_at + BEHAVIOR_TTL_S[d.kind],
+                               places=6)
+        self.clock.advance(BEHAVIOR_TTL_S[d.kind])
+        self.assertTrue(d.is_expired(self.clock.t))        # 到点失效
+        self.assertFalse(d.is_expired(self.clock.t - 0.001))
+
+    def test_user_event_suppresses_autonomous(self):
+        with _always_fire():
+            self.core.on_event(_evt(source="user"))        # 用户刚互动
+            self.assertEqual(self.core.on_event(_evt(source="time", kind="time.idle",
+                                                     intensity=None)), [])
+            self.clock.advance(kernel.USER_PREEMPT_WINDOW_S + 1.0)
+            d, = self.core.on_event(_evt(source="time", kind="time.idle", intensity=None))
+            self.assertEqual(d.kind, BEHAVIOR_IDLE_VARIATION)   # 压制窗过了才轮到自主
+            self.assertEqual(d.priority, PRIORITY_IDLE)
+
+    def test_autonomous_global_gap(self):
+        with _always_fire():
+            d1, = self.core.on_event(_evt(source="time", kind="time.idle", intensity=None))
+            self.assertEqual(d1.kind, BEHAVIOR_IDLE_VARIATION)
+            self.assertEqual(self.core.on_event(_evt(source="time", kind="time.idle",
+                                                     intensity=None)), [])   # 立刻再来被压
+            self.clock.advance(kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_IDLE_VARIATION] + 1.0)
+            d2, = self.core.on_event(_evt(source="time", kind="time.idle", intensity=None))
+            self.assertEqual(d2.kind, BEHAVIOR_IDLE_VARIATION)
+            self.assertGreaterEqual(d2.created_at - d1.created_at,
+                                    kernel.AUTONOMOUS_MIN_GAP_FLOOR_S)
+
+    def test_no_two_autonomous_within_min_window(self):
+        """长时静默模拟：自主行为频率有全局上限，绝不高频刷（规范 §9）。"""
+        fired_at = []
+        for _ in range(int(10 * 3600 / 30)):               # 10 小时，每 30s 问一次
+            self.clock.advance(30.0)
+            for d in self.core.due_behaviors():
+                fired_at.append(d.created_at)
+        self.assertGreater(len(fired_at), 0)               # 十小时里总会来几个
+        for a, b in zip(fired_at, fired_at[1:]):
+            self.assertGreaterEqual(b - a, kernel.AUTONOMOUS_MIN_GAP_FLOOR_S)
+
+    def test_seed_reproducibility(self):
+        """同种子 + 同事件序列 + 同时间步 → 逐字段相同的决策序列（规范 §9）。"""
+        def run(core: LifeCore, clock: _Clock) -> list:
+            out = []
+            for step in range(20):
+                clock.advance(400.0)
+                e = _evt(source="time", kind="time.idle", intensity=None,
+                         event_id=f"rep{step}")
+                out.extend((d.kind, d.intensity, d.priority, d.expires_at)
+                           for d in core.on_event(e))
+                out.extend((d.kind, d.intensity) for d in core.due_behaviors())
+            return out
+        self.assertEqual(run(LifeCore(clock=_Clock(), seed=42), _Clock()),
+                         run(LifeCore(clock=_Clock(), seed=42), _Clock()))
+
+
+class FacadeTests(_Base):
+    """T4：异常兜底、快照、复位。"""
+
+    def test_exception_rolls_back_and_counts(self):
+        e = _evt()
+        self.core.on_event(e)                              # 先有真实状态
+        pre = (self.core.emotions.valence, self.core.emotions.arousal,
+               self.core.emotions.comfort)
+
+        def boom(self_core, event):
+            raise RuntimeError("注入的故障")
+
+        with patch.object(LifeCore, "_apply_impression", boom):
+            self.assertEqual(self.core.on_event(_evt()), [])
+            self.assertEqual(self.core.ignored_errors, 1)
+            self.assertAlmostEqual(self.core.emotions.valence, pre[0], places=9)
+        self.clock.advance(kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_ACKNOWLEDGE] + 1.0)
+        d, = self.core.on_event(_evt())                    # 之后照常工作
+        self.assertEqual(d.kind, BEHAVIOR_ACKNOWLEDGE)
+
+    def test_reset_restores_newborn_state(self):
+        self.core.on_event(_evt(source="user"))
+        self.core.on_event(_evt(source="time", kind="time.idle", intensity=None))
+        self.core.reset()
+        fresh = LifeCore(clock=self.clock, seed=0)
+        self.assertEqual(self.core.snapshot(), fresh.snapshot())   # 与新实例等价
+        self.assertEqual(self.core.ignored_errors, 0)
+
+    def test_reset_clears_dedupe_and_cooldowns(self):
+        e = _evt(source="user")
+        self.core.on_event(e)
+        self.clock.advance(kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_ACKNOWLEDGE])
+        self.core.reset()
+        d, = self.core.on_event(e)                         # 同 id 重新生效（去重表已清）
+        self.assertEqual(d.kind, BEHAVIOR_ACKNOWLEDGE)
+
+    def test_probability_zero_never_fires(self):
+        with patch.object(kernel, "IDLE_PROBABILITY_BASE", 0.0):
+            for _ in range(50):                            # 概率门为 0：永不产出
+                self.clock.advance(600.0)
+                self.assertEqual(self.core.due_behaviors(), [])
+
+    def test_due_behaviors_keeps_emotions_untouched(self):
+        self.core.on_event(_evt(source="user"))
+        before = (self.core.emotions.valence, self.core.emotions.arousal,
+                  self.core.emotions.comfort)
+        with patch.object(kernel, "IDLE_PROBABILITY_BASE", 0.0):
+            self.core.due_behaviors()
+        self.assertEqual((self.core.emotions.valence, self.core.emotions.arousal,
+                          self.core.emotions.comfort), before)   # 纯查询不动状态

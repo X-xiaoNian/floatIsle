@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""LifeCore 内核：情绪演化 + 事件管道（G1 T2），行为决策与门面在 T3/T4 补全。
+"""LifeCore 内核：情绪演化 + 事件管道 + 行为决策 + 门面（G1 T2–T4）。
 
 纯标准库，禁止 import PySide6 / UI / Windows API / 网络 / 任何 floatisle 模块
 （验收门 docs/ROADMAP.md G1；tests/test_life_kernel.py 用 AST 审计）。
-设计依据：docs/架构/life-core.md §3.1 / §4 / §6。本模块敲定的策略：
+设计依据：docs/架构/life-core.md §3–§6。本模块敲定的策略：
 
-- **惰性演化**：情绪只在事件到达或快照时补算衰减，内核自身零 timer 零线程
-  （规范 §1.1 / §4）；宿主注入单调钟（clock 可调用对象，time.monotonic 语义）。
+- **惰性演化**：情绪只在事件到达、快照或询问到期行为时补算衰减，内核自身
+  零 timer 零线程（规范 §1.1 / §4）；宿主注入单调钟（clock，time.monotonic 语义）。
 - **时钟**：内核时钟 = max(旧时钟, 宿主时钟)，永不倒退；事件按到达顺序处理，
   occurred_at 仅作记录与诊断，不参与衰减计算（乱序策略，规范 §3.1）。
 - **休眠封顶**：两次推进间隔超过 MAX_BACKFILL_S 时只按窗口上限衰减一次，
@@ -17,8 +17,14 @@
   environment / system / time 只作上下文、完全不动情绪；内置表没有任何
   负项——「负面事件不自动等于负面情绪」。具体事件类型的细分权重
   由 G2 适配层决定，G1 内核只认来源。
-- **诊断**：异常与丢弃只累加 `ignored_errors` 计数，不落盘、不抛出；
-  要不要写日志由宿主决定（内核保持零依赖，模块可独立失效）。
+- **行为映射**（规范 §5/§6）：source → 抽象行为与优先级；environment / system
+  不产行为（只作上下文与生命周期事实）。同类行为独立冷却；用户事件后
+  USER_PREEMPT_WINDOW_S 内自主行为让路；自主行为有全局最小间隔 + 抖动 +
+  可复现的概率门（规范 §5「冷却 / 打断 / 频率上限 / 随机可测试」）。
+- **无队列**：行为过期即失效，不做窗口隐藏期的排队回放（规范 §5），
+  因此内核不保存待播列表；自主行为靠宿主低频调 `due_behaviors()` 现场生成。
+- **诊断**：异常只累加 `ignored_errors` 计数并回滚到事件前状态，不落盘、
+  不抛出；要不要写日志由宿主决定（内核保持零依赖，模块可独立失效）。
 """
 from __future__ import annotations
 
@@ -27,9 +33,12 @@ import random
 import time
 from collections import OrderedDict
 
-from .model import (SOURCE_AGENT, SOURCE_ENVIRONMENT, SOURCE_MEDIA, SOURCE_SYSTEM,
-                    SOURCE_TIME, SOURCE_USER, EmotionState, LifeEvent,
-                    LifeSnapshot, Personality)
+from .model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE, BEHAVIOR_COMFORT,
+                    BEHAVIOR_CURIOUS, BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST,
+                    PRIORITY_AMBIENT, PRIORITY_CONTEXT, PRIORITY_IDLE,
+                    PRIORITY_USER, SOURCE_AGENT, SOURCE_ENVIRONMENT, SOURCE_MEDIA,
+                    SOURCE_SYSTEM, SOURCE_TIME, SOURCE_USER, BehaviorDecision,
+                    EmotionState, LifeEvent, LifeSnapshot, Personality)
 
 # 无事件时向中性基线指数回归的时间常数（秒）。数值越小忘得越快。
 VALENCE_TAU_S = 120.0
@@ -55,6 +64,42 @@ SOURCE_IMPRESSIONS = {
     SOURCE_TIME: (0.0, 0.0, 0.0),           # 时间事实：低频触发，不动情绪
 }
 
+# 来源 → (抽象行为, 优先级)，规范 §5 的优先级表。None = 只记录上下文，不产行为。
+SOURCE_BEHAVIORS = {
+    SOURCE_USER: (BEHAVIOR_ACKNOWLEDGE, PRIORITY_USER),      # 1 用户即时回应
+    SOURCE_MEDIA: (BEHAVIOR_ACKNOWLEDGE, PRIORITY_AMBIENT),  # 4 普通媒体变化
+    SOURCE_AGENT: (BEHAVIOR_CURIOUS, PRIORITY_CONTEXT),      # 3 工作上下文变化
+    SOURCE_TIME: (BEHAVIOR_IDLE_VARIATION, PRIORITY_IDLE),   # 5 自主待机
+    SOURCE_ENVIRONMENT: None,
+    SOURCE_SYSTEM: None,
+}
+
+# 同类行为独立冷却（秒）：冷却内同类不再产出（情绪影响不受冷却影响）。
+BEHAVIOR_COOLDOWN_S = {
+    BEHAVIOR_ACKNOWLEDGE: 8.0,
+    BEHAVIOR_CURIOUS: 30.0,
+    BEHAVIOR_REST: 300.0,
+    BEHAVIOR_CELEBRATE: 20.0,
+    BEHAVIOR_COMFORT: 60.0,
+    BEHAVIOR_IDLE_VARIATION: 600.0,
+}
+
+# 行为有效期（秒）：过期自动失效，不排队回放（规范 §5）。
+BEHAVIOR_TTL_S = {
+    BEHAVIOR_ACKNOWLEDGE: 4.0,
+    BEHAVIOR_CURIOUS: 6.0,
+    BEHAVIOR_REST: 30.0,
+    BEHAVIOR_CELEBRATE: 4.0,
+    BEHAVIOR_COMFORT: 8.0,
+    BEHAVIOR_IDLE_VARIATION: 6.0,
+}
+
+USER_PREEMPT_WINDOW_S = 10.0   # 用户互动后的压制窗：自主行为让路（规范 §5）
+AUTONOMOUS_MIN_GAP_S = 300.0   # 自主行为全局最小间隔基准
+AUTONOMOUS_JITTER = 0.2        # 间隔抖动 ±20%（rng 注入，可复现）
+AUTONOMOUS_MIN_GAP_FLOOR_S = 60.0   # 抖动后间隔下限，防抖到 0
+IDLE_PROBABILITY_BASE = 0.3    # 到点出自主行为的基准概率，再按人格放大
+
 
 def _relax(value: float, dt: float, tau: float) -> float:
     """向 0 指数回归一步：v * exp(-dt/tau)，幅值进死区直接归零。"""
@@ -75,6 +120,9 @@ class LifeCore:
         self._last_event_at: float | None = None  # 最近一次真实事件到达的内核时钟
         self._dedupe: OrderedDict[str, bool] = OrderedDict()   # event_id -> True（LRU）
         self._recent: OrderedDict[tuple, list] = OrderedDict()  # (src,kind) -> [at, n]
+        self._last_fired: dict[str, float] = {}   # behavior_kind -> 上次产出的时钟
+        self._last_user_at: float | None = None   # 最近一次用户事件的时钟（抢占基准）
+        self._next_autonomous_at: float | None = None  # 自主行为的下一个允许时刻
         self.ignored_errors = 0                   # 诊断计数；宿主决定要不要落盘
 
     # -------------------------------------------------- 时间演化（惰性）
@@ -135,19 +183,93 @@ class LifeCore:
         cur = getattr(self._emotions, axis)
         setattr(self._emotions, axis, max(-1.0, min(1.0, cur + delta)))
 
-    # -------------------------------------------------- 事件入口（T2：管道；T3 起产出决策）
+    # -------------------------------------------------- 行为决策（T3）
+    def _jittered_gap(self) -> float:
+        """下一次自主行为的允许间隔：基准 × (1 ± 抖动)，带下限。"""
+        gap = AUTONOMOUS_MIN_GAP_S * (1.0 + self._rng.uniform(-AUTONOMOUS_JITTER,
+                                                              AUTONOMOUS_JITTER))
+        return max(AUTONOMOUS_MIN_GAP_FLOOR_S, gap)
+
+    def _cooled_down(self, bkind: str) -> bool:
+        last = self._last_fired.get(bkind)
+        return last is None or self._now - last >= BEHAVIOR_COOLDOWN_S[bkind]
+
+    def _fire(self, bkind: str, priority: int, intensity: float,
+              reason_event_id: str | None) -> BehaviorDecision:
+        """产出并登记一个决策：记冷却、记自主间隔。"""
+        dec = BehaviorDecision(kind=bkind, intensity=intensity,
+                               reason_event_id=reason_event_id,
+                               expires_at=self._now + BEHAVIOR_TTL_S[bkind],
+                               priority=priority, interruptible=True,
+                               created_at=self._now)
+        self._last_fired[bkind] = self._now
+        if priority >= PRIORITY_IDLE:
+            self._next_autonomous_at = self._now + self._jittered_gap()
+        return dec
+
+    def _decide(self, event: LifeEvent, bkind: str, priority: int) -> list:
+        """事件 → 0 或 1 个决策。冷却 / 抢占 / 频率门全在这里。"""
+        if not self._cooled_down(bkind):
+            return []
+        if priority >= PRIORITY_IDLE:                   # 自主类：抢占 + 频率 + 概率
+            return self._autonomous(bkind, event)
+        intensity = DEFAULT_INTENSITY if event.intensity is None else event.intensity
+        if bkind == BEHAVIOR_CURIOUS:                   # 好奇心人格放大关注强度
+            intensity = min(1.0, intensity * (0.7 + 0.6 * self._personality.curiosity))
+        return [self._fire(bkind, priority, intensity, event.event_id)]
+
+    def _autonomous(self, bkind: str, event: LifeEvent | None = None) -> list:
+        """自主待机行为的三道门：用户抢占 → 全局间隔（含抖动）→ 概率门。"""
+        now = self._now
+        if self._last_user_at is not None \
+                and now - self._last_user_at < USER_PREEMPT_WINDOW_S:
+            return []                                   # 用户刚互动过：自主让路
+        if self._next_autonomous_at is not None and now < self._next_autonomous_at:
+            return []                                   # 全局频率上限
+        p = min(IDLE_PROBABILITY_BASE * (0.5 + self._personality.playfulness), 1.0)
+        if p < 1.0 and self._rng.random() > p:
+            self._next_autonomous_at = now + self._jittered_gap()
+            return []                                   # 这次没掷中，顺延一个间隔
+        # p >= 1.0 时不掷骰子：宿主/测试注入确定概率时路径完全确定
+        return [self._fire(bkind, PRIORITY_IDLE, 0.3,
+                           event.event_id if event is not None else None)]
+
+    # -------------------------------------------------- 事件入口（T4 门面）
     def on_event(self, event: LifeEvent) -> list:
-        """处理一个事件，返回本次产出的行为决策列表（T2 阶段恒为空）。"""
+        """处理一个事件，返回本次产出的行为决策列表（0 或 1 个）。
+
+        异常兜底（规范 §8）：处理段任何异常都丢弃本次产出、把情绪回滚到
+        调用前、累加 ignored_errors，绝不抛出拖垮宿主。去重记录不回滚——
+        一个处理失败的事件 id 不再重试，比反复炸更安全。
+        """
         if not isinstance(event, LifeEvent):
             raise TypeError(f"on_event 只收 LifeEvent，得到 {type(event).__name__}")
-        self._advance_to(max(self._now, float(self._clock())))
-        if self._seen(event.event_id):
-            return []                                   # 重复事件：去过重表但不动情绪
-        if event.expires_at is not None and event.expires_at <= self._now:
-            return []                                   # 过期事件直接丢弃（规范 §3.1）
-        self._apply_impression(event)
-        self._last_event_at = self._now
-        return []                                       # T3：在这里做决策
+        pre = (self._emotions.valence, self._emotions.arousal, self._emotions.comfort)
+        try:
+            self._advance_to(max(self._now, float(self._clock())))
+            if self._seen(event.event_id):
+                return []
+            if event.expires_at is not None and event.expires_at <= self._now:
+                return []
+            if event.source == SOURCE_USER:
+                self._last_user_at = self._now          # 抢占基准：用户在场
+            self._apply_impression(event)
+            self._last_event_at = self._now
+            mapping = SOURCE_BEHAVIORS.get(event.source)
+            if mapping is None:
+                return []
+            bkind, priority = mapping
+            return self._decide(event, bkind, priority)
+        except Exception:                               # noqa: BLE001
+            (self._emotions.valence, self._emotions.arousal,
+             self._emotions.comfort) = pre
+            self.ignored_errors += 1
+            return []
+
+    def due_behaviors(self, now: float | None = None) -> list:
+        """宿主低频询问「现在该不该来一个自主行为」。纯查询；不调它就永不产出。"""
+        self._advance_to(float(now) if now is not None else float(self._clock()))
+        return self._autonomous(BEHAVIOR_IDLE_VARIATION)
 
     def _seen(self, event_id: str) -> bool:
         """event_id 去重（LRU）。"""
@@ -164,6 +286,18 @@ class LifeCore:
         """拍快照：先补算衰减，再存值（快照后情绪再变不影响它）。"""
         self._advance_to(float(self._clock()))
         return LifeSnapshot.from_state(self._emotions, self._personality, self._now)
+
+    def reset(self) -> None:
+        """一切归零（规范 §8「关闭 / 重启 / 异常复位」）：情绪、去重、合并、
+        冷却、抢占与自主计时全部清空；人格与时钟注入保留。"""
+        self._emotions = EmotionState()
+        self._dedupe.clear()
+        self._recent.clear()
+        self._last_fired.clear()
+        self._last_event_at = None
+        self._last_user_at = None
+        self._next_autonomous_at = None
+        self._now = float(self._clock())
 
     @property
     def emotions(self) -> EmotionState:
