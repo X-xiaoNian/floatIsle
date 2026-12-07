@@ -2,7 +2,7 @@
 
 **版本**：v1.0（设计基线）  
 **日期**：2026-12-07  
-**状态**：G1 内核已实施（`feat/lifecore` 分支 T1–T6，2026-12-07），§11 验收清单全部满足；待合并 main 复核  
+**状态**：G1 内核已合并 main，阶段**通过**（T1–T6 + 复核修正，merge `3f5e573`，2026-12-07）；§11 验收清单全部满足；表现适配（§7）属 G2，未开始  
 **适用阶段**：路线图 G1–G2  
 **上位规范**：[总体架构](overview.md) · [后续路线图](../ROADMAP.md)
 
@@ -233,7 +233,7 @@ LifeCore 是 floatIsle 数字生命的领域决策内核。它负责维护生命
 
 ## 11. 验收清单
 
-> **2026-12-07 G1 实施核验**：以下各项由 `feat/lifecore` 的 `tests/test_life_model.py`（24 例）与 `tests/test_life_kernel.py`（39 例）覆盖；import 纯净由全包 AST 审计钉住（只许 `__future__/dataclasses/math/random/time/collections` 与包内相对导入）；表现适配器条目指 G1 未触碰 `PetFace/Living` 一行（G2 接入时按 §7 契约做适配层）。
+> **2026-12-07 G1 实施核验**：以下各项由已合并 main 的 `tests/test_life_model.py`（24 例）与 `tests/test_life_kernel.py`（40 例）覆盖；import 纯净由全包 AST 审计钉住（只许 `__future__/dataclasses/math/random/time/collections` 与包内相对导入）；表现适配器条目指 G1 未触碰 `PetFace/Living` 一行（G2 接入时按 §7 契约做适配层）。
 
 - [x] LifeCore 不依赖 Qt、UI、Agent、网络和 Windows API。
 - [x] 无 Agent 也能独立工作。

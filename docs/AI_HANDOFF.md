@@ -54,8 +54,7 @@
 - 未完成项：`PetWidget` 固定 16ms 更新保留为后续测量项，进 G6 测量清单，不阻断任何阶段。
 
 ### 后续阶段
-- G1 LifeCore 核心内核：T1–T6 已实施于 `feat/lifecore`（`core/life/` 子包两模块 + 63 例纯单测，全套 536/536，2026-12-07），待用户复核后合并 main 并标记通过。
-- G2 生命输入与表现适配：未开始（输入源候选已在 G1 盘点中列明，见 ROADMAP G1 节）。
+- G1 LifeCore 核心内核 —— **通过（2026-12-07）**：T1–T6 + 复核修正已合并 main（merge commit `3f5e573`）；`core/life/` 两模块 64 例纯单测，全套 **537/537**（36s，Windows 11 本机 `.venv`）；八项复核发现全部处置（1 项 important：`due_behaviors` 补齐同类冷却）。内核不接 UI、不动现有功能，无需真机回归。
 - G3 Agent Hub / Provider 插件化深化：现有 Claude 与 DSH 读取功能存在，插件生命周期契约尚待设计与实现。
 - G4 生命 × Agent 协作：未开始。
 - G5 视觉与交互成熟：未开始。
@@ -66,12 +65,12 @@
 
 ## 5. 下一步唯一建议动作
 
-**用户复核 `feat/lifecore`（G1 内核 T1–T6，5 个提交），确认后合并 main 并把 G1 标记通过**：
-1. 复核要点：`core/life/` 两模块的行为映射表与默认权重（ROADMAP G1 节有出处）、63 例单测覆盖、全套 536/536。
-2. 合并 main 后按 §6 义务更新本文与路线图的 G1 状态为通过（合并 + 验收齐了才许标）。
-3. 然后才进入 G2 表现适配拆解：`ctx.*` 信号 → LifeEvent 的适配层、PetFace/Living 适配器、`island.living.life` 开关的产品决策。
+**进入 G2 生命输入与表现适配的实施前拆解（只读，不写生产代码）**：
+1. 只读盘点接线点：`ctx.*` 信号 → `LifeEvent` 的适配层放哪（`app.py` 装配区 vs 独立模块）、PetFace / Living 适配器的方法映射表、`island.living.life` 开关的配置与设置页行。
+2. 按 life-core.md §6 / §7 把 G2 拆成可独立验收的任务（事件适配层、PetFace 适配器、Living 适配器、宿主装配与降级、集成测试），写回 ROADMAP 与本文，经用户确认后开 `feat/life-adapters`。
+3. 高频信号（音量、媒体轮询、鼠标）必须在适配层聚合，禁止逐条喂内核。
 
-G1 内核不接 UI、不动现有功能，无需真机回归；G2 之前不要再往 `feat/lifecore` 塞新东西，表现适配的想法先记进 G2 段。
+注意：`ignored_errors` 的落盘义务在 G2 宿主装配时兑现（见 kernel.py 模块 docstring 的豁免说明）；LifeCore 至今没有任何生产调用方，这是刻意的——G2 才接第一根线。
 
 ## 6. 每次交接必须更新的内容
 

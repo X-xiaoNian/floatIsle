@@ -36,7 +36,7 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 | 阶段 | 名称 | 目标 | 依赖 | 状态 |
 |---|---|---|---|---|
 | G0 | 动画生命周期收口 | 保证活动判定、更新/绘制边界和停表唤醒正确 | 现有动画系统 | **通过**（2026-12-07 合并 main 并完成回归） |
-| G1 | LifeCore 核心内核 | 建立纯 Python、独立于 UI/Agent 的生命状态与决策内核 | G0 验收；LifeCore 规范 | 设计规范建立，待实现 |
+| G1 | LifeCore 核心内核 | 建立纯 Python、独立于 UI/Agent 的生命状态与决策内核 | G0 验收；LifeCore 规范 | **通过**（2026-12-07 内核合并 main，537/537） |
 | G2 | 生命输入与表现适配 | 将用户互动、环境、媒体、时间和 Agent 事实事件接入 LifeCore；由 PetFace/Living 表现 | G1 | 待实现 |
 | G3 | Agent Hub 与 Provider 插件化 | 固化 Provider 生命周期、能力发现、错误隔离和扩展接口 | 现有 Agent 架构；G0 | 现有 Claude/DSH 读取链路已存在，插件化深化待实现 |
 | G4 | 生命 × Agent 协作 | 通过事件桥接两条独立系统，形成有节制、有语义的互动 | G2、G3 | 待实现 |
@@ -112,10 +112,11 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 
 依赖顺序：T1 → T2 → T3 → T4 → T5（测试随各任务同行，最后补全矩阵）→ T6。
 
-> **2026-12-07 实施结果**：T1–T6 已全部完成于 `feat/lifecore` 分支（5 个提交）——
-> `core/life/model.py` + `core/life/kernel.py`，63 例纯单测（模型 24 + 内核 39），
-> 全套 536/536 通过；`Living/PetFace/Island/absorb` 零改动、零信号接入、零新依赖。
-> G1「明确不做」逐条复核无违反。待用户复核后合并 main，再标记阶段通过。
+> **2026-12-07 实施结果**：T1–T6 已全部完成于 `feat/lifecore` 分支（6 个提交，含复核修正）——
+> `core/life/model.py` + `core/life/kernel.py`，64 例纯单测（模型 24 + 内核 40），
+> 全套 537/537 通过；`Living/PetFace/Island/absorb` 零改动、零信号接入、零新依赖。
+> G1「明确不做」逐条复核无违反。独立复核（四角度代码审查）发现 8 项（1 important +
+> 7 nit）已全部处置。已合并 main（merge commit `3f5e573`），G1 标记**通过**。
 
 **G1 明确不做**：不改 `Living / PetFace / Island / absorb` 一行；不接任何 `ctx.*` 信号；不加 timer / 线程 / 第三方依赖；不动 `island.living.*` 现有配置键（内核首期无用户可见开关，开关属 G2 产品决策）。
 
@@ -279,6 +280,7 @@ PR / 提交说明必须报告实际测试结果和环境。若未执行，明确
 | 2026-12-07 | G0 | 合并 main、完整测试复核、真机回归确认，阶段标记**通过** | merge `3d85b01`；473/473（36.2s，本机 `.venv`）；用户真机确认 |
 | 2026-12-07 | G1 | 只读盘点与任务拆解完成（T1–T6，见 G1 节任务清单）；等待用户确认后开 `feat/lifecore` | `ui/living.py`、`ui/rest.py`、`services/agent/watch.py`、`core/plugin.py`、`core/config.py` 五处接口已核实 |
 | 2026-12-07 | G1 | T1–T6 实施完成；内核 63 例纯单测 + 全包 AST 纯净审计通过，全套 536/536 | `feat/lifecore` 5 个提交；`core/life/` 两模块零 Qt/ctypes/网络/floatisle 依赖 |
+| 2026-12-07 | G1 | 独立代码复核 8 项全处置（due_behaviors 冷却、事务回滚、rng 复位等），合并 main，标记**通过** | merge `3f5e573`；64 例单测；全套 537/537（36s，本机 `.venv`） |
 
 ---
 
