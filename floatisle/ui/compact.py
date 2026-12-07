@@ -1027,10 +1027,14 @@ class CompactView:
     def _paint_idle(self, p, r, a):
         cy = r.center().y()
         now = time.localtime()
+        # 左：时钟
         p.setFont(ui_font(15, W.DemiBold, num=True))
         p.setPen(theme.text(a))
         txt = time.strftime("%H:%M", now)
+        fm = QtGui.QFontMetrics(p.font())
+        clock_right = r.x() + 18 + fm.horizontalAdvance(txt)
         p.drawText(QtCore.QRectF(r.x() + 18, r.y(), 80, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
+        # 右：Agent 脉搏 + 徽标 + 天气（天气不推进光标，画完自己把 x 收回去）
         x = r.right() - 16
         x = self._paint_agent(p, x, cy, a)
         x = self._badges(p, x - (3 if self.agent_count > 0 else 0), cy, a) - 4
@@ -1047,13 +1051,16 @@ class CompactView:
                 f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
             p.setFont(f)
             p.drawText(QtCore.QRectF(x - tw - 22, r.y(), 20, r.height()), Qt.AlignmentFlag.AlignCenter, glyph)
+            x = x - tw - 22                      # 天气 glyph 是右簇最左的元素
         if self.next_event:
-            self._paint_event(p, x - 8, r, cy, a)
+            # 「下一场会议」在时钟与右簇之间的空隙里居中，不再挤在天气旁边
+            self._paint_event(p, clock_right + 6, x - 10, r, cy, a)
 
-    def _paint_event(self, p, x, r, cy, a) -> None:
-        """时钟视图里天气 chip 左边的「下一场会议」：HH:MM 标题 · 倒计时。
+    def _paint_event(self, p, band_left, band_right, r, cy, a) -> None:
+        """时钟与右簇空隙里的「下一场会议」条，水平居中：HH:MM 标题 · 倒计时。
 
-        进入会前 5 分钟倒计时染主题强调色；开完后这段由 size_hint 收掉。
+        进入会前 5 分钟倒计时染主题强调色；放不下按空隙宽度截断；开完后这段由
+        size_hint 收掉。
         """
         ev = self.next_event or {}
         now = time.time()
@@ -1066,21 +1073,25 @@ class CompactView:
             label = "进行中" if start <= now else (
                 f"{mins // 60}小时{mins % 60}分" if mins >= 60 else f"{mins}分钟")
         soon = start - now <= 300 and now < end
+        band = band_right - band_left
         p.setFont(ui_font(12.5, W.DemiBold, num=True))
         fm = QtGui.QFontMetrics(p.font())
         tw = fm.horizontalAdvance(head)
-        left = x - W_CAL
+        if band <= tw + 30:
+            return                               # 空隙太窄放不下（size_hint 正常时到不了这里）
+        p.setFont(ui_font(12.5, W.Medium))
+        fm2 = QtGui.QFontMetrics(p.font())
+        text = f"{ev.get('title') or ''} · {label}"
+        full = tw + 4 + min(fm2.horizontalAdvance(text), band - tw - 8)
+        left = band_left + (band - full) / 2.0   # 居中：短的视觉落在空隙正中
         p.setPen(theme.text(a))
         p.drawText(QtCore.QRectF(left, r.y(), tw + 2, r.height()),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, head)
         p.setFont(ui_font(12.5, W.Medium))
-        fm2 = QtGui.QFontMetrics(p.font())
-        text = f"{ev.get('title') or ''} · {label}"
-        avail = W_CAL - tw - 8
-        p.setPen(QtGui.QColor(theme.accent()) if soon else theme.text2(a))
-        p.drawText(QtCore.QRectF(left + tw + 4, r.y(), avail, r.height()),
+        p.setPen(QtGui.QColor(theme.accent) if soon else theme.text2(a))
+        p.drawText(QtCore.QRectF(left + tw + 4, r.y(), full - tw - 4, r.height()),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   fm2.elidedText(text, Qt.TextElideMode.ElideRight, int(avail)))
+                   fm2.elidedText(text, Qt.TextElideMode.ElideRight, int(full - tw - 4)))
 
     def set_next_event(self, ev: dict | None):
         """飞书日历的下一场会议；None / 空 dict 表示没有，宽度随之收回。"""

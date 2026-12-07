@@ -33,7 +33,8 @@ from .theme import G, theme
 Qt = QtCore.Qt
 user32 = ctypes.WinDLL("user32")
 
-WIN_W, WIN_H = 900, 680          # 窗口（逻辑像素），需容纳展开尺寸 + 液桥 + 阴影
+WIN_W, WIN_H = 900, 720          # 窗口（逻辑像素），需容纳展开尺寸 + 液桥 + 阴影
+                                 # （Agent 页 620 高 → 展开态 686，680 会把岛底切掉 6 px）
 EXP_W = 640
 PAD = 12
 NAV_H = 36
@@ -1115,7 +1116,7 @@ class Island(QtWidgets.QWidget):
         # 感应带：在落点区上铺一层 alpha=1 的黑。分层窗口按 alpha 判命中，1 就够让这块
         # 透明区真正接到 OLE 拖放（实测 alpha=0 时事件直接落到下面的 Chrome）；视觉上
         # 分辨不出。只铺落点区那一圈、只在别的程序拖着东西时铺 —— 铺满整窗会把下面
-        # 整个 900×680 的透明区都挡住，别人的落点全被岛吃掉。
+        # 整个 900×720 的透明区都挡住，别人的落点全被岛吃掉。
         if self._drop_band:
             band = self._drop_box()
             if not band.isEmpty():
@@ -1243,7 +1244,7 @@ class Island(QtWidgets.QWidget):
         """第一关：**只要内容认得出来就收下**，不管光标在哪。
 
         这里有个 OLE 的坑：IDropTarget::DragEnter 返回 DROPEFFECT_NONE 之后，源就
-        不再发 DragOver 了 —— 也就是「从窗口透明区（900×680 的大部分）进入」会直接
+        不再发 DragOver 了 —— 也就是「从窗口透明区（900×720 的大部分）进入」会直接
         把整次拖拽判死，光标一路红圈，移到胶囊上也不会恢复。所以 enter 一律接受，
         真正的落点判定交给 dragMoveEvent 每帧算。
         """
@@ -1390,7 +1391,7 @@ class Island(QtWidgets.QWidget):
 
         发起拖动的瞬间岛会先收起（见 app.drag_begin），所以这里的「岛」是那颗
         胶囊，不是展开的整块面板 —— 否则从列表里拖一条出来，随便松手都算落点。
-        外部拖放同理：判的是液态外形的实际路径，不是 900×680 的透明窗口矩形。
+        外部拖放同理：判的是液态外形的实际路径，不是 900×720 的透明窗口矩形。
         正在外部拖放时（`_drop_zone` 已定）按那次量的区域判，否则按当前几何判。
         """
         return self._drop_inside(gp)

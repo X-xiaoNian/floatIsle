@@ -1281,12 +1281,8 @@ class AgentPage(Page):
         self.body = QtWidgets.QWidget()
         self.body.setLayout(hbox((self.scroll, 1), self.detail, spacing=10))
 
-        # 岛窗口是写死的 680 高（island.WIN_H），而内容区高度取
-        # `66 + page.height`；620 对应的内容区是 686，比窗口高 6 —— 溢出发生在
-        # 底部，详情面板最后一颗按钮会被切掉半行。底部留 6px，让 620 的内容
-        # 真正落在窗口里，页面的 height 契约保持 620 不动。
         self.setLayout(vbox(self.header, self.overview, self.tools, self.status,
-                            (self.body, 1), spacing=10, margins=(0, 0, 0, 6)))
+                            (self.body, 1), spacing=10))
         self.destroyed.connect(self._on_destroyed)
 
     # ------------------------------------------------------------ 尺寸适配
