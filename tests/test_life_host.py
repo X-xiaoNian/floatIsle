@@ -1,21 +1,33 @@
 # -*- coding: utf-8 -*-
-"""ui/life_host.py 事件适配层单测（G2 T1）。
+"""ui/life_host.py 事件适配层与表现适配器单测（G2 T1+T2）。
 
-验收门（docs/ROADMAP.md G2 T1）：每类 payload→event 字段断言、合并窗节流
-各一例。T1 部分不依赖 Qt，不建 QApplication。
+验收门（docs/ROADMAP.md G2 T1/T2）：每类 payload→event 字段断言、合并窗
+节流、六类行为的表现映射、拒绝逻辑与异常隔离各一例；表情白名单对真
+PetFace 校验（离屏）。
 """
 from __future__ import annotations
 
+import os
+import random
 import unittest
 
-from floatisle.core.life.model import (SOURCE_AGENT, SOURCE_ENVIRONMENT,
-                                       SOURCE_MEDIA, SOURCE_SYSTEM, SOURCE_USER)
-from floatisle.ui.life_host import (KIND_ABSORB_OK, KIND_AGENT_ERROR, KIND_AGENT_TURN,
-                                    KIND_CONTEXT, KIND_MAIL, KIND_MEDIA_TRACK,
-                                    KIND_NEAR, KIND_NOTIFY, KIND_STOCK_ALERT,
-                                    RecentGate, evt_absorb_ok, evt_agent, evt_context,
-                                    evt_mail, evt_media_track, evt_near, evt_notify,
-                                    evt_stock_alert, media_key)
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6 import QtWidgets
+
+from floatisle.core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
+                                       BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
+                                       BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST,
+                                       BehaviorDecision, SOURCE_AGENT,
+                                       SOURCE_ENVIRONMENT, SOURCE_MEDIA,
+                                       SOURCE_SYSTEM, SOURCE_USER)
+from floatisle.ui.life_host import (BEHAVIOR_FACES, KIND_ABSORB_OK, KIND_AGENT_ERROR,
+                                    KIND_AGENT_TURN, KIND_CONTEXT, KIND_MAIL,
+                                    KIND_MEDIA_TRACK, KIND_NEAR, KIND_NOTIFY,
+                                    KIND_STOCK_ALERT, RecentGate, apply_decision,
+                                    evt_absorb_ok, evt_agent, evt_context, evt_mail,
+                                    evt_media_track, evt_near, evt_notify,
+                                    evt_stock_alert, media_key, pick_idle_mood)
 
 NOW = 1000.0
 
@@ -146,3 +158,112 @@ class RecentGateTests(unittest.TestCase):
         g = RecentGate()
         self.assertTrue(g.allow("k", 100.0, 8.0))
         self.assertTrue(g.allow("k", 108.0, 8.0))          # now - last == window 即过期
+
+
+class _FakeFace:
+    """长得像 PetFace 的替身：有 MOODS / flash_mood / mood / flash()。"""
+
+    MOODS = ("happy", "wink", "curious", "excited", "content")
+
+    def __init__(self, fail: bool = False):
+        self.flash_mood = ""
+        self.mood = "default"
+        self.flashed = []
+        self._fail = fail
+
+    def flash(self, mood, duration=1.2):
+        if self._fail:
+            raise RuntimeError("注入的表情故障")
+        self.flashed.append((mood, duration))
+
+
+class _FakeLiving:
+    def __init__(self):
+        self.bumps = 0
+
+    def bump(self):
+        self.bumps += 1
+
+
+def _dec(kind, **kw):
+    """按 kind 造最小决策。"""
+    return BehaviorDecision(kind=kind, created_at=1.0, **kw)
+
+
+class ApplyDecisionTests(unittest.TestCase):
+    """T2：行为 → 表现映射、拒绝逻辑、异常隔离。"""
+
+    def test_mapping_covers_five_kinds(self):
+        for kind, (mood, dur) in BEHAVIOR_FACES.items():
+            f = _FakeFace()
+            self.assertTrue(apply_decision(_dec(kind), f))
+            self.assertEqual(f.flashed, [(mood, dur)], kind)
+
+    def test_celebrate_also_bumps_living(self):
+        face, living = _FakeFace(), _FakeLiving()
+        self.assertTrue(apply_decision(_dec(BEHAVIOR_CELEBRATE), face, living))
+        self.assertEqual(living.bumps, 1)
+        self.assertEqual(face.flashed, [("excited", 1.4)])
+
+    def test_only_celebrate_touches_living(self):
+        living = _FakeLiving()
+        for kind in (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CURIOUS, BEHAVIOR_COMFORT,
+                     BEHAVIOR_REST, BEHAVIOR_IDLE_VARIATION):
+            apply_decision(_dec(kind), _FakeFace(), living)
+        self.assertEqual(living.bumps, 0)                  # 规范 §7.2：不乱映射形变
+
+    def test_hidden_face_still_bumps_on_celebrate(self):
+        face, living = _FakeFace(), _FakeLiving()
+        self.assertTrue(apply_decision(_dec(BEHAVIOR_CELEBRATE), face, living,
+                                       allow_face=False))
+        self.assertEqual(living.bumps, 1)
+        self.assertEqual(face.flashed, [])                 # 不可见就不演表情
+
+    def test_hidden_face_suppresses_flash(self):
+        self.assertFalse(apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), _FakeFace(),
+                                        allow_face=False))
+
+    def test_idle_variation_picks_from_pool_avoiding_current(self):
+        face = _FakeFace()
+        face.flash_mood = "curious"
+        mood = pick_idle_mood(face, random.Random(7))
+        self.assertIn(mood, face.MOODS)
+        self.assertNotEqual(mood, "curious")
+        self.assertTrue(apply_decision(_dec(BEHAVIOR_IDLE_VARIATION), face,
+                                       rng=random.Random(7)))
+        self.assertEqual(len(face.flashed), 1)
+
+    def test_face_exception_isolated(self):
+        face, living = _FakeFace(fail=True), _FakeLiving()
+        self.assertFalse(apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face))
+        self.assertFalse(apply_decision(_dec(BEHAVIOR_CELEBRATE), face, living))
+        self.assertEqual(living.bumps, 1)                  # 鼓起在表情之前已发生
+        self.assertEqual(face.flashed, [])                 # 故障被吞，不外抛
+
+    def test_no_face_no_living_is_quiet_noop(self):
+        self.assertFalse(apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), None, None))
+
+
+class PetFaceWhitelistTests(unittest.TestCase):
+    """映射表里的表情必须全在真 PetFace 的 flash() 白名单内（离屏校验）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_all_mapped_moods_are_flashable(self):
+        from floatisle.ui.compact import FLASH_MOODS, REST_MOODS, PetFace
+        allowed = set(PetFace.MOODS) | set(FLASH_MOODS) | set(REST_MOODS)
+        for kind, (mood, _dur) in BEHAVIOR_FACES.items():
+            self.assertIn(mood, allowed, f"{kind} 映射到白名单外表情 {mood!r}")
+
+    def test_real_petface_accepts_every_mapping(self):
+        from floatisle.ui.compact import PetFace
+        face = PetFace()
+        for kind in BEHAVIOR_FACES:
+            face.flash_mood = ""
+            self.assertTrue(apply_decision(_dec(kind), face))
+        face.flash_mood = ""
+        self.assertTrue(apply_decision(_dec(BEHAVIOR_IDLE_VARIATION), face,
+                                       rng=random.Random(3)))
+        self.assertNotEqual(face.flash_mood, "")           # 真 PetFace 也吃这套映射

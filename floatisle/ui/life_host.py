@@ -22,8 +22,13 @@
 """
 from __future__ import annotations
 
-from ..core.life.model import (SOURCE_AGENT, SOURCE_ENVIRONMENT, SOURCE_MEDIA,
-                                SOURCE_SYSTEM, SOURCE_USER, LifeEvent)
+import random
+
+from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
+                                BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
+                                BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, SOURCE_AGENT,
+                                SOURCE_ENVIRONMENT, SOURCE_MEDIA, SOURCE_SYSTEM,
+                                SOURCE_USER, BehaviorDecision, LifeEvent)
 
 # ------------------------------------------------ 事件类型（稳定命名，"来源.名词"，规范 §3.1）
 KIND_NOTIFY = "notify.arrived"          # 系统通知到达
@@ -164,3 +169,56 @@ class RecentGate:
             return False
         self._last[key] = now
         return True
+
+
+# ------------------------------------------------ 行为 → 表现（规范 §7；本提交 T2）
+# 映射表只挑现有表情池里的稳态表情；yawn 在 REST_MOODS 白名单里，flash() 认。
+# Living 侧只保留 celebrate→bump 一条映射（规范 §7.2：不把行为都映射成窗口变形）。
+BEHAVIOR_FACES = {
+    BEHAVIOR_ACKNOWLEDGE: ("wink", 1.2),      # 轻量回应：眨个眼
+    BEHAVIOR_CURIOUS: ("curious", 1.6),       # 表达关注：探头看
+    BEHAVIOR_CELEBRATE: ("excited", 1.4),     # 短暂积极：兴奋（另附鼓起）
+    BEHAVIOR_COMFORT: ("content", 1.8),       # 柔和安抚：满足
+    BEHAVIOR_REST: ("yawn", 2.0),             # 安静倾向：打哈欠
+}
+IDLE_FACE_S = 1.5         # 待机小变化的表情时长
+
+
+def pick_idle_mood(face, rng: random.Random | None = None) -> str:
+    """待机小变化：从常规池随机挑一个与当前不同的；池空回退 wink。
+
+    rng 可注入（LifeHost 传自己的随机源）；face 只要长得像 PetFace
+    （有 MOODS / flash_mood / mood 属性），测试用替身即可。
+    """
+    r = rng if rng is not None else random
+    current = str(getattr(face, "flash_mood", "") or getattr(face, "mood", "") or "")
+    pool = [m for m in getattr(face, "MOODS", ()) if m != current]
+    return r.choice(pool) if pool else "wink"
+
+
+def apply_decision(dec: BehaviorDecision, face=None, living=None,
+                   allow_face: bool = True, rng: random.Random | None = None) -> bool:
+    """把一个决策演出来，返回是否真的动了表现。
+
+    拒绝与隔离（规范 §7.3 / §8）：
+    - `allow_face=False`（细边 / 收起不可见）时跳过表情，celebrate 仍可鼓起
+      （岛体动画不依赖形象可见）；
+    - face / living 抛异常只让本次决策落空，不外抛——单适配器失效不影响内核。
+    """
+    try:
+        acted = False
+        if dec.kind == BEHAVIOR_CELEBRATE and living is not None:
+            living.bump()
+            acted = True
+        if allow_face and face is not None:
+            if dec.kind == BEHAVIOR_IDLE_VARIATION:
+                face.flash(pick_idle_mood(face, rng), IDLE_FACE_S)
+                acted = True
+            else:
+                mapping = BEHAVIOR_FACES.get(dec.kind)
+                if mapping is not None:
+                    face.flash(mapping[0], mapping[1])
+                    acted = True
+        return acted
+    except Exception:                               # noqa: BLE001
+        return False
