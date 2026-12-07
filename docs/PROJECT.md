@@ -28,13 +28,13 @@
 | `CHANGELOG.md` | 想知道「什么时候改了什么」的人 | 按版本记录变更，破坏性变更标 **BREAKING** |
 | `docs/packaging.md` | 要出安装包的人 | Inno Setup + uv 打包、安装包行为、验收脚本 |
 | `docs/snip.md` | 要改截图模块的人 | 截图 / 贴图的用法与实现要点 |
-| `docs/agent-refactor-audit.md` | 要接 Agent 页的人 | Phase 0 现状审查：页面/主题/用量/数据源、性能基线、改动面与风险 |
-| `docs/agent-provider-architecture.md` | 要写 Agent 页 / 接 Provider 的人 | Phase 1 架构设计：模块划分、数据结构、状态判定、读取流程、缓存与刷新、配置、测试设计 |
+| `docs/架构/agent-refactor-audit.md` | 要接 Agent 页的人 | Phase 0 现状审查：页面/主题/用量/数据源、性能基线、改动面与风险 |
+| `docs/架构/agent-provider-architecture.md` | 要写 Agent 页 / 接 Provider 的人 | Phase 1 架构设计：模块划分、数据结构、状态判定、读取流程、缓存与刷新、配置、测试设计 |
 | `docs/AI_HANDOFF.md` | 新 AI / 新开发者接手项目的入口 | 必读顺序、协作边界、已核实状态、下一步唯一动作与交接规则 |
 | `docs/ROADMAP.md` | 产品与工程负责人 | G0–G7 全阶段目标、依赖关系、阶段退出条件、任务模板与状态记录 |
-| `docs/architecture/life-core.md` | 数字生命系统开发者 | LifeCore 领域模型、事件、情绪演化、人格、行为决策、表现适配、故障隔离与测试规范 |
-| `docs/architecture/overview.md` | 负责总体架构与跨模块设计的人 | 六项核心原则、模块边界、事件契约、生命与 Agent 解耦、动画生命周期、故障隔离、性能与验收要求 |
-| `docs/architecture/performance-animation.md` | 负责动画调度、性能优化与相关回归测试的人 | 当前动画实现基线、活动生命周期、PetFace 更新 / 绘制边界、Living 活动判定、定时器与轮询、性能测量和验收矩阵 |
+| `docs/架构/life-core.md` | 数字生命系统开发者 | LifeCore 领域模型、事件、情绪演化、人格、行为决策、表现适配、故障隔离与测试规范 |
+| `docs/架构/overview.md` | 负责总体架构与跨模块设计的人 | 六项核心原则、模块边界、事件契约、生命与 Agent 解耦、动画生命周期、故障隔离、性能与验收要求 |
+| `docs/架构/performance-animation.md` | 负责动画调度、性能优化与相关回归测试的人 | 当前动画实现基线、活动生命周期、PetFace 更新 / 绘制边界、Living 活动判定、定时器与轮询、性能测量和验收矩阵 |
 
 写作约定：
 
@@ -363,7 +363,7 @@ cd D:\wisland-src
 
 ## 8. 维护文档里的截图
 
-`docs/` 下 19 张图全部是**真机截的**（`expressions.png` 除外，是离屏直绘）。程序改了外观就要重拍，否则 README 会骗人——上一版 README 的图中导航栏只有 8 个图标，而代码里早就是 9 个。
+`docs/截图/` 下 19 张图全部是**真机截的**（`expressions.png` 除外，是离屏直绘）。程序改了外观就要重拍，否则 README 会骗人——上一版 README 的图中导航栏只有 8 个图标，而代码里早就是 9 个。
 
 ### 为什么不能用常规截图
 

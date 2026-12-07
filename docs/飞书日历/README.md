@@ -4,8 +4,8 @@
 **读者**：未来实现这个功能的 AI 或开发者。
 **约束**：复用 `services/feishu.py` 已有的 OAuth 令牌体系与轮询骨架；不引入新的授权流程、不新增页面。
 **版本**：代码已完成（2026-12-07），待授权后真机验收
-**位置**：`docs/feishu-calendar/README.md`
-**优先级**：第三个做（在 `docs/agent-watch/` 之后）。默认关（`enabled: false`），工作机按需打开。
+**位置**：`docs/飞书日历/README.md`
+**优先级**：第三个做（在 `docs/Agent守望/` 之后）。默认关（`enabled: false`），工作机按需打开。
 
 > **状态：代码完成，待真机验收（2026-12-07）**。落地位置：`services/feishu_calendar.py`
 > （`FeishuCalendar`：轮询 + 选场 + `updated`/`remind`/`state_changed` 三信号；令牌复用

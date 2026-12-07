@@ -4,7 +4,7 @@
 
 Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
-<p align="center"><img src="docs/home.png" width="720"></p>
+<p align="center"><img src="docs/截图/home.png" width="720"></p>
 
 ---
 

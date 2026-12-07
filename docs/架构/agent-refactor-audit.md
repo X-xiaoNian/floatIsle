@@ -1,7 +1,7 @@
 # Agent 页面重构与多 Provider 接入 —— Phase 0 现状审查
 
 > 对应方案：`floatIsle Agent 页面重构与多 Provider 接入实施方案`（下称「方案」）Phase 0。
-> 对应后序：`docs/agent-provider-architecture.md`（Phase 1 架构设计，下称「架构」）。
+> 对应后序：`docs/架构/agent-provider-architecture.md`（Phase 1 架构设计，下称「架构」）。
 > 本文只做审查，不含任何代码改动。所有数字为本机实测，方法见 §9。
 > **本文只记录「现状是什么」，不重复架构设计。** 凡涉及「该怎么实现」的，一律指向架构文档的对应节。
 
@@ -107,7 +107,7 @@ ui(lambda: widget.update())                    # 任意线程 → 主线程
 | DeepSeek / 有道余额 | `ctx.translate.balance` 走 HTTP | 不再显示；`balance_text()` 保留 |
 | Codex 最近会话 token | `latest_session_tokens()` 读 `~/.codex/sessions` | 不再显示；函数保留 |
 | Codex 额度 | `codex_limits()` 起子进程 JSON-RPC | 不再显示；**方案 §7.1「禁止无条件启动外部 Agent 进程」的风险随之消失** |
-| `docs/usage.png` | — | 保留文件，README 不再引用 |
+| `docs/截图/usage.png` | — | 保留文件，README 不再引用 |
 
 ### 2.4 `services/usage.py` 的存废
 

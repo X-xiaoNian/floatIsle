@@ -11,11 +11,11 @@
 > 「（重启后生效）」的提示文案）；③ 插件的设置页标题 / 描述读**模块级** `title` /
 > `description`（未 import 时回退插件名）——README 示例因此带上了 `title =` 一行。
 
-**目的**：把 `docs/plugins/README.md`（设计稿，本文的**唯一设计依据**）的 §8「实现顺序」落成可执行的施工单。
+**目的**：把 `docs/插件/README.md`（设计稿，本文的**唯一设计依据**）的 §8「实现顺序」落成可执行的施工单。
 **范围**：只做**一阶段**——「启动时加载 + 重启生效 + 设置页开关」。运行时热插拔是二阶段（设计稿 §6.3），本文只保证接口留好，不实现。
 **版本**：草案 v1（2026-12-07）
-**位置**：`docs/plugins/phase1-implementation.md`
-**优先级**：第四个做（`docs/rest-coach/` → `docs/agent-watch/` → `docs/feishu-calendar/` → 本文）。
+**位置**：`docs/插件/phase1-implementation.md`
+**优先级**：第四个做（`docs/休息教练/` → `docs/Agent守望/` → `docs/飞书日历/` → 本文）。
 
 ---
 

@@ -4,8 +4,8 @@
 **读者**：未来实现这个功能的 AI 或开发者。
 **约束**：必须复用现有模块；禁止为本功能重新实现已有能力。
 **版本**：已完成 v1（2026-12-07）
-**位置**：`docs/rest-coach/README.md`
-**优先级**：四个新方向（本文件 → `docs/agent-watch/` → `docs/feishu-calendar/` → `docs/plugins/phase1-implementation.md`）中**第一个做**。
+**位置**：`docs/休息教练/README.md`
+**优先级**：四个新方向（本文件 → `docs/Agent守望/` → `docs/飞书日历/` → `docs/插件/phase1-implementation.md`）中**第一个做**。
 
 > **状态：已完成（2026-12-07）**。落地位置：`RestCoach` 在 `ui/rest.py`（`GetLastInputInfo`
 > 经 argtypes/restype 声明，tick 是唯一状态入口，`idle_fn` / `clock` / `tick_s` 可注入）；

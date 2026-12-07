@@ -2,10 +2,10 @@
 
 **目的**：把 Agent 能力从「被动仪表盘」（要自己点开 Agent 页看）升级为「主动守望」——会话跑完、出异常、在等你的时候，岛用现有的气泡 / 鼓起 / 脉搏数字主动告诉你。
 **读者**：未来实现这个功能的 AI 或开发者。
-**约束**：复用 `services/agent/` 现有扫描与缓存，不改 Provider 的白名单边界与状态判定规则（`docs/agent-provider-architecture.md` §1.1 的 10 条修正意见继续生效）。
+**约束**：复用 `services/agent/` 现有扫描与缓存，不改 Provider 的白名单边界与状态判定规则（`docs/架构/agent-provider-architecture.md` §1.1 的 10 条修正意见继续生效）。
 **版本**：已完成 v1（2026-12-07）
-**位置**：`docs/agent-watch/README.md`
-**优先级**：第二个做（在 `docs/rest-coach/` 之后）。
+**位置**：`docs/Agent守望/README.md`
+**优先级**：第二个做（在 `docs/休息教练/` 之后）。
 
 > **状态：一阶段已完成（2026-12-07）**。落地位置：`services/agent/watch.py`（`diff_rounds`
 > 纯函数 + `running_count` 脉搏口径 + `AgentWatch` 外壳）；Claude `_read_one` 的

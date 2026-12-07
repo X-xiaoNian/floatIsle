@@ -4,7 +4,7 @@
 **建立日期**：2026-12-07  
 **用途**：跨 AI、跨开发者、跨会话的长期执行基准。本文定义阶段顺序、依赖、退出条件和状态记录；不代表目标功能已经实现。
 
-> 本文是后续工作的路线图入口。架构约束以 `architecture/overview.md` 为准；动画性能以 `architecture/performance-animation.md` 为准；LifeCore 细节以 `architecture/life-core.md` 为准；Agent Provider 现状与既有实现细节以 `agent-provider-architecture.md` 为准。若路线图与专项规范冲突，先修订文档，不得自行选择性遵守。
+> 本文是后续工作的路线图入口。架构约束以 `架构/overview.md` 为准；动画性能以 `架构/performance-animation.md` 为准；LifeCore 细节以 `架构/life-core.md` 为准；Agent Provider 现状与既有实现细节以 `架构/agent-provider-architecture.md` 为准。若路线图与专项规范冲突，先修订文档，不得自行选择性遵守。
 
 ## 1. 产品目标与优先级
 

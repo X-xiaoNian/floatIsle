@@ -32,9 +32,9 @@
 
 | 文档 | 职责 | 不负责的内容 |
 | --- | --- | --- |
-| `docs/architecture/overview.md`（本文） | 全局模块边界、事件协作、隔离、性能与兼容性原则 | 某个 Provider 的字段解析细节、某个动画的具体参数 |
-| `docs/agent-provider-architecture.md` | Agent 页面与 Provider 的数据模型、扫描、缓存、状态和接入设计 | 数字生命的情绪决策 |
-| `docs/requirements/living-island.md` | Living Island 已有能力、交互需求、阶段状态与专项验收 | 全局 Agent 插件协议 |
+| `docs/架构/overview.md`（本文） | 全局模块边界、事件协作、隔离、性能与兼容性原则 | 某个 Provider 的字段解析细节、某个动画的具体参数 |
+| `docs/架构/agent-provider-architecture.md` | Agent 页面与 Provider 的数据模型、扫描、缓存、状态和接入设计 | 数字生命的情绪决策 |
+| `docs/需求/living-island.md` | Living Island 已有能力、交互需求、阶段状态与专项验收 | 全局 Agent 插件协议 |
 | `docs/PROJECT.md` | 仓库维护、代码地图、质量门与文档索引 | 领域功能的完整设计 |
 
 后续如需新增专项文档，按领域放入对应目录，不把所有规范持续追加到本文。
@@ -253,7 +253,7 @@ Adapter 不负责：
 - 缺失值、真实的零值、估算值和读取失败必须区分。
 - 单个 Provider 解析失败，不应使其他 Provider 的有效结果丢失。
 
-具体模型与现有 Claude Code / DeepSeek Harness 解析规则，以 `docs/agent-provider-architecture.md` 为准。
+具体模型与现有 Claude Code / DeepSeek Harness 解析规则，以 `docs/架构/agent-provider-architecture.md` 为准。
 
 ---
 

@@ -8,12 +8,12 @@
 1. `docs/AI_HANDOFF.md`（本文）：当前状态、边界和下一步。
 2. `docs/ROADMAP.md`：全阶段目标、依赖与验收门。
 3. `docs/PROJECT.md`：项目结构、分支、质量门、维护约定。
-4. `docs/architecture/overview.md`：六项核心架构原则与模块边界。
+4. `docs/架构/overview.md`：六项核心架构原则与模块边界。
 5. 当前工作对应的专项规范：
-   - 动画：`docs/architecture/performance-animation.md`
-   - 数字生命：`docs/architecture/life-core.md`
-   - Agent：`docs/agent-provider-architecture.md`
-   - Living Island 既有交互：`docs/requirements/living-island.md`
+   - 动画：`docs/架构/performance-animation.md`
+   - 数字生命：`docs/架构/life-core.md`
+   - Agent：`docs/架构/agent-provider-architecture.md`
+   - Living Island 既有交互：`docs/需求/living-island.md`
 
 如文档互相冲突，先列出冲突和源码证据，不能自行挑选方便的一份。
 
@@ -41,11 +41,11 @@
 ## 4. 当前已核实状态
 
 ### 已存在的规范
-- `docs/architecture/overview.md`：总体架构规范 v1.0。
-- `docs/architecture/performance-animation.md`：性能与动画生命周期规范 v1.0。
-- `docs/requirements/living-island.md`：既有 Living Island 功能规划与完成记录。
-- `docs/agent-provider-architecture.md`：Claude Code / DeepSeek Harness Agent 页面与 Provider 架构设计。
-- `docs/agent-refactor-audit.md`：Agent 重构前期源码审查。
+- `docs/架构/overview.md`：总体架构规范 v1.0。
+- `docs/架构/performance-animation.md`：性能与动画生命周期规范 v1.0。
+- `docs/需求/living-island.md`：既有 Living Island 功能规划与完成记录。
+- `docs/架构/agent-provider-architecture.md`：Claude Code / DeepSeek Harness Agent 页面与 Provider 架构设计。
+- `docs/架构/agent-refactor-audit.md`：Agent 重构前期源码审查。
 
 ### G0 动画生命周期阶段
 - 分支：`feat/anim-lifecycle`。

@@ -1,7 +1,7 @@
 # Agent 统一页面与多 Provider 接入 —— Phase 1 架构设计
 
 > 对应方案：`floatIsle Agent 页面重构与多 Provider 接入实施方案`（下称「方案」）Phase 1。
-> 对应前序：`docs/agent-refactor-audit.md`（下称「Phase 0」）。
+> 对应前序：`docs/架构/agent-refactor-audit.md`（下称「Phase 0」）。
 > 本文只做设计，不含任何生产代码改动。所有数字引自 Phase 0 实测或本文补测，方法随文标注。
 
 ---
@@ -51,7 +51,7 @@
 | 7 | 保留 `record_usage` / `balance_text` 等仍被翻译模块使用的底层能力 | §10.4 |
 | 8 | **不要求**把 Codex Session Token / Codex Limits / DeepSeek 余额迁到 Agent 页 | §10.4 |
 
-关于第 8 条：原用量页的 5 样能力（翻译 token、DeepSeek/有道余额、Codex 最近会话 token、Codex 额度、`docs/usage.png`）在 Agent 页**不再提供**。Agent 页只做 Claude Code 与 DeepSeek Harness 的会话统一管理。`services/usage.py` 里的 `token_totals` / `latest_session_tokens` / `codex_limits` / `format_limits` 因此变成**无生产调用方**的函数，但保留不删（理由见 §10.4）。
+关于第 8 条：原用量页的 5 样能力（翻译 token、DeepSeek/有道余额、Codex 最近会话 token、Codex 额度、`docs/截图/usage.png`）在 Agent 页**不再提供**。Agent 页只做 Claude Code 与 DeepSeek Harness 的会话统一管理。`services/usage.py` 里的 `token_totals` / `latest_session_tokens` / `codex_limits` / `format_limits` 因此变成**无生产调用方**的函数，但保留不删（理由见 §10.4）。
 
 ### 1.3 三处与方案原文的偏离（先说清楚）
 
@@ -1325,7 +1325,7 @@ def _friendly(exc: Exception) -> str:
 | `data/usage.sqlite3` | 不迁移、不清空、不改表结构。用户历史数据完整保留 |
 | `tests/test_usage.py`（6 个用例） | 测的是 `services/usage.py`，与服务模块一起保留，不删不改 |
 | `ui/pages/usage.py` 的 `_style()` 教训 | 只在 §9.3 记录，不搬运代码 |
-| `docs/usage.png` | 保留（README 不再引用即可；删图片是不可逆操作，留给发版时统一处理） |
+| `docs/截图/usage.png` | 保留（README 不再引用即可；删图片是不可逆操作，留给发版时统一处理） |
 
 **为什么 `services/usage.py` 要保留**：`token_totals()` / `latest_session_tokens()` / `codex_limits()` / `format_limits()` 在页面删除后**没有生产调用方**了，但删掉它们是 200 行不可逆改动，且 `record_usage` / `balance_text` 两个函数仍在热路径上。留着不碍事，删了要重写测试。这与方案 §十二.7「不删现有功能」一致。
 
@@ -1337,7 +1337,7 @@ def _friendly(exc: Exception) -> str:
 | DeepSeek / 有道余额 | 「翻译」卡 `balance` | 不再显示（`balance_text()` 保留可用） |
 | Codex 最近会话 token | 「Codex」卡 `session` | 不再显示（`latest_session_tokens()` 保留可用） |
 | Codex 额度 | 「Codex」卡 `limits` | 不再显示（`codex_limits()` 保留可用） |
-| 用量页截图 | `docs/usage.png` | 保留文件，README 不再引用 |
+| 用量页截图 | `docs/截图/usage.png` | 保留文件，README 不再引用 |
 
 这些都是「不再有 UI 入口」，不是「功能被删除」——底层函数仍在，任何未来的页面或脚本都能直接调。
 
