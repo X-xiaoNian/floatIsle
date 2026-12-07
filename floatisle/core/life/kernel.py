@@ -23,8 +23,12 @@
   可复现的概率门（规范 §5「冷却 / 打断 / 频率上限 / 随机可测试」）。
 - **无队列**：行为过期即失效，不做窗口隐藏期的排队回放（规范 §5），
   因此内核不保存待播列表；自主行为靠宿主低频调 `due_behaviors()` 现场生成。
-- **诊断**：异常只累加 `ignored_errors` 计数并回滚到事件前状态，不落盘、
-  不抛出；要不要写日志由宿主决定（内核保持零依赖，模块可独立失效）。
+- **诊断**：异常只累加 `ignored_errors` 计数并回滚本次调用的全部状态变更
+  （情绪、时钟、合并与冷却计时，见 `_capture/_restore`），不落盘、不抛出。
+  这是对 AGENTS.md §2.5「except 后跟 crash.warn」的显式豁免：内核保持零
+  floatisle 依赖，诊断落盘由宿主承担——G2 装配层应监视 `ignored_errors`
+  的增长并写 `crash.note`，别让管道静默坏着。
+- **去重豁免**：处理失败的事件 id 不回滚去重表（下次不重试），比反复炸安全。
 """
 from __future__ import annotations
 
@@ -32,6 +36,7 @@ import math
 import random
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 
 from .model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE, BEHAVIOR_COMFORT,
                     BEHAVIOR_CURIOUS, BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST,
@@ -111,13 +116,14 @@ class LifeCore:
     """数字生命领域内核。宿主逐事件调用 on_event，同步拿决策；不持有任何线程。"""
 
     def __init__(self, personality: Personality | None = None,
-                 clock=None, seed: int | None = None):
+                 clock: Callable[[], float] | None = None,
+                 seed: int | None = None):
         self._personality = personality if personality is not None else Personality()
         self._clock = clock if clock is not None else time.monotonic
+        self._seed = seed                        # reset() 重建 rng 用，保证复位即 newborn
         self._rng = random.Random(seed)
         self._emotions = EmotionState()
-        self._now = float(self._clock())          # 内核时钟（单调，秒）
-        self._last_event_at: float | None = None  # 最近一次真实事件到达的内核时钟
+        self._now = float(self._clock())         # 内核时钟（单调，秒）
         self._dedupe: OrderedDict[str, bool] = OrderedDict()   # event_id -> True（LRU）
         self._recent: OrderedDict[tuple, list] = OrderedDict()  # (src,kind) -> [at, n]
         self._last_fired: dict[str, float] = {}   # behavior_kind -> 上次产出的时钟
@@ -238,13 +244,14 @@ class LifeCore:
     def on_event(self, event: LifeEvent) -> list:
         """处理一个事件，返回本次产出的行为决策列表（0 或 1 个）。
 
-        异常兜底（规范 §8）：处理段任何异常都丢弃本次产出、把情绪回滚到
-        调用前、累加 ignored_errors，绝不抛出拖垮宿主。去重记录不回滚——
-        一个处理失败的事件 id 不再重试，比反复炸更安全。
+        异常兜底（规范 §8）：处理段任何异常都整批回滚本次调用改过的状态
+        （情绪 + 时钟 + 合并/冷却计时，`_capture`/`_restore`），累加
+        `ignored_errors`，绝不抛出拖垮宿主。去重记录不回滚——一个处理
+        失败的事件 id 不再重试，比反复炸更安全（见模块 docstring 豁免）。
         """
         if not isinstance(event, LifeEvent):
             raise TypeError(f"on_event 只收 LifeEvent，得到 {type(event).__name__}")
-        pre = (self._emotions.valence, self._emotions.arousal, self._emotions.comfort)
+        pre = self._capture()
         try:
             self._advance_to(max(self._now, float(self._clock())))
             if self._seen(event.event_id):
@@ -254,21 +261,47 @@ class LifeCore:
             if event.source == SOURCE_USER:
                 self._last_user_at = self._now          # 抢占基准：用户在场
             self._apply_impression(event)
-            self._last_event_at = self._now
             mapping = SOURCE_BEHAVIORS.get(event.source)
             if mapping is None:
                 return []
             bkind, priority = mapping
             return self._decide(event, bkind, priority)
         except Exception:                               # noqa: BLE001
-            (self._emotions.valence, self._emotions.arousal,
-             self._emotions.comfort) = pre
+            self._restore(pre)
             self.ignored_errors += 1
             return []
 
+    def _capture(self) -> dict:
+        """事务快照：on_event 失败时整批回滚，不留「情绪旧了时钟新了」的半态。"""
+        return {
+            "emotions": (self._emotions.valence, self._emotions.arousal,
+                         self._emotions.comfort),
+            "now": self._now,
+            "last_user_at": self._last_user_at,
+            "recent": dict(self._recent),
+            "last_fired": dict(self._last_fired),
+            "next_autonomous_at": self._next_autonomous_at,
+        }
+
+    def _restore(self, pre: dict):
+        (self._emotions.valence, self._emotions.arousal,
+         self._emotions.comfort) = pre["emotions"]
+        self._now = pre["now"]
+        self._last_user_at = pre["last_user_at"]
+        self._recent = OrderedDict(pre["recent"])
+        self._last_fired = dict(pre["last_fired"])
+        self._next_autonomous_at = pre["next_autonomous_at"]
+
     def due_behaviors(self, now: float | None = None) -> list:
-        """宿主低频询问「现在该不该来一个自主行为」。纯查询；不调它就永不产出。"""
+        """宿主低频询问「现在该不该来一个自主行为」。纯查询；不调它就永不产出。
+
+        与 on_event 路径走同一套同类冷却——这条是复核修掉的漏：此前直接
+        调 _autonomous() 绕过了 BEHAVIOR_COOLDOWN_S，自主行为实际最快
+        240s 一次，与承诺的 600s 不符。
+        """
         self._advance_to(float(now) if now is not None else float(self._clock()))
+        if not self._cooled_down(BEHAVIOR_IDLE_VARIATION):
+            return []
         return self._autonomous(BEHAVIOR_IDLE_VARIATION)
 
     def _seen(self, event_id: str) -> bool:
@@ -289,17 +322,20 @@ class LifeCore:
 
     def reset(self) -> None:
         """一切归零（规范 §8「关闭 / 重启 / 异常复位」）：情绪、去重、合并、
-        冷却、抢占与自主计时全部清空；人格与时钟注入保留。"""
+        冷却、抢占与自主计时全部清空，rng 按原种子重建（复位即 newborn，
+        同种子重放与全新实例一致）；人格与时钟注入保留。"""
         self._emotions = EmotionState()
         self._dedupe.clear()
         self._recent.clear()
         self._last_fired.clear()
-        self._last_event_at = None
         self._last_user_at = None
         self._next_autonomous_at = None
+        self._rng = random.Random(self._seed)
         self._now = float(self._clock())
 
     @property
     def emotions(self) -> EmotionState:
-        """只读视图语义：测试与宿主看状态用；写只许内核自己。"""
-        return self._emotions
+        """只读视图：每次返回情绪三维的拷贝（构造期校验顺带兜住越界写入），
+        宿主改它改不到内核内部；内部演化走 self._emotions，不经这里。"""
+        return EmotionState(self._emotions.valence, self._emotions.arousal,
+                            self._emotions.comfort)

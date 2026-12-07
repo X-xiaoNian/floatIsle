@@ -177,7 +177,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `live/` | 1 880 | 实时字幕流水线 |
 | `snip/` | 2 148 | 截图与贴图（懒加载） |
 | `learn/` | 728 | 词典、分词、单词本 |
-| `core/` | 1 418 | 配置、后台线程、崩溃记录、插件装载 |
+| `core/` | 1 997 | 配置、后台线程、崩溃记录、插件装载、LifeCore 数字生命内核（`life/` 子包，纯标准库） |
 | `app.py` + `__init__.py` | 1 005 | 入口与装配 |
 
 ### 入口与装配
@@ -190,6 +190,8 @@ app.py ──► ui/ ──► services/ ──► core/
 | `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
 | `floatisle/core/plugin.py` | 167 | 插件装载（一阶段）：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；`setup(ctx)` 返回页面列表，`app.py` 拼进 `pages`（重启生效） |
+| `floatisle/core/life/model.py` | 238 | LifeCore 领域模型（G1）：`LifeEvent` / `EmotionState` / `Personality` / `BehaviorDecision` / `LifeSnapshot`；事件来源与六类行为白名单、数值边界构造期裁剪 | 纯标准库；AST 审计测试禁 Qt / ctypes / 网络 / floatisle 依赖 |
+| `floatisle/core/life/kernel.py` | 341 | LifeCore 内核：惰性情绪演化（休眠补算封顶 600s）、来源级权重、同类递减收益、去重 / 过期 / 乱序、行为优先级 / 冷却 / 用户抢占 / 概率门、`on_event` 异常整批回滚、`due_behaviors` 纯查询、`reset` 重建 rng | 零 timer 零线程；宿主注入时钟与种子 |
 
 16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
@@ -339,6 +341,11 @@ cd D:\wisland-src
 | `test_agent_watch.py` | 12 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移 |
 | `test_feishu_calendar.py` | 14 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
 | `test_plugins.py` | 9 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删 |
+| `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
+| `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
+| `test_petface.py` | 7 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推 |
+| `test_life_model.py` | 24 | LifeCore 领域模型：边界裁剪、白名单拒绝、frozen 不可变、AST import 纯净 |
+| `test_life_kernel.py` | 40 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、10 小时限频、复位重建 rng |
 
 **测试注意事项**：
 

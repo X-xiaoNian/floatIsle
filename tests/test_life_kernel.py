@@ -292,7 +292,11 @@ class DecisionTests(_Base):
                                     kernel.AUTONOMOUS_MIN_GAP_FLOOR_S)
 
     def test_no_two_autonomous_within_min_window(self):
-        """长时静默模拟：自主行为频率有全局上限，绝不高频刷（规范 §9）。"""
+        """长时静默模拟：自主行为频率受同类冷却约束，绝不高频刷（规范 §9）。
+
+        复核修正后的钉子：due_behaviors() 与 on_event 路径共用同类冷却
+        （600s），此前 due 路径绕过冷却只受 300s±抖动的全局间隔约束。
+        """
         fired_at = []
         for _ in range(int(10 * 3600 / 30)):               # 10 小时，每 30s 问一次
             self.clock.advance(30.0)
@@ -300,7 +304,8 @@ class DecisionTests(_Base):
                 fired_at.append(d.created_at)
         self.assertGreater(len(fired_at), 0)               # 十小时里总会来几个
         for a, b in zip(fired_at, fired_at[1:]):
-            self.assertGreaterEqual(b - a, kernel.AUTONOMOUS_MIN_GAP_FLOOR_S)
+            self.assertGreaterEqual(
+                b - a, kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_IDLE_VARIATION])
 
     def test_seed_reproducibility(self):
         """同种子 + 同事件序列 + 同时间步 → 逐字段相同的决策序列（规范 §9）。"""
@@ -353,6 +358,27 @@ class FacadeTests(_Base):
         self.core.reset()
         d, = self.core.on_event(e)                         # 同 id 重新生效（去重表已清）
         self.assertEqual(d.kind, BEHAVIOR_ACKNOWLEDGE)
+
+    def test_reset_rebuilds_rng_for_replay(self):
+        """复位重建 rng：同种子复位后，与全新实例对未来序列给出相同决策
+        （否则抖动抽取错位，「随机可复现」在复位场景失效）。"""
+        with _always_fire():
+            def future(core: LifeCore, clock: _Clock) -> list:
+                out = []
+                for step in range(6):
+                    clock.advance(700.0)
+                    out.extend((d.kind, d.expires_at) for d in core.due_behaviors())
+                    e = _evt(source="time", kind="time.idle", intensity=None,
+                             event_id=f"rp{step}")
+                    out.extend((d.kind,) for d in core.on_event(e))
+                return out
+
+            ca, cb = _Clock(), _Clock()
+            a = LifeCore(clock=ca, seed=9)
+            a.on_event(_evt(source="user", event_id="warmup"))   # 先消耗一段状态与 rng
+            a.reset()
+            b = LifeCore(clock=cb, seed=9)
+            self.assertEqual(future(a, ca), future(b, cb))
 
     def test_probability_zero_never_fires(self):
         with patch.object(kernel, "IDLE_PROBABILITY_BASE", 0.0):
