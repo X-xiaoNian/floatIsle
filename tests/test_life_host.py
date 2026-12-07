@@ -180,9 +180,13 @@ class _FakeFace:
 class _FakeLiving:
     def __init__(self):
         self.bumps = 0
+        self._strip = False
 
     def bump(self):
         self.bumps += 1
+
+    def wants_strip(self):
+        return self._strip
 
 
 def _dec(kind, **kw):
@@ -267,3 +271,224 @@ class PetFaceWhitelistTests(unittest.TestCase):
         self.assertTrue(apply_decision(_dec(BEHAVIOR_IDLE_VARIATION), face,
                                        rng=random.Random(3)))
         self.assertNotEqual(face.flash_mood, "")           # 真 PetFace 也吃这套映射
+
+
+# ================================================== T3：LifeHost 外壳
+from types import SimpleNamespace                                    # noqa: E402
+from unittest.mock import patch                                      # noqa: E402
+
+from floatisle.core.config import cfg                                # noqa: E402
+from floatisle.ui.life_host import (GATE_NEAR_S, LifeHost)           # noqa: E402
+
+
+class _Clock:
+    """手动拨针的钟：合并窗与内核共用同一时间源。"""
+
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, dt):
+        self.t += dt
+
+
+class _FakeSignal:
+    def __init__(self):
+        self._slots = []
+
+    def connect(self, slot):
+        self._slots.append(slot)
+
+    def disconnect(self, slot):
+        self._slots.remove(slot)
+
+    def emit(self, *args):
+        for s in list(self._slots):
+            s(*args)
+
+
+class _FakeSvc:
+    def __init__(self, *names):
+        for n in names:
+            setattr(self, n, _FakeSignal())
+
+
+class _FakeLivingNode:
+    def __init__(self):
+        self.context_changed = _FakeSignal()
+
+
+class _FakeIsland:
+    def __init__(self):
+        self.living = _FakeLivingNode()
+
+
+def _fake_ctx(island=None):
+    return SimpleNamespace(notify=_FakeSvc("notified"), mailcheck=_FakeSvc("new_mail"),
+                           stocks=_FakeSvc("alert"), media=_FakeSvc("changed"),
+                           agent_watch=_FakeSvc("event"), absorb=_FakeSvc("done"),
+                           island=island)
+
+
+class LifeHostTests(unittest.TestCase):
+    """外壳行为：开关门、合并窗、双形象演出、接线摘线、诊断限频。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.clk = _Clock()
+        self.living = _FakeLiving()
+        self.face = _FakeFace()
+        self.home = _FakeFace()
+        p = patch.dict(cfg.data["island"]["living"], {"life": {"enabled": True}})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _host(self, **kw):
+        return LifeHost(living=self.living, face=self.face, home_face=self.home,
+                        clock=self.clk, **kw)
+
+    def _set_enabled(self, on):
+        cfg.data["island"]["living"]["life"]["enabled"] = bool(on)
+
+    # ---------------- 开关门 ----------------
+    def test_disabled_blocks_slots_and_tick(self):
+        self._set_enabled(False)
+        host = self._host()
+        host.on_notify({"app": "微信", "kind": "im"})
+        host.on_near()
+        host._tick()
+        self.assertEqual(self.face.flashed, [])
+
+    def test_reload_follows_switch(self):
+        host = self._host()
+        host.reload()
+        self.assertTrue(host._timer.isActive())
+        self._set_enabled(False)
+        host.reload()
+        self.assertFalse(host._timer.isActive())
+
+    # ---------------- 事件槽 ----------------
+    def test_notify_flashes_both_faces_no_bump(self):
+        host = self._host()
+        host.on_notify({"app": "微信", "kind": "im"})
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+        self.assertEqual(self.home.flashed, [("wink", 1.2)])
+        self.assertEqual(self.living.bumps, 0)
+
+    def test_notify_gate_swallows_burst(self):
+        host = self._host()
+        host.on_notify({"app": "a"})
+        host.on_notify({"app": "b"})                       # 同窗第二条
+        self.assertEqual(len(self.face.flashed), 1)
+
+    def test_silent_and_mail_kind_skipped_in_notify(self):
+        host = self._host()
+        host.on_notify({"kind": "mail", "subject": "x"})   # 邮件只走 mailcheck
+        host.on_notify({"app": "a", "silent": True})       # 去重替换不是事实
+        self.assertEqual(self.face.flashed, [])
+
+    def test_mail_via_mailcheck_flashes(self):
+        host = self._host()
+        host.on_mail({"count": 2, "user": "a@x.com"})
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+
+    def test_stock_alert_flashes(self):
+        host = self._host()
+        host.on_stock_alert({"code": "sh000001", "name": "上证", "pct": 3.5})
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+
+    def test_media_track_change_and_gate(self):
+        host = self._host()
+        host.on_media({"title": "一", "artist": "人"})     # 首播：喂
+        self.assertEqual(len(self.face.flashed), 1)
+        host.on_media({"title": "一", "artist": "人"})     # 轮询重复：不喂
+        self.assertEqual(len(self.face.flashed), 1)
+        self.clk.advance(5)
+        host.on_media({"title": "二", "artist": "人"})     # 30s 窗内切歌：不喂
+        self.assertEqual(len(self.face.flashed), 1)
+        self.clk.advance(26)                               # 31s 后再切：喂（ack 冷却也已过）
+        host.on_media({"title": "三", "artist": "人"})
+        self.assertEqual(len(self.face.flashed), 2)
+
+    def test_agent_turn_done_curious_unknown_noop(self):
+        host = self._host()
+        host.on_agent("session_started", {})
+        self.assertEqual(self.face.flashed, [])
+        host.on_agent("turn_done", {"provider": "claude"})
+        self.assertEqual(self.face.flashed, [("curious", 1.6)])
+
+    def test_absorb_failure_skipped_success_acknowledges(self):
+        host = self._host()
+        host.on_absorb("clip", False)
+        self.assertEqual((self.face.flashed, self.living.bumps), ([], 0))
+        self.clk.advance(1)
+        host.on_absorb("clip", True)
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])   # user 来源 → acknowledge
+        self.assertEqual(self.home.flashed, [("wink", 1.2)])
+        self.assertEqual(self.living.bumps, 0)                 # celebrate 才鼓，acknowledge 不鼓
+
+    def test_near_gate(self):
+        host = self._host()
+        host.on_near()
+        host.on_near()                                     # 60s 内反复凑近只认第一次
+        self.assertEqual(len(self.face.flashed), 1)
+        self.clk.advance(GATE_NEAR_S + 1)
+        host.on_near()
+        self.assertEqual(len(self.face.flashed), 2)
+
+    def test_context_is_silent(self):
+        host = self._host()
+        host.on_context("ide")
+        self.assertEqual(self.face.flashed, [])
+
+    # ---------------- 自主行为与诊断 ----------------
+    def test_tick_dispatches_due_behaviors(self):
+        host = self._host()
+        with patch.object(host._core, "due_behaviors",
+                          return_value=[_dec(BEHAVIOR_IDLE_VARIATION)]) as m:
+            host._tick()
+            m.assert_called_once()
+        self.assertEqual(len(self.face.flashed), 1)        # 待机小变化演出来了
+
+    def test_tick_skipped_when_disabled(self):
+        self._set_enabled(False)
+        host = self._host()
+        with patch.object(host._core, "due_behaviors") as m:
+            host._tick()
+            m.assert_not_called()
+
+    def test_error_note_rate_limited(self):
+        from floatisle.ui import life_host
+        host = self._host()
+        with patch.object(life_host.crash, "note") as note:
+            host._core.ignored_errors = 2
+            host._note_errors()
+            host._note_errors()                            # 一分钟内不再报
+            self.assertEqual(note.call_count, 1)
+            self.clk.advance(61)
+            host._core.ignored_errors = 3
+            host._note_errors()
+            self.assertEqual(note.call_count, 2)
+
+    # ---------------- 接线 ----------------
+    def test_wire_unwire_and_close(self):
+        host = self._host()
+        island = _FakeIsland()
+        ctx = _fake_ctx(island=island)
+        host.wire(ctx)
+        ctx.notify.notified.emit({"app": "a", "kind": "im"})
+        island.living.context_changed.emit("ide")          # 接了线，喂了也不炸
+        self.assertEqual(len(self.face.flashed), 1)
+        host.unwire()
+        ctx.notify.notified.emit({"app": "a", "kind": "im"})
+        self.assertEqual(len(self.face.flashed), 1)        # 摘线后不再喂
+        host.unwire()                                      # 重复摘线安全
+        self.assertEqual(host._wired, [])
+        host.wire(ctx)
+        host.close()
+        self.assertEqual((host._wired, host._timer.isActive()), ([], False))

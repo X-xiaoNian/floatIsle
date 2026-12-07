@@ -16,14 +16,23 @@
   生命系统再知道也无处表达。
 - 「点击形象」不接：主页形象与收起态形象都没有现成的点击事件钩子，为
   G2 给形象新增交互行为超出了「表现适配」的范围，留待产品需要时再做。
+- 邮件事实只走 mailcheck.new_mail 一条路：notify.notified 里的 kind="mail"
+  是 mailcheck 转发出去的同一件事，LifeHost 在那边跳过，防止同一封邮件双喂。
 
-本提交（T1）只含事件转换纯函数与 RecentGate；T2 表现适配器、T3 LifeHost
-外壳随后在同文件补全。
+本模块四段：事件转换纯函数（evt_* / media_key）→ 合并窗 RecentGate →
+行为→表现映射（BEHAVIOR_FACES / pick_idle_mood / apply_decision）→
+宿主外壳 LifeHost（接信号、喂内核、30s 问一次自主行为、把决策演出来）。
 """
 from __future__ import annotations
 
 import random
+import time
 
+from PySide6 import QtCore
+
+from ..core import crash
+from ..core.config import cfg
+from ..core.life.kernel import LifeCore
 from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                 BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
                                 BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, SOURCE_AGENT,
@@ -44,9 +53,15 @@ KIND_CONTEXT = "context.changed"        # 前台应用分类变化（只作上�
 # ------------------------------------------------ 合并窗（秒）：窗口内同类重复直接吞掉
 GATE_NOTIFY_S = 8.0     # 通知：连弹多条只喂一条
 GATE_MAIL_S = 8.0       # 邮件：同账号连报只喂一条
+GATE_STOCK_S = 8.0      # 股票告警：多只同时触发只喂一条
 GATE_MEDIA_S = 30.0     # 切歌：30s 内连切只认第一首
 GATE_NEAR_S = 60.0      # 靠近：60s 内反复凑近不重复报
 GATE_CONTEXT_S = 10.0   # 前台切换：alt-tab 抖动去重
+GATE_AGENT_S = 10.0     # Agent 会话：连发 turn_done 只喂一条
+GATE_ABSORB_S = 8.0     # 吞噬：连续吸入只认第一次
+
+TICK_S = 30.0      # 自主行为询问周期（内核内部还有 600s 级别的频率门）
+NOTE_GAP_S = 60.0  # 内核丢弃事件的落盘提示最多每分钟一条
 
 
 def _pair(key: str, value) -> tuple[str, str] | None:
@@ -222,3 +237,204 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
         return acted
     except Exception:                               # noqa: BLE001
         return False
+
+
+class LifeHost(QtCore.QObject):
+    """LifeCore 的生产宿主：接 ctx 信号 → 喂内核 → 决策演到形象与岛体。
+
+    生命周期：wire(ctx) 接线 → reload() 按配置起停 → close() 摘线退出。
+    收起态形象（face）与主页形象（home_face）都要演——现有 on_notified
+    就是两个 PetFace 一起 react 的先例；celebrate 的 living.bump 只在
+    第一次调用发生（home_face 那遍不传 living，不会双鼓）。
+
+    所有槽都在主线程执行（跨线程信号由 Qt 排队投递到宿主所在线程），
+    RecentGate 因此不加锁。诊断走 crash.note / crash.warn：内核自身零
+    floatisle 依赖只做静默计数（kernel.ignored_errors），这里限频落盘。
+    """
+
+    def __init__(self, living=None, face=None, home_face=None, island=None,
+                 clock=time.monotonic, seed=None, parent=None):
+        super().__init__(parent)
+        self._living = living
+        self._face = face
+        self._home_face = home_face
+        self._island = island
+        self._clock = clock
+        self._core = LifeCore(clock=clock, seed=seed)
+        self._rng = random.Random()          # 只挑待机表情，不进内核决策路径
+        self._gate = RecentGate()
+        self._seq = 0
+        self._track_key: tuple[str, str] | None = None   # 上一首在播曲目
+        self._timer = QtCore.QTimer(self)
+        self._timer.setInterval(int(TICK_S * 1000))
+        self._timer.timeout.connect(self._tick)
+        self._errors_seen = 0
+        self._last_note_at = 0.0
+        self._wired: list = []               # (signal, slot)，unwire 时摘除
+
+    # -------------------------------------------------- 配置
+    def enabled(self) -> bool:
+        node = cfg.get("island.living")
+        life = node.get("life") if isinstance(node, dict) else None
+        return bool(life.get("enabled", False)) if isinstance(life, dict) else False
+
+    def reload(self):
+        """设置页改完开关调：开就确保在跑，关就停（内核状态保留，惰性衰减）。"""
+        if self.enabled():
+            if not self._timer.isActive():
+                self._timer.start()
+        else:
+            self._timer.stop()
+
+    def start(self):
+        self.reload()
+
+    def stop(self):
+        self._timer.stop()
+
+    def close(self):
+        self.stop()
+        self.unwire()
+
+    # -------------------------------------------------- 接线
+    def wire(self, ctx):
+        """把 ctx 上的服务信号接到槽上。靠近事件由 T4 把 pet.on_near 指过来。"""
+        self.unwire()
+        pairs = (
+            (ctx.notify.notified, self.on_notify),
+            (ctx.mailcheck.new_mail, self.on_mail),
+            (ctx.stocks.alert, self.on_stock_alert),
+            (ctx.media.changed, self.on_media),
+            (ctx.agent_watch.event, self.on_agent),
+            (ctx.absorb.done, self.on_absorb),
+        )
+        for sig, slot in pairs:
+            sig.connect(slot)
+            self._wired.append((sig, slot))
+        living = getattr(ctx.island, "living", None) if ctx.island is not None else None
+        if living is not None:
+            living.context_changed.connect(self.on_context)
+            self._wired.append((living.context_changed, self.on_context))
+
+    def unwire(self):
+        for sig, slot in self._wired:
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._wired.clear()
+
+    # -------------------------------------------------- 事件槽（全部先过开关与合并窗）
+    def on_notify(self, payload: dict):
+        if not self.enabled() or payload.get("silent"):
+            return                          # silent 是去重替换，不是新事实
+        if str(payload.get("kind") or "") == "mail":
+            return                          # 邮件只走 mailcheck 一条路（见模块 docstring）
+        self._feed_gate("notify", GATE_NOTIFY_S,
+                        evt_notify(payload, self._next_id(), self._now()))
+
+    def on_mail(self, payload: dict):
+        if not self.enabled():
+            return
+        self._feed_gate("mail", GATE_MAIL_S,
+                        evt_mail(payload, self._next_id(), self._now()))
+
+    def on_stock_alert(self, payload: dict):
+        if not self.enabled():
+            return
+        self._feed_gate("stock", GATE_STOCK_S,
+                        evt_stock_alert(payload, self._next_id(), self._now()))
+
+    def on_media(self, payload: dict):
+        if not self.enabled():
+            return
+        evt = evt_media_track(self._track_key, payload, self._next_id(), self._now())
+        self._track_key = media_key(payload)   # 无论喂不喂，曲目身份都要推进
+        if evt is not None:
+            self._feed_gate("media", GATE_MEDIA_S, evt)
+
+    def on_agent(self, kind: str, payload: dict):
+        if not self.enabled():
+            return
+        self._feed_gate("agent", GATE_AGENT_S,
+                        evt_agent(kind, payload, self._next_id(), self._now()))
+
+    def on_absorb(self, _kind: str, ok: bool):
+        if not self.enabled() or not ok:
+            return                          # 失败不喂（收窄备案，见模块 docstring）
+        self._feed_gate("absorb", GATE_ABSORB_S,
+                        evt_absorb_ok(self._next_id(), self._now()))
+
+    def on_near(self):
+        if not self.enabled():
+            return
+        self._feed_gate("near", GATE_NEAR_S, evt_near(self._next_id(), self._now()))
+
+    def on_context(self, kind_str: str):
+        if not self.enabled():
+            return
+        self._feed_gate("context", GATE_CONTEXT_S,
+                        evt_context(kind_str, self._next_id(), self._now()))
+
+    # -------------------------------------------------- 内部管道
+    def _now(self) -> float:
+        return self._clock()
+
+    def _next_id(self) -> str:
+        self._seq += 1
+        return f"life{self._seq}"
+
+    def _feed_gate(self, key: str, window_s: float, evt):
+        if evt is None:
+            return
+        if not self._gate.allow(key, self._now(), window_s):
+            return
+        self._feed(evt)
+
+    def _feed(self, evt: LifeEvent):
+        try:
+            decs = self._core.on_event(evt)
+        except Exception:                            # noqa: BLE001 — on_event 承诺不抛，只兜底
+            crash.warn(f"LifeHost 喂事件异常：{getattr(evt, 'event_id', '?')}")
+            return
+        for dec in decs:
+            self._act(dec)
+        self._note_errors()
+
+    def _tick(self):
+        """30s 一问「该不该来个自主行为」。真决策节奏由内核自己的门控制。"""
+        if not self.enabled():
+            return
+        try:
+            decs = self._core.due_behaviors()
+        except Exception:                            # noqa: BLE001
+            crash.warn("LifeHost 自主行为询问异常")
+            decs = []
+        for dec in decs:
+            self._act(dec)
+        self._note_errors()
+
+    def _act(self, dec: BehaviorDecision):
+        """把决策演到两处形象；细边（全屏压条）时只保留 celebrate 的鼓起。"""
+        allow = True
+        if self._living is not None:
+            try:
+                allow = not self._living.wants_strip()
+            except Exception:                        # noqa: BLE001
+                allow = True
+        apply_decision(dec, face=self._face, living=self._living,
+                       allow_face=allow, rng=self._rng)
+        if allow and self._home_face is not None:
+            apply_decision(dec, face=self._home_face, allow_face=True,
+                           rng=self._rng)            # 不传 living：celebrate 不双鼓
+
+    def _note_errors(self):
+        """内核丢弃事件是静默计数，这里限频落盘（kernel docstring 的宿主义务）。"""
+        total = self._core.ignored_errors
+        if total <= self._errors_seen:
+            return
+        now = self._now()
+        if now - self._last_note_at >= NOTE_GAP_S:
+            crash.note(f"LifeCore 丢弃 {total - self._errors_seen} 个事件（累计 {total}）")
+            self._errors_seen = total
+            self._last_note_at = now
