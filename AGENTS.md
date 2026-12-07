@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**65 个 .py、约 18 800 行**。
+规模基线（统计方法见 8.2）：**87 个 .py、约 32 100 行**。
 
-按包：`ui/` 7 590（18 文件） · `services/` 5 401（15） · `live/` 1 880（11） · `snip/` 1 474（8） · `core/` 996（5） · 根 `app.py` + `__init__.py` 746（2） · `learn/` 728（6）。
+按包：`ui/` 15 106（25 文件） · `services/` 9 214（23） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 005（10） · 根 `app.py` + `__init__.py` 1 024（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                29 个 unittest 文件，537 个用例
+├─ tests\                30 个 unittest 文件，591 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -125,7 +125,7 @@ D:\wisland-src\
 | --- | --- |
 | `core/` | `bg config crash langs life ocr plugin __init__`（`life/` 是 G1 数字生命内核子包，纯标准库） |
 | `services/` | `audio clash clipboard feishu lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` |
-| `ui/` | `anim compact glass island lookup nav shape theme widgets __init__` |
+| `ui/` | `anim compact glass island life_host lookup nav shape theme widgets __init__` |
 | `ui/pages/` | `base home info settings system tools usage __init__` |
 | `live/` | `asr audio download http_util models paths pipeline segment service translate __init__` |
 | `snip/` | `annotate capture filing hotkey overlay pin service __init__` |
@@ -133,7 +133,7 @@ D:\wisland-src\
 
 关键约定：
 
-- **16 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck feishu live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。
+- **16 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck feishu live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。此后还陆续挂了 `ctx.rest`（休息教练）、`ctx.absorb`（可吞噬）、`ctx.feishu_calendar`、`ctx.agent_watch`（Agent 守望）、`ctx.life_host`（生命感宿主，G2）——它们不在「16 个」的编号里，但同样在 `main()` 里按依赖顺序构造。
 - **9 个页面**是 `app.py:256` 的 `pages` 列表。新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key/glyph/title/height`）+ 加进这个列表，导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 自动生成。
 - 页面构造**需要 `ctx` 上全套服务**已就绪。想单独把某个页面拉起来验证，必须先把 16 个服务按 `main()` 的顺序都建出来，否则属性缺失。
 - `floatisle/ui/pages/__init__.py` 是**空文件**，`from floatisle.ui.pages import HomePage` 一定失败。按模块导入：`from floatisle.ui.pages.home import HomePage`。
@@ -192,6 +192,7 @@ D:\wisland-src\
 | `ui/anim.py` | 只有 `class Spring`（欠阻尼弹簧），所有动画都靠它 |
 | `ui/lookup.py` | 划词 / 生词本弹窗 `LookupPopup`（挂在 `learn` 上） |
 | `ui/pages/base.py` | `class Page`：`key/glyph/title/height` + `preferred_height/on_show/on_hide/want_focus` |
+| `ui/life_host.py` | 生命感适配层（G2）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、`LifeHost` 宿主（持内核、接信号、30s 问自主行为、`island.living.life.enabled` 开关） |
 
 ### 2.4 三个功能子系统（`live/` `learn/` `snip/`）
 
@@ -242,9 +243,9 @@ D:\wisland-src\
 
 | 约定 | 现状 | 怎么做 |
 | --- | --- | --- |
-| 文件头 | 59/65 个文件有 `# -*- coding: utf-8 -*-`；58 个文件第二行就是模块 docstring | 新文件照抄：coding 行 → 空行 → 一段说明「这个模块干什么、对外暴露什么」的 docstring |
-| 类型注解 | 52/65 个文件用了 `->` 返回注解 | 函数签名带参数与返回值注解，复杂类型用 `X \| None` 而不是 `Optional[X]` |
-| `from __future__ import annotations` | 58/65 个文件**有**（**7 个 `__init__.py` 全都没有**：`floatisle/`、`core/`、`services/`、`ui/`、`ui/pages/`、`live/`、`learn/`） | 新文件必加，位置在 docstring 之后、其它 import 之前。空 `__init__.py` 不用加 |
+| 文件头 | 78/87 个文件有 `# -*- coding: utf-8 -*-`；78 个文件第二行就是模块 docstring | 新文件照抄：coding 行 → 空行 → 一段说明「这个模块干什么、对外暴露什么」的 docstring |
+| 类型注解 | 73/87 个文件用了 `->` 返回注解 | 函数签名带参数与返回值注解，复杂类型用 `X \| None` 而不是 `Optional[X]` |
+| `from __future__ import annotations` | 77/87 个文件**有**（**11 个 `__init__.py` 里 10 个没有**） | 新文件必加，位置在 docstring 之后、其它 import 之前。空 `__init__.py` 不用加 |
 | 导入 | 32 个文件用相对导入（`from .core import bg`） | 包内一律相对导入；只有 `run.pyw` / `scripts/` / `tests/` 用绝对导入 |
 | 行宽 | 全仓 18 815 行里只有 306 行 >100 字符，15 行 >130（最长 155） | 目标 100 列，硬上限 130。超了就把参数换行，别缩成一个超长行 |
 | 日志 | **基本不用 `logging`**：全仓只有 `services/usage.py:40` 一处（函数内 `import logging` + `getLogger(__name__).warning`，写库失败时用） | 会话内事件写 `crash.note()`（普通）/ `crash.warn()`（出问题），落在 `data/crash/` 当次日志里；`app.py` 用 `_log("note"\|"warn", text)` 包一层（`crash` 没装好时静默放弃）。新代码别引入 logging，它没有 handler，输出会掉进 `data/floatisle.log` 之外的黑洞 |
@@ -308,7 +309,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**537 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_weather_geo` 44 / `test_life_kernel` 40 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_living` 12 / `test_agent_watch` 12 / `test_favicon` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_desktop` 4 / `test_island_schedule` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36 秒。
+当前基线：**591 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_life_host` 53 / `test_weather_geo` 44 / `test_life_kernel` 41 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36 秒。
 
 测试五条纪律：
 
@@ -338,6 +339,7 @@ cd D:\wisland-src
 | `tests/test_codex_process.py` | 2 | `services/usage.py` 里解析 codex 进程命令行 |
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
 | `tests/test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村 / 山）、Photon 摊平与 503 降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、查询缓存、页面候选面板回归、候选面板底色跟随主题（四套色板实测像素）、`add_place` 判重、`relocate()` 覆写坐标 |
+| `tests/test_life_host.py` | 53 | G2 生命感适配层：九类 payload→event 字段、RecentGate 节流、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频、暂停不清曲目身份、真内核→真 PetFace 全链路 |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。
 
@@ -468,6 +470,7 @@ ctx.clash.notice.connect(lambda t: bg.ui(lambda: on_clash_notice(t)))
 | `ctx.learn.notice` | `app.py:455` | `island.activity(2.6 s)` |
 | `ctx.live.error` | `app.py:456` | `island.activity(4.0 s)` |
 | `ctx.windows.notice` | `app.py:253` | `island.activity(5.0 s)` |
+| `ctx.life_host.wire()`（G2） | `app.py`（agent_watch 建好后调一次） | notify.notified / mailcheck.new_mail / stocks.alert / media.changed / agent_watch.event / absorb.done / living.context_changed 七路接进 `LifeHost.on_*` 槽（过开关与合并窗再喂内核）；两处 `pet.on_near` 也指向它 |
 | `island.hotkey` | `app.py:468` `on_hotkey` | `toggle` / `translate` / `clipboard` / `snip` 四路分发 |
 | `island.mode_changed` | `app.py:620` | `on_mode`：主页两个按钮的文案同步 |
 | `island.passthrough_changed` | `app.py:621` | `on_pt`：主页穿透按钮状态 |

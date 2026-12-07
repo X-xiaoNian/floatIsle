@@ -220,6 +220,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ui/widgets.py` | 803 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
 | `ui/compact.py` | 1194 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情） |
 | `ui/rest.py` | 158 | 休息教练：`GetLastInputInfo` 计工作时长，超阈值用气泡 + 表情提醒（`island.living.rest.*`） |
+| `ui/life_host.py` | 451 | 生命感适配层（G2）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、`LifeHost` 宿主（持 LifeCore、接七路信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
 | `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
 | `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
@@ -345,7 +346,8 @@ cd D:\wisland-src
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
 | `test_petface.py` | 7 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推 |
 | `test_life_model.py` | 24 | LifeCore 领域模型：边界裁剪、白名单拒绝、frozen 不可变、AST import 纯净 |
-| `test_life_kernel.py` | 40 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、10 小时限频、复位重建 rng |
+| `test_life_kernel.py` | 41 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、10 小时限频、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应 |
+| `test_life_host.py` | 53 | G2 生命感适配层：九类 payload→event 字段、RecentGate 节流、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频、暂停不清曲目身份、真内核→真 PetFace 全链路 |
 
 **测试注意事项**：
 
