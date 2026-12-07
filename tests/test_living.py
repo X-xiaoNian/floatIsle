@@ -139,6 +139,14 @@ class LivingMovingTests(unittest.TestCase):
             self.living.step(1 / 60)
         self.assertEqual(self.events, [])
 
+    def test_no_effect_signal_while_moving(self):
+        """进行中也不逐帧发：信号只负责开始时的唤醒，主循环自己会推进（规范 §4.3）。"""
+        self.living.bump()
+        self.assertGreaterEqual(len(self.events), 1, "动画开始必须发唤醒信号")
+        self.events.clear()
+        settle(self.living)
+        self.assertEqual(self.events, [], "动画进行中不得逐帧发信号")
+
     def test_media_tint_wakes_and_dedupes(self):
         """改目标 → 唤醒信号；同色重复设置 / 无变化 → 不发（§4.3 只在需要重绘时发）。"""
         settle(self.living)                      # 先安静

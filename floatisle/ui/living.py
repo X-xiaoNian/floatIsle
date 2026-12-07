@@ -311,8 +311,9 @@ class Living(QtCore.QObject):
             if self._bump_t >= 0.26 or self._bulge.rest:
                 self._bump_on = False
                 self._bulge.to(1.0, 200.0, 0.62)
-        if self.moving():
-            self.effects_changed.emit()
+        # 动画进行中不发 effects_changed：主循环每帧本来就会重绘，逐帧信号是无效通知
+        # （规范 §4.3）。信号只负责「动画开始时唤醒停着的 timer」，各入口
+        # （bump / media_tint / _on_foreground / set_mode）在改目标时发。
         if (self.mode == MODE_ABSORBING and self._absorb_until
                 and time.monotonic() >= self._absorb_until):
             self._absorb_until = 0.0
