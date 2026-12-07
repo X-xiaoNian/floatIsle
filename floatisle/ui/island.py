@@ -731,9 +731,9 @@ class Island(QtWidgets.QWidget):
             rel = QtCore.QPointF(QtGui.QCursor.pos()) - c
             self.compact.look = rel
             self.compact.near = abs(rel.x()) < self.body.width() / 2 + 40 and abs(rel.y()) < self.body.height() / 2 + 40
-            # PetFace 的唯一推进入口：只在形象视图选中时推进，其它视图不做无谓更新
-            # （规范 §4.1）；paint 只读快照。
-            if self.compact.view == "pet":
+            # PetFace 的唯一推进入口：只在形象视图选中且没进细边时推进——细边状态
+            # paintEvent 提前返回、表情根本不画，不该白白推弹簧（规范 §4.1）；paint 只读快照。
+            if self.compact.view == "pet" and not self._strip_wanted():
                 self.compact.pet.update(self.compact.look, self.compact.near, 1.0)
         if self.expanded:
             # 展开态：越过目标后不再回落到目标以下（保留过冲回弹，但不会比内容小）
