@@ -117,7 +117,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 427 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 438 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -235,6 +235,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/stocks.py` | 370 | 自选股行情与分时 | 腾讯财经公开接口 |
 | `services/notify.py` | 360 | QQ / 微信 / 邮件提醒 | `wpndatabase.db`、HSHELL_FLASH |
 | `services/feishu.py` | 470 | 飞书消息提醒：用户身份搜索接口轮询，不依赖客户端 | `open.feishu.cn` |
+| `services/feishu_calendar.py` | 293 | 飞书日历条：只读主日历（`/calendar/v4/calendars/primary`，路径经无 scope 探针实测）、选「下一场未结束」、会前提醒；令牌复用 `FeishuService.ensure_token()` | 复用 `core/bg`，QTimer 主线程 |
 | `services/clipboard.py` | 338 | 剪贴板历史（跳过密码管理器标记） | Win32 |
 | `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
 | `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
@@ -250,7 +251,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 427 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 438 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -304,7 +305,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**427 个用例全过**（约 36 秒），`compileall` 返回 0。
+当前基线：**438 个用例全过**（约 36 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -330,6 +331,7 @@ cd D:\wisland-src
 | `test_pages_extra.py` | 8 | 剪贴板搜索过滤、翻译历史筛选与回填、消息按来源筛选、截图画廊按时间排序 |
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
 | `test_agent_watch.py` | 12 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移 |
+| `test_feishu_calendar.py` | 11 | 事件解析（datetime/date 两种形态、全天与已取消跳过、坏时区回退 +8）、选「下一场未结束」、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
 
 **测试注意事项**：
 

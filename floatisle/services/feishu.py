@@ -51,6 +51,12 @@ SCENES = [
     "contact:user.base:readonly",        # 取自己的 open_id，用来跳过自己发的消息
 ]
 
+# 日历条（docs/feishu-calendar/README.md）的只读 scope。**只在 feishu.calendar.enabled
+# 时追加进授权 URL**：scope 串没在开放平台控制台加过会导致整张授权页报错，
+# 不能让开日历之前的老授权链路背这个锅。名字以控制台「权限管理」页为准——
+# 授权失败或拉日历 403 时先来这里核对串。
+CALENDAR_SCENES = ("calendar:calendar:readonly",)
+
 POLL_DEFAULT_S = 20
 SEEN_MAX = 600          # 去重窗口：记住最近多少条 message_id
 PAGE_MAX = 10           # 单次最多翻几页搜索结果（30 条/页）
@@ -315,7 +321,7 @@ class FeishuService(QtCore.QObject):
             url = (
                 f"{AUTH_PAGE}?client_id={urllib.parse.quote(self._app_id())}"
                 f"&redirect_uri={urllib.parse.quote(self._redirect(), safe='')}"
-                f"&scope={urllib.parse.quote(' '.join(SCENES), safe='')}"
+                f"&scope={urllib.parse.quote(' '.join(self._scopes()), safe='')}"
                 f"&state={state}"
             )
             webbrowser.open(url)
@@ -377,7 +383,22 @@ class FeishuService(QtCore.QObject):
             payload["expires_at"] = self._expires_at
             self._save_token(payload)
 
-    def _ensure_token(self) -> str:
+    def _scopes(self) -> list:
+        """授权页要的 scope 集合：基础消息 scope + 开了日历才追加日历 scope。"""
+        scopes = list(SCENES)
+        try:
+            want_cal = bool((cfg.get("feishu.calendar") or {}).get("enabled"))
+        except Exception:  # noqa: BLE001
+            want_cal = False
+        if want_cal:
+            scopes += list(CALENDAR_SCENES)
+        return scopes
+
+    def has_token(self) -> bool:
+        """手上有没有任何令牌（access 或 refresh）。日历条用它判断要不要等授权。"""
+        return bool(self._token or self._refresh)
+
+    def ensure_token(self) -> str:
         """返回可用的 access_token；快过期就先用 refresh_token 续。"""
         with self._lock:
             if self._token and time.time() < self._expires_at:
@@ -411,7 +432,7 @@ class FeishuService(QtCore.QObject):
         run_bg(self._poll, on_done=self._on_poll, on_error=self._on_poll_error)
 
     def _poll(self) -> dict:
-        token = self._ensure_token()
+        token = self.ensure_token()
         h = {"Authorization": f"Bearer {token}"}
         now = time.time()
         start = self._since or (now - 30)

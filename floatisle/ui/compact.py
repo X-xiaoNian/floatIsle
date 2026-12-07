@@ -36,6 +36,10 @@ FLASH_MOODS = ("devour", "chew", "spit")
 # 同样不进 MOODS 随机池，只由 ui/rest.py 在提醒时触发。
 REST_MOODS = ("stretch", "yawn")
 
+# 飞书日历条（docs/feishu-calendar/README.md）在时钟视图里占的宽度：
+# 「HH:MM 标题 · 倒计时」一段，标题超长省略。（W_ 前缀=宽度；H_* 在本文件是高度）
+W_CAL = 160
+
 
 class PetFace:
     """原创小形象（极简「发光双眼」风格）。
@@ -558,6 +562,7 @@ class CompactView:
         self.activity: dict | None = None
         self.badges: dict[str, int] = {}
         self.weather: tuple | None = None   # (glyph, "18°", font_family)
+        self.next_event: dict | None = None  # 飞书日历的下一场会议 {"id","title","start","end"}
         self.ticker: list[tuple[str, float, float]] = []  # (name, price, pct)
         self._mode = "idle"
         self._mode_t = 0.0
@@ -758,7 +763,7 @@ class CompactView:
             return max(300, self._lyr_w) + 34 + nb * 12 + aw, H_MEDIA
         if m == "pet":
             return 150 + nb * 14 + aw, H_IDLE
-        w = 150 + (64 if self.weather else 0) + nb * 14 + aw
+        w = 150 + (64 if self.weather else 0) + (W_CAL if self.next_event else 0) + nb * 14 + aw
         return w, H_IDLE
 
     # --- 绘制 ---
@@ -1042,6 +1047,44 @@ class CompactView:
                 f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
             p.setFont(f)
             p.drawText(QtCore.QRectF(x - tw - 22, r.y(), 20, r.height()), Qt.AlignmentFlag.AlignCenter, glyph)
+        if self.next_event:
+            self._paint_event(p, x - 8, r, cy, a)
+
+    def _paint_event(self, p, x, r, cy, a) -> None:
+        """时钟视图里天气 chip 左边的「下一场会议」：HH:MM 标题 · 倒计时。
+
+        进入会前 5 分钟倒计时染主题强调色；开完后这段由 size_hint 收掉。
+        """
+        ev = self.next_event or {}
+        now = time.time()
+        start, end = float(ev.get("start") or 0), float(ev.get("end") or 0)
+        head = time.strftime("%H:%M", time.localtime(start))
+        if now >= end:
+            label = "进行中"
+        else:
+            mins = max(1, int(round((start - now) / 60.0)))
+            label = "进行中" if start <= now else (
+                f"{mins // 60}小时{mins % 60}分" if mins >= 60 else f"{mins}分钟")
+        soon = start - now <= 300 and now < end
+        p.setFont(ui_font(12.5, W.DemiBold, num=True))
+        fm = QtGui.QFontMetrics(p.font())
+        tw = fm.horizontalAdvance(head)
+        left = x - W_CAL
+        p.setPen(theme.text(a))
+        p.drawText(QtCore.QRectF(left, r.y(), tw + 2, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, head)
+        p.setFont(ui_font(12.5, W.Medium))
+        fm2 = QtGui.QFontMetrics(p.font())
+        text = f"{ev.get('title') or ''} · {label}"
+        avail = W_CAL - tw - 8
+        p.setPen(QtGui.QColor(theme.accent()) if soon else theme.text2(a))
+        p.drawText(QtCore.QRectF(left + tw + 4, r.y(), avail, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   fm2.elidedText(text, Qt.TextElideMode.ElideRight, int(avail)))
+
+    def set_next_event(self, ev: dict | None):
+        """飞书日历的下一场会议；None / 空 dict 表示没有，宽度随之收回。"""
+        self.next_event = dict(ev) if ev else None
 
     def _paint_media(self, p, r, a):
         cy = r.center().y()

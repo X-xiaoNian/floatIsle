@@ -172,6 +172,11 @@ DEFAULTS: dict = {
         "redirect_port": 8917,     # 授权回跳的本地端口，需与开放平台的「重定向 URL」一致
         "skip_self": True,         # 自己发的消息不提醒
         "mute_chats": [],          # 不提醒的会话：群名或 oc_ 开头的 chat_id，逐条精确匹配
+        "calendar": {              # 日历条（docs/feishu-calendar/README.md）
+            "enabled": False,      # 默认关；需要在开放平台给应用加日历只读权限并重新授权一次
+            "ahead_min": 5,        # 会前几分钟鼓起提醒
+            "interval_s": 300,     # 拉取间隔（秒），下限 60
+        },
     },
     "live": {
         "models_dir": "models",     # 识别模型与 silero_vad.onnx 所在目录

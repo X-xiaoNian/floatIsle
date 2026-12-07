@@ -3,9 +3,33 @@
 **目的**：收起态时钟视图常驻显示「下一场会议 · 倒计时」，会前 5 分钟岛鼓一下——把岛变成工作机上「不用打开飞书也知道下一件事」的环境伙伴。
 **读者**：未来实现这个功能的 AI 或开发者。
 **约束**：复用 `services/feishu.py` 已有的 OAuth 令牌体系与轮询骨架；不引入新的授权流程、不新增页面。
-**版本**：草案 v1（2026-12-07）
+**版本**：代码已完成（2026-12-07），待授权后真机验收
 **位置**：`docs/feishu-calendar/README.md`
 **优先级**：第三个做（在 `docs/agent-watch/` 之后）。默认关（`enabled: false`），工作机按需打开。
+
+> **状态：代码完成，待真机验收（2026-12-07）**。落地位置：`services/feishu_calendar.py`
+> （`FeishuCalendar`：轮询 + 选场 + `updated`/`remind`/`state_changed` 三信号；令牌复用
+> `FeishuService.ensure_token()`，后者已由 `_ensure_token` 转公开，另加了 `has_token()`）；
+> `ui/compact.py` 的 `next_event` + `W_CAL` chip + `_paint_event`（会前 5 分钟倒计时染
+> `theme.accent()`）；`app.py` 装配（`ctx.feishu_calendar`，进 start/stop 循环）；
+> 设置页「飞书」卡新增「日历条」「会前提醒」两行；`tests/test_feishu_calendar.py` 11 例；
+> 探针 `scratch/probe_feishu_calendar.py`。
+>
+> **已实测（2026-12-07，无 scope 令牌探路由）**：API 命名空间是 `/calendar/v4/`
+> （`calendar/calendar/v4` 与 `calendar/v1` 均为 404）；主日历端点 `GET /calendar/v4/calendars/primary`
+> 存在且缺权限时返回 JSON `code=99991679`，报错正文给出了合法 scope 列表——
+> **`calendar:calendar:readonly` 确认有效**（`feishu.CALENDAR_SCENES` 已按它写死）。
+> 事件列表 `/calendars/:id/events` 的响应字段形态仍按公开文档写的（`_parse_event` 对
+> 意外形态丢条不炸），授权后跑探针回填。
+>
+> **与规范的偏差**：① 会前提醒做成 `remind` 信号（服务内 5 秒粒度检查，每事件只发
+> 一次），`ahead_min=0` 语义定为「只显示不提醒」；② 主日历不再「列全量筛 primary」，
+> 直接走 primary 端点（响应包裹形态 items[0] / calendar 两种都认）；③ 消息通道的
+> 授权链路零改动：日历 scope 只在 `feishu.calendar.enabled` 时追加进授权 URL。
+>
+> **用户侧还差两步**（代码无法代劳）：开放平台控制台给应用加「日历」只读权限
+> （`calendar:calendar:readonly`）→ 设置页飞书卡确认「日历条」开着 → 点「去授权」
+> 重新授权一次。之后探针跑一遍验证事件字段形态，真机看时钟视图出条目。
 
 ---
 

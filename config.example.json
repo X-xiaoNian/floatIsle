@@ -171,7 +171,12 @@
     "interval_s": 20,
     "redirect_port": 8917,
     "skip_self": true,
-    "mute_chats": []
+    "mute_chats": [],
+    "calendar": {
+      "enabled": false,
+      "ahead_min": 5,
+      "interval_s": 300
+    }
   },
   "live": {
     "models_dir": "models",

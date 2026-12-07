@@ -293,6 +293,8 @@ def main():
     ctx.mailcheck = MailCheckService()
     from .services.feishu import FeishuService
     ctx.feishu = FeishuService(ctx)
+    from .services.feishu_calendar import FeishuCalendar
+    ctx.feishu_calendar = FeishuCalendar(ctx.feishu)
     from .live.service import LiveService
     ctx.live = LiveService()
     from .learn.service import LearnService
@@ -531,6 +533,19 @@ def main():
             island.activity({"glyph": G.SEND, "color": KIND_COLORS.get("feishu"),
                              "title": "飞书", "sub": note}, 5.0)
     ctx.feishu.state_changed.connect(on_feishu_state)
+
+    # ---------------- 飞书日历条 ----------------
+    def on_calendar_event(ev):
+        compact.set_next_event(ev or None)
+        island._kick()
+
+    def on_calendar_remind(_ev):
+        # 会前提醒只鼓一下：倒计时文本本身会染强调色（compact._paint_event）
+        if island.living is not None:
+            island.living.bump()
+
+    ctx.feishu_calendar.updated.connect(on_calendar_event)
+    ctx.feishu_calendar.remind.connect(on_calendar_remind)
 
     # ---------------- 股票 ----------------
     ctx.stocks.updated.connect(P["stock"].set_data)
@@ -894,7 +909,7 @@ def main():
     island.show()
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
               ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.feishu,
-              ctx.learn):
+              ctx.feishu_calendar, ctx.learn):
         try:
             if hasattr(s, "start"):
                 s.start()
@@ -932,7 +947,7 @@ def main():
             crash.warn(f"停止实时字幕失败：{e}")
         for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.perf, ctx.notify, ctx.stocks,
                   ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck,
-                  ctx.feishu, ctx.learn):
+                  ctx.feishu, ctx.feishu_calendar, ctx.learn):
             try:
                 s.stop()
             except Exception as e:  # noqa: BLE001

@@ -1050,6 +1050,13 @@ class SettingsPage(Page):
         auth = PillButton("去授权", G.OPEN, height=26)
         auth.clicked.connect(lambda: (self.ctx.feishu.authorize(), sync_feishu()))
 
+        def apply_cal(_=None):
+            cal = getattr(self.ctx, "feishu_calendar", None)
+            if cal is not None:
+                cal.rearm()
+            if self.island:
+                self.island._kick()
+
         feishu = self._card(
             "飞书",
             Row("启用", self._switch("feishu.enabled", apply=apply_feishu),
@@ -1062,6 +1069,11 @@ class SettingsPage(Page):
                              "之后靠 refresh_token 自动续期"),
             Row("检查间隔", self._num("feishu.interval_s", 5, 300, apply=apply_feishu), "秒"),
             Row("跳过我发的", self._switch("feishu.skip_self", apply=apply_feishu)),
+            Row("日历条", self._switch("feishu.calendar.enabled", apply=apply_cal),
+                "时钟视图旁显示下一场会议与会前倒计时。要在开放平台给应用加「日历」只读权限"
+                "并重新授权一次（旧令牌按旧 scope 签发，拿不到日历）"),
+            Row("会前提醒", self._num("feishu.calendar.ahead_min", 0, 60, apply=apply_cal),
+                "提前多少分钟岛鼓一下；0 = 只显示不提醒"),
             Row("网页版兜底", self._text("notify.open.feishu", "https://xxx.feishu.cn/next/messenger"),
                 "装了客户端就打开客户端；没装才开这个网页，留空用官方网页版入口"),
             Row("", fs_note))
