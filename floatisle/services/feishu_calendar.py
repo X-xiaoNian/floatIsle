@@ -18,14 +18,15 @@ scope 签发的，拿不到日历数据；权限错误单独映射成 need_auth�
 全天事件（start_time 只有 date，没有「倒计时」语义）与已取消 / 已删除的跳过。
 API 路径已经无 scope 令牌实测（2026-12-07）：命名空间 `/calendar/v4/`，主日历走
 `/calendars/primary`；权限缺失返回 JSON 99991679（映射 need_auth，消息通道不受影响）。
-事件对象的字段形态（datetime + timezone，时区走 zoneinfo，Windows 没有 IANA 库时
-回退 UTC+8）按开放平台公开文档处理，真实响应里出现意外形态时丢弃该条并记
-crash.warn，不整轮失败；`scratch/probe_feishu_calendar.py` 可在授权后验证真实形态。
+事件对象的字段形态已按真账号响应核实（2026-12-07）：`start_time`/`end_time` 是
+`{timestamp: "Unix 秒", timezone}`（与公开文档写的 `{datetime}` 不一致，以实测为准），
+只有 `summary` 与起止时间（隐私最小化，与消息通道「只投正文摘要」同一口径）；
+全天事件（date 形态，不是「倒计时」语义）与已取消 / 已删除的跳过；意外形态丢弃该条
+并记 crash.warn，不整轮失败。`scratch/probe_feishu_calendar.py` 可随时复验。
 """
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
 
 import httpx
 from PySide6 import QtCore
@@ -48,23 +49,6 @@ _PERMISSION_CODES = (403, 99991679)
 _PERMISSION_HINTS = ("权限", "unauthorized", "forbidden", "denied", "scope", "permission")
 
 
-def _dt(raw, tz) -> float | None:
-    """飞书事件的 datetime 字符串 → epoch 秒。时区解析失败一律回退 UTC+8。"""
-    if not raw:
-        return None
-    try:
-        t = datetime.fromisoformat(str(raw))
-    except ValueError:
-        return None
-    if t.tzinfo is None:
-        try:
-            from zoneinfo import ZoneInfo
-            t = t.replace(tzinfo=ZoneInfo(str(tz or "Asia/Shanghai")))
-        except Exception:      # noqa: BLE001  # zoneinfo 库缺失 / 未知时区名都走这里
-            t = t.replace(tzinfo=timezone(timedelta(hours=8)))
-    return t.timestamp()
-
-
 def _primary_id(data) -> str:
     """/calendars/primary 响应里的主日历 id。实测（2026-12-07）calendar_id 直接在 data 上。"""
     if not isinstance(data, dict):
@@ -72,8 +56,23 @@ def _primary_id(data) -> str:
     return str(data.get("calendar_id") or "")
 
 
+def _epoch(raw) -> float | None:
+    """事件的 timestamp 字段（Unix 秒字符串）→ float；非法一律 None。"""
+    try:
+        v = float(str(raw))
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
 def _parse_event(ev) -> dict | None:
-    """开放平台事件 → {"id", "title", "start", "end"}；不认识的形态一律丢弃。"""
+    """开放平台事件 → {"id", "title", "start", "end"}；不认识的形态一律丢弃。
+
+    真实形态（2026-12-07 探针实测，与公开文档不一致——文档写 {datetime: ISO 串}，
+    真实响应是 {timestamp: "Unix 秒", timezone}）：status="confirmed"、
+    start_time/end_time 为 {timestamp, timezone}；全天事件按文档是 {date} 形态
+    （有 date 即跳过，真实样本还没见过）。timestamp 已是绝对时刻，timezone 不参与换算。
+    """
     if not isinstance(ev, dict) or ev.get("is_deleted"):
         return None
     if str(ev.get("status") or "confirmed") != "confirmed":
@@ -83,8 +82,8 @@ def _parse_event(ev) -> dict | None:
         return None
     if st.get("date"):         # 全天事件不是「倒计时」语义
         return None
-    start = _dt(st.get("datetime"), st.get("timezone"))
-    end = _dt(et.get("datetime"), et.get("timezone"))
+    start = _epoch(st.get("timestamp"))
+    end = _epoch(et.get("timestamp"))
     if not start or not end or end <= start:
         crash.warn(f"飞书日历：丢弃形态异常的事件 {ev.get('event_id')!r}")
         return None

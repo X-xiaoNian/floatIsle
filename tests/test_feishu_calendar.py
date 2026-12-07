@@ -3,9 +3,9 @@
 
 网络不经手：事件解析 `_parse_event`、选场 `pick_next`、主日历 id 提取 `_primary_id` 直接测；
 `FeishuCalendar` 测 reload 的开关行为、`_on_fetch` 的选场发布与会前提醒的一次性
-（时钟经 `now_fn` 注入）。事件样例按开放平台公开文档的形态手写（真实事件样本还没拿到）；
-主日历与时间窗参数已用探针实测（2026-12-07）：calendar_id 直接在 data 上，
-events 的 start_time/end_time 是 Unix 秒。
+（时钟经 `now_fn` 注入）。响应样例是 2026-12-07 探针实录的真实形态：calendar_id 直接
+在 data 上、events 时间窗是 Unix 秒、事件时间是 {timestamp, timezone}（与公开文档的
+{datetime} 写法不一致，以实测为准）；全天事件 {date} 形态未见真实样本，按文档保留跳过。
 """
 import os
 import unittest
@@ -19,11 +19,13 @@ from floatisle.core.config import cfg
 from floatisle.services.feishu import STATE_NEED_AUTH, STATE_OFF
 from floatisle.services.feishu_calendar import FeishuCalendar, _parse_event, _primary_id, pick_next
 
-# 一场 14:30-15:00（北京时间）的会议，epoch = 当天 06:30 / 07:00 UTC
+# 真实响应样例（2026-12-07 探针实测录样，"加一条测试日程" 13:00-13:30 北京时间）：
+# start_time/end_time 是 {timestamp: "Unix 秒字符串", timezone}，不是文档写的 {datetime}
 EV_OK = {
-    "event_id": "ev1", "status": "confirmed", "summary": "评审会",
-    "start_time": {"datetime": "2026-12-09T14:30:00", "timezone": "Asia/Shanghai"},
-    "end_time": {"datetime": "2026-12-09T15:00:00", "timezone": "Asia/Shanghai"},
+    "event_id": "504350a2-0cf7-416f-ad95-9affd0493881_0",
+    "status": "confirmed", "summary": "加一条测试日程",
+    "start_time": {"timestamp": "1796634000", "timezone": "Asia/Shanghai"},
+    "end_time": {"timestamp": "1796635800", "timezone": "Asia/Shanghai"},
 }
 NOW = 1797150000.0     # 某个固定「现在」（2026-12-09 前后，具体只用于相对比较）
 
@@ -32,10 +34,10 @@ class ParseTests(unittest.TestCase):
 
     def test_ok_event(self):
         e = _parse_event(dict(EV_OK))
-        self.assertEqual(e["id"], "ev1")
-        self.assertEqual(e["title"], "评审会")
-        self.assertEqual(e["start"], 1796797800.0)   # 2026-12-09 14:30 +08:00
-        self.assertEqual(e["end"], 1796799600.0)
+        self.assertEqual(e["id"], "504350a2-0cf7-416f-ad95-9affd0493881_0")
+        self.assertEqual(e["title"], "加一条测试日程")
+        self.assertEqual(e["start"], 1796634000.0)   # 2026-12-07 13:00 +08:00
+        self.assertEqual(e["end"], 1796635800.0)
 
     def test_all_day_skipped(self):
         ev = dict(EV_OK, start_time={"date": "2026-12-09"},
@@ -47,16 +49,23 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(_parse_event(dict(EV_OK, is_deleted=True)))
 
     def test_bad_shape_dropped(self):
-        self.assertIsNone(_parse_event(dict(EV_OK, start_time={"datetime": "不是时间"})))
+        self.assertIsNone(_parse_event(dict(EV_OK, start_time={"timestamp": "不是数字"})))
+        self.assertIsNone(_parse_event(dict(EV_OK, start_time={"timestamp": "0"})))
         self.assertIsNone(_parse_event(dict(EV_OK, end_time=None)))
         self.assertIsNone(_parse_event("不是字典"))
-        self.assertIsNone(_parse_event(dict(EV_OK, end_time={"datetime": "2026-12-09T13:00:00",
+        self.assertIsNone(_parse_event(dict(EV_OK, end_time={"timestamp": "1796633000",
                                                              "timezone": "Asia/Shanghai"})))  # end <= start
 
-    def test_unknown_timezone_falls_back_to_plus8(self):
-        ev = dict(EV_OK, start_time={"datetime": "2026-12-09T14:30:00", "timezone": "Mars/Olympus"})
+    def test_int_timestamp_also_accepted(self):
+        ev = dict(EV_OK, start_time={"timestamp": 1796634000, "timezone": "Asia/Shanghai"})
         e = _parse_event(ev)
-        self.assertEqual(e["start"], 1796797800.0)   # 与 +08:00 同值
+        self.assertEqual(e["start"], 1796634000.0)
+
+    def test_timezone_is_ignored_timestamp_is_absolute(self):
+        # timestamp 已是绝对时刻，timezone 里的怪值不参与换算
+        ev = dict(EV_OK, start_time={"timestamp": "1796634000", "timezone": "Mars/Olympus"})
+        e = _parse_event(ev)
+        self.assertEqual(e["start"], 1796634000.0)
 
 
 class PickTests(unittest.TestCase):

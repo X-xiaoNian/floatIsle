@@ -15,22 +15,26 @@
 > 设置页「飞书」卡新增「日历条」「会前提醒」两行；`tests/test_feishu_calendar.py` 13 例；
 > 探针 `scratch/probe_feishu_calendar.py`。
 >
-> **已实测（2026-12-07 真账号，探针全链路跑通）**：API 命名空间 `/calendar/v4/`
-> （`calendar/calendar/v4` 与 `calendar/v1` 均为 404）；`GET /calendar/v4/calendars/primary`
-> 的 **`calendar_id` 直接挂在 `data` 上**（不是 `items[0]` 也不是 `calendar` 包裹，
-> 服务代码已按真实结构改）；events 的 `start_time`/`end_time` 参数要 **Unix 秒字符串**
-> （传 ISO 串报 `190014 invalid request parameters`）。scope 流程验证通过：
-> 控制台加 `calendar:calendar:readonly` → 设置页开「日历条」→ 重新授权 → HTTP 200 code 0。
-> **事件对象的字段形态仍未验证**（测试账号日历 ±30 天没有任何日程）——`_parse_event`
-> 按公开文档写的（`start_time: {datetime, timezone}`），对意外形态丢条不炸；
-> 在飞书里随手建一场测试会议再跑探针即可确认。
+> **已实测（2026-12-07 真账号，探针全链路跑通，含真实事件样本）**：API 命名空间
+> `/calendar/v4/`（`calendar/calendar/v4` 与 `calendar/v1` 均为 404）；
+> `GET /calendar/v4/calendars/primary` 的 **`calendar_id` 直接挂在 `data` 上**（不是
+> `items[0]` 也不是 `calendar` 包裹，服务代码已按真实结构改）；events 的
+> `start_time`/`end_time` 参数要 **Unix 秒字符串**（传 ISO 串报 `190014 invalid
+> request parameters`）。**事件对象**的 `start_time`/`end_time` 是
+> `{timestamp: "Unix 秒字符串", timezone}`——与公开文档写的 `{datetime: ISO 串}`
+> 不一致，`_parse_event` 已按实测改写（timestamp 是绝对时刻，timezone 不参与换算）；
+> `status="confirmed"`、`event_id`、`summary` 与文档一致；`is_deleted` 字段正常响应里
+> 不出现。scope 流程验证通过：控制台加 `calendar:calendar:readonly` → 设置页开
+> 「日历条」→ 重新授权 → HTTP 200 code 0，两条真实日程全部正确解析。
+> 全天事件的 `{date}` 形态仍未见真实样本（测试建的都不是全天），按文档保留跳过逻辑。
 >
 > **与规范的偏差**：① 会前提醒做成 `remind` 信号（服务内 5 秒粒度检查，每事件只发
 > 一次），`ahead_min=0` 语义定为「只显示不提醒」；② 主日历不再「列全量筛 primary」，
 > 直接走 primary 端点（响应形态已按实测收成单形 `data.calendar_id`）；③ 消息通道的
 > 授权链路零改动：日历 scope 只在 `feishu.calendar.enabled` 时追加进授权 URL。
 >
-> **用户侧两步已完成**（2026-12-07）：控制台权限 + 重新授权均已做完，令牌带日历 scope。
+> **用户侧两步已完成**（2026-12-07）：控制台权限 + 重新授权均已做完，令牌带日历 scope；
+> 事件样本验证也已完成（用户建了两条测试日程），探针用完已删。
 
 ---
 
@@ -82,10 +86,9 @@ class FeishuCalendar(QtCore.QObject):
      `start_time`/`end_time` 传 Unix 秒字符串（已实测；分页参数照 messages/search 的
      `page_token` 模式处理）；
   3. 挑「现在还没结束的最早一场」作为下一场，发 `updated`。
-- 返回结构（`items[].start_time/end_time` 是 `{"date": ...}` 或
-  `{"datetime": ..., "timezone": ...}` 两种形态）中，**请求参数与主日历结构已按真实
-  响应核实**；事件对象形态仍以文档为准写了 `_parse_event`，对意外形态丢条不炸，
-  拿到真实样本后回填。
+- 返回结构已全部按真实响应核实（2026-12-07，见顶部状态）：`items[].start_time/end_time`
+  是 `{"timestamp": "Unix 秒", "timezone": ...}`；全天事件按文档是 `{"date": ...}`
+  形态，保留跳过逻辑。
 - 只取 `summary`（标题）与开始/结束时间；**不取**参会人、描述、附件（隐私最小化，
   与消息通道「只投正文摘要」的口径一致）。
 - 错误处理照 `_on_poll_error` 模式：权限错误 → `need_auth`；网络错误 → 状态栏报错、
