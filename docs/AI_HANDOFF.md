@@ -47,13 +47,11 @@
 - `docs/架构/agent-provider-architecture.md`：Claude Code / DeepSeek Harness Agent 页面与 Provider 架构设计。
 - `docs/架构/agent-refactor-audit.md`：Agent 重构前期源码审查。
 
-### G0 动画生命周期阶段
-- 分支：`feat/anim-lifecycle`。
-- 2026-12-07 远程只读复核：相对 main 领先 4 commits、落后 0；涉及 7 个文件。
-- 已核实：`living.py` 删除 step 逐帧 `effects_changed`；`island.py` 细边时不推进隐藏 PetFace；`tests/test_island_schedule.py` 已存在四项集成测试。
-- 开发者报告完整测试 473/473 通过；该数字尚未由本交接文档维护者在当前环境重新执行。
-- **状态：待合并 main，并在合并后重新跑完整测试和真机回归。**
-- `PetWidget` 固定 16ms 更新保留为后续测量项，不阻断 G0。
+### G0 动画生命周期阶段 —— **通过（2026-12-07）**
+- 分支 `feat/anim-lifecycle` 已合并 main（merge commit `3d85b01`），合并后分支已删除。
+- 完整测试于 2026-12-07 在本机复核：**473/473 通过，36.2s**（Windows 11，`.venv` Python 3.12.10 + PySide6 6.12.0）。
+- 真机回归（收起/展开、形象/时钟、细边、吞噬、媒体、拖动吸附）由用户 2026-12-07 确认无问题。
+- 未完成项：`PetWidget` 固定 16ms 更新保留为后续测量项，进 G6 测量清单，不阻断任何阶段。
 
 ### 后续阶段
 - G1 LifeCore 核心内核：设计规范已建立，未实现。
@@ -68,14 +66,12 @@
 
 ## 5. 下一步唯一建议动作
 
-**先完成 G0 合并门**：
-1. 确认 `feat/anim-lifecycle` 已合并到 main。
-2. 读取 main 上的 `living.py`、`island.py`、`tests/test_island_schedule.py`，确认修复没有在合并时丢失。
-3. 在 main 运行完整测试并记录真实结果。
-4. 真机回归收起/展开、形象/时钟、细边、吞噬、媒体、拖动吸附。
-5. 更新本文和路线图 G0 状态，再进入 G1 实施任务拆解。
+**G0 已通过，进入 G1 LifeCore 核心内核的实施前拆解**：
+1. 只读盘点现有可复用接口：`core/` 包边界、`ui/living.py` 的 Living 状态集、`services/` 与 `ui/rest.py` / `services/agent/watch.py` 等可作为生命输入源的事件。
+2. 按 `docs/架构/life-core.md` 把内核拆成可独立验收的任务（事件入口、状态快照、决策、时间演化、测试策略）。
+3. 任务清单与验收门写回本文与路线图，经用户确认后再开实现分支。
 
-不要同时启动 LifeCore 生产代码实现；可以先做只读接口盘点和任务设计。
+仍然不要在拆解完成前启动 LifeCore 生产代码实现。
 
 ## 6. 每次交接必须更新的内容
 

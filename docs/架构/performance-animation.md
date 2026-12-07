@@ -2,7 +2,7 @@
 
 **文档类型**：专项技术规范（Performance & Animation Lifecycle）
 **版本**：v1.0
-**状态**：设计基线，待按阶段实施与实测验收
+**状态**：R1 / R2 已实施并通过 G0 验收（2026-12-07 合并 main，473/473 测试 + 真机回归）；R3 收起态待机效果按规范保留，刷新率优化留待后续阶段
 **建立日期**：2026-12-07
 **适用范围**：Island 主动画循环、Living、PetFace、CompactView、Spring、窗口交互及相关后台任务
 **上位规范**：[总体技术架构规范](overview.md)
@@ -49,6 +49,8 @@
 | `floatisle/ui/island.py` | 另有 `poll` 定时器（25ms）用于悬停 / 指针相关检测；它不是主动画帧计时器，必须单独评估 |
 
 ### 2.2 已确认的风险点
+
+> **2026-12-07 实施结果**：R1、R2 已由 `feat/anim-lifecycle` 分支修复并合入 main（`Living.moving()` 对齐 `step()` 实际推进集；`PetFace` 推进与绘制分离，`update()` 为唯一推进入口）。回归证据：`tests/test_living.py`（10 例活动判定）、`tests/test_petface.py`（8 例推进/绘制分离）、`tests/test_island_schedule.py`（4 例调度集成）。R3 未改动——收起态呼吸与流光按下述禁令保留。
 
 **R1：Living.moving() 与实际推进的弹簧集合不一致。**
 
