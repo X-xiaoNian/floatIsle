@@ -49,6 +49,12 @@ DEFAULTS: dict = {
             "visual": True,         # 活的视觉：专辑主色染色、脉搏、全屏透明
             "absorb": True,         # 可吞噬：剪贴板吸入与拖出
             "debug": False,         # 收起态角落显示当前模式与前台分类
+            "rest": {               # 休息教练（docs/rest-coach/README.md）
+                "enabled": True,    # 连续工作过久时用气泡 + 小形象表情提醒休息
+                "work_min": 50,     # 连续工作多少分钟提醒一次
+                "afk_reset_min": 5, # 输入空闲多久算「已经休息过」（计时归零）
+                "snooze_min": 10,   # 提醒后多少分钟内不再打扰
+            },
         },
     },
     "hotkeys": {

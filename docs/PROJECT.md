@@ -117,7 +117,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 368 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 415 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -153,7 +153,7 @@
 
 ## 5. 代码地图
 
-`floatisle/` 共 **64 个 Python 文件、约 17 800 行**。按「谁依赖谁」分四层，**依赖只能自上而下**：
+`floatisle/` 共 **79 个 Python 文件、约 30 200 行**。按「谁依赖谁」分四层，**依赖只能自上而下**：
 
 ```
 app.py ──► ui/ ──► services/ ──► core/
@@ -167,21 +167,21 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 包 | 行 | 说明 |
 | --- | ---: | --- |
-| `ui/` | 7 503 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
-| `services/` | 5 059 | 15 个系统 / 网络服务 |
+| `ui/` | 14 482 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
+| `services/` | 8 710 | 16 个系统 / 网络服务（含 `agent/` 子包） |
 | `live/` | 1 880 | 实时字幕流水线 |
-| `snip/` | 1 474 | 截图与贴图（懒加载） |
+| `snip/` | 2 148 | 截图与贴图（懒加载） |
 | `learn/` | 728 | 词典、分词、单词本 |
-| `core/` | 967 | 配置、后台线程、崩溃记录 |
-| `app.py` | 697 | 入口与装配 |
+| `core/` | 1 238 | 配置、后台线程、崩溃记录 |
+| `app.py` + `__init__.py` | 971 | 入口与装配 |
 
 ### 入口与装配
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
 | `run.pyw` | — | 引导：检测到控制台就换 GUI 解释器重启；`_Tee` 把 stdout/stderr 写 `data/floatisle.log`；`--guard <pid>` 守护模式 |
-| `floatisle/app.py` | 697 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 15 个服务 → 9 个页面 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
-| `floatisle/core/config.py` | 214 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
+| `floatisle/app.py` | 962 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 15 个服务 → 9 个页面 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
+| `floatisle/core/config.py` | 348 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
 | `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
 
@@ -208,9 +208,10 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
-| `ui/island.py` | 1457 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
-| `ui/widgets.py` | 800 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
-| `ui/compact.py` | 719 | 收起态三种视图（时钟 / 形象 / 音乐）与小形象表情 |
+| `ui/island.py` | 1841 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
+| `ui/widgets.py` | 803 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
+| `ui/compact.py` | 1194 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情） |
+| `ui/rest.py` | 158 | 休息教练：`GetLastInputInfo` 计工作时长，超阈值用气泡 + 表情提醒（`island.living.rest.*`） |
 | `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
 | `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
@@ -248,7 +249,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 368 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 415 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -302,7 +303,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**326 个用例全过**（约 45 秒），`compileall` 返回 0。
+当前基线：**415 个用例全过**（约 40 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -321,6 +322,12 @@ cd D:\wisland-src
 | `test_longshot.py` | 10 | 长截图拼接、工具栏与滚轮方向 |
 | `test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 | `test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村/山）、Photon 摊平与限流降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、缓存、`add_place` 判重、`relocate()` 覆写坐标 |
+| `test_absorb.py` | 29 | 可吞噬：拖入负载识别与分发（文本去 HTML/实体、MIME 判别本地文件 / 远程图片 / 网页 / 多文件） |
+| `test_custom_theme.py` | 39 | 自定义渐变解析：rgba 列表、长短 hex、越界钳制、非法值回退 |
+| `test_favicon.py` | 12 | 站点地址归一、图片格式嗅探、占位图识别、`<link rel=icon>` 挑选、深色图标判定、图标缓存 |
+| `test_msg_row_click.py` | 8 | 消息列表行的按下 / 点击 / 右键菜单命中（单行约束、跨行释放不误触、行外事件交还岛） |
+| `test_pages_extra.py` | 8 | 剪贴板搜索过滤、翻译历史筛选与回填、消息按来源筛选、截图画廊按时间排序 |
+| `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
 
 **测试注意事项**：
 

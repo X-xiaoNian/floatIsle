@@ -51,6 +51,7 @@ KEY_NAMES = {
     "island.living.visual": "活视觉",
     "island.living.absorb": "可吞噬",
     "island.living.debug": "调试角标",
+    "island.living.rest.enabled": "休息提醒",
     "island.hover_expand_ms": "悬停延迟",
     "island.collapse_delay_ms": "收起延迟",
     "island.blur_fps": "模糊刷新率",
@@ -857,6 +858,9 @@ class SettingsPage(Page):
             living = getattr(self.ctx, "living", None)
             if living is not None:
                 apply_living_cfg(living)
+            rest = getattr(self.ctx, "rest", None)
+            if rest is not None:
+                rest.reload()
             if self.island:
                 self.island.update()
 
@@ -870,6 +874,8 @@ class SettingsPage(Page):
                 "播放音乐时用专辑封面主色给毛玻璃染色（只影响底色，文字仍按主题取色）"),
             Row("可吞噬", self._switch("island.living.absorb", apply),
                 "拖进来的文字 / 图片 / 快捷方式会被「吃掉」并转成对应动作"),
+            Row("休息提醒", self._switch("island.living.rest.enabled", apply),
+                "连续工作 50 分钟后用气泡和小形象表情提醒起来走走（离开 5 分钟自动重新计时）"),
             Row("调试角标", self._switch("island.living.debug", apply),
                 "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察"))
 

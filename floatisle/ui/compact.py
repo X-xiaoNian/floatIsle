@@ -32,6 +32,10 @@ RES_W_MAX = 680.0
 # 它们不进 MOODS 随机池，只由 living 触发，避免鼠标靠近时随机蹦出来。
 FLASH_MOODS = ("devour", "chew", "spit")
 
+# 休息教练（docs/rest-coach/README.md）的瞬态表情：伸懒腰 / 打哈欠。
+# 同样不进 MOODS 随机池，只由 ui/rest.py 在提醒时触发。
+REST_MOODS = ("stretch", "yawn")
+
 
 class PetFace:
     """原创小形象（极简「发光双眼」风格）。
@@ -80,8 +84,8 @@ class PetFace:
             self.wide.v += 9.0
 
     def flash(self, mood: str, duration: float = 1.2):
-        """瞬态表情：吞噬 / 吐出 / 困惑用。到时自动回到原来的表情，不改变周围模式。"""
-        if mood not in self.MOODS and mood not in FLASH_MOODS:
+        """瞬态表情：吞噬 / 吐出 / 困惑 / 伸懒腰用。到时自动回到原来的表情，不改变周围模式。"""
+        if mood not in self.MOODS and mood not in FLASH_MOODS and mood not in REST_MOODS:
             return
         self.flash_mood = mood
         self.flash_until = time.monotonic() + max(0.1, duration)
@@ -137,17 +141,24 @@ class PetFace:
             tx, ty = tx * 0.25, -0.45         # 眼睛往上让位，把下半张脸留给嘴
         elif m == "chew":
             tx, ty = tx * 0.3, -0.10
+        elif m == "stretch":
+            tx, ty = tx * 0.3, -0.5          # 伸懒腰：眼睛往上，让位给两侧的伸展弧
+        elif m == "yawn":
+            tx, ty = tx * 0.3, 0.35          # 打哈欠：眼睛往下，眼皮交给 tired 压
         self.ex.to(tx)
         self.ey.to(ty)
         self.lh.to({"happy": 1, "laugh": 1, "shy": 0.55, "bashful": 0.4,
                     "relieved": 1, "content": 1, "wink": 1, "playful": 1,
+                    "stretch": 1,
                     "devour": 0.22, "chew": 0.18}.get(m, 0) if m not in ("wink", "playful") else 0)
         self.rh.to({"happy": 1, "laugh": 1, "shy": 0.55, "bashful": 0.4,
                     "relieved": 1, "content": 1, "wink": 1, "playful": 1,
+                    "stretch": 1,
                     "devour": 0.22, "chew": 0.18}.get(m, 0))
-        self.tired.to({"sleep": 1.0, "bored": 0.62}.get(m, 0.55 if (now - self.last_attention > 60 and m == "default") else 0.0))
+        self.tired.to({"sleep": 1.0, "bored": 0.62, "yawn": 0.85}.get(
+            m, 0.55 if (now - self.last_attention > 60 and m == "default") else 0.0))
         self.wide.to({"star": 0.3, "surprise": 0.35, "curious": 0.18,
-                      "excited": 0.58, "pleading": 0.24,
+                      "excited": 0.58, "pleading": 0.24, "yawn": 0.25,
                       "devour": 0.55, "chew": 0.3, "spit": 0.3}.get(m, 0.0))
         self.morph.to(1.0 if m in ("love", "squint", "pout", "dizzy", "spit") else 0.0)
         self.blush.to({"shy": 1.0, "bashful": 1.0, "love": 0.8, "happy": 0.5,
@@ -200,6 +211,10 @@ class PetFace:
             bounce = math.sin(now * 9.0) * 1.1 * s      # 吞咽时头跟着一点一点往下坠
         elif m == "chew":
             bounce = math.sin(now * 13.0) * 0.7 * s
+        elif m == "stretch":
+            bounce = math.sin(now * 3.0) * 0.9 * s      # 伸懒腰：慢慢地舒展
+        elif m == "yawn":
+            bounce = math.sin(now * 4.0) * 0.5 * s      # 打哈欠：随着嘴的开合轻轻晃
         base_w, base_h, gap = 11.0 * s, 15.0 * s, 15.0 * s
         eye_col = theme.text(0.95 * a)
         glow_col = QtGui.QColor(theme.on_color()) if theme.dark else QtGui.QColor(0, 0, 0, 0)
@@ -387,6 +402,10 @@ class PetFace:
             puff.quadTo(mx + 8.5 * s, my - 1.0 * s, mx + 11.0 * s, my + 0.4 * s)
             p.setPen(QtGui.QPen(mc, 1.2 * s, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.drawPath(puff)
+        elif m == "stretch":
+            self._paint_stretch(p, mx, my, s, a, now, mc)
+        elif m == "yawn":
+            self._paint_yawn(p, mx, my, s, a, now, mc)
         elif m in ("pout", "angry", "bored", "confused", "sleep", "cry"):
             p.setPen(pen)
             if m == "confused":
@@ -488,6 +507,44 @@ class PetFace:
         p.drawEllipse(QtCore.QPointF(mx + (0.6 - 1.2 * k) * s,
                                     my + 1.6 * s + mh + 0.7 * s),
                       1.1 * s, 0.95 * s)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QtGui.QPen(mc, 1.3 * s, Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawEllipse(rect)
+
+    def _paint_stretch(self, p: QtGui.QPainter, mx: float, my: float, s: float,
+                       a: float, now: float, mc: QtGui.QColor):
+        """伸懒腰：闭眼微笑（眼睑走 springs 的月牙），身体两侧各一道向上的伸展弧。"""
+        sway = math.sin(now * 3.0)
+        pen = QtGui.QPen(mc, 1.4 * s, Qt.PenStyle.SolidLine,
+                         Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for side in (-1, 1):
+            bx = mx + side * 13.0 * s
+            by = my - 2.0 * s + sway * 1.2 * s * side
+            path = QtGui.QPainterPath()
+            path.moveTo(bx, by + 4.0 * s)
+            path.quadTo(bx + side * 3.2 * s, by, bx + side * 1.2 * s, by - 4.5 * s)
+            p.drawPath(path)
+        path = QtGui.QPainterPath()
+        mw = 6.5 * s
+        path.moveTo(mx - mw / 2, my)
+        path.quadTo(mx, my + 3.6 * s, mx + mw / 2, my)
+        p.drawPath(path)
+
+    def _paint_yawn(self, p: QtGui.QPainter, mx: float, my: float, s: float,
+                    a: float, now: float, mc: QtGui.QColor):
+        """打哈欠：一张随呼吸开合的竖椭圆嘴（洞 + 舌头），眼睛交给 tired 压成缝。"""
+        k = 0.78 + 0.22 * math.sin(now * 4.0)
+        mw = 3.4 * s
+        mh = 5.6 * s * k
+        rect = QtCore.QRectF(mx - mw, my - mh * 0.45, mw * 2.0, mh * 2.0)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(0, 0, 0, round(150 * a)))
+        p.drawEllipse(rect)
+        p.setBrush(QtGui.QColor(255, 118, 150, round(190 * a)))
+        p.drawEllipse(QtCore.QPointF(mx, rect.bottom() - 1.5 * s), mw * 0.6, 1.4 * s)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QtGui.QPen(mc, 1.3 * s, Qt.PenStyle.SolidLine,
                             Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))

@@ -116,6 +116,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | 正在放音乐 | 收起态胶囊染上封面主色 |
 | 全屏看视频 / 开会 | 压成 4 px 细边、半透明 |
 | 来新消息 | 胶囊鼓起一下再回弹 |
+| 连续工作 50 分钟 | 气泡 + 小形象伸懒腰 / 打哈欠，提醒起来走走；离开 5 分钟自动重新计时（设置里可关） |
 
 关掉总开关后立刻回到原来的样子。
 
@@ -131,7 +132,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | --- | --- |
 | `translate.provider` / `api_key` / `youdao.*` | 翻译服务商与密钥 |
 | `hotkeys.*` | 全局热键 |
-| `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果 |
+| `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒） |
 | `mail.imap` | 多邮箱账户 |
 | `feishu.*` | 飞书开放平台配置 |
 | `agent.enabled` / `refresh_s` | Agent 扫描范围与刷新间隔 |

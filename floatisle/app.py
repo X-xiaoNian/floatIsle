@@ -320,6 +320,11 @@ def main():
     ctx.living = island.living
     compact = island.compact
 
+    # ---------------- 休息教练：连续工作过久提醒起来走走 ----------------
+    from .ui.rest import RestCoach
+
+    ctx.rest = RestCoach(living=island.living, face=compact.pet, island=island)
+
     # ---------------- 可吞噬（阶段 B）：被吞的东西就地摊在胶囊上 ----------------
     from .ui.absorb import Absorb
 
@@ -886,6 +891,7 @@ def main():
         ctx.stocks.start()
     fs_timer.start()
     agent_timer.start()
+    ctx.rest.start()
     if island.living is not None:
         island.living.set_own_hwnd(int(island.winId()))
         sync_debug()
@@ -893,6 +899,10 @@ def main():
     def shutdown():
         from .core import crash
         crash.note("收到退出请求，开始收尾")
+        try:
+            ctx.rest.stop()
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"停止休息教练失败：{e}")
         try:
             agent_timer.stop()
             pulse_svc.close()

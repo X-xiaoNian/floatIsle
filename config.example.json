@@ -28,7 +28,13 @@
       "morph": true,
       "visual": true,
       "absorb": true,
-      "debug": false
+      "debug": false,
+      "rest": {
+        "enabled": true,
+        "work_min": 50,
+        "afk_reset_min": 5,
+        "snooze_min": 10
+      }
     }
   },
   "hotkeys": {
