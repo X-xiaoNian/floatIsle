@@ -17,7 +17,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 3. 双击 **`setup.bat`**：建 `.venv`、装依赖（PyPI 不通时自动走清华镜像），三到五分钟
 4. 双击 **`floatisle.vbs`** 启动
 
-**想做成安装包**：见 [docs/packaging.md](docs/packaging.md)。Inno Setup 6 + uv，一条命令 22 秒出 `floatisle-<版本号>-windows-x64-setup.exe`（约 146 MB，自带 Python 运行时，装到 `%LOCALAPPDATA%\Programs\FloatIsle`，不需要管理员）。这个仓库不发布构建产物，安装包自己打。
+**想做成安装包**：双击仓库根目录的 **`打包.bat`** 就行——自动找 Python 3.12 / uv / Inno Setup，跑完在资源管理器里选中产物。详见 [docs/packaging.md](docs/packaging.md)，那里面也有 CI 用的命令行方式。产物是 `dist\floatisle-<版本号>-windows-x64-setup.exe`（约 142 MB，自带 Python 运行时，装到 `%LOCALAPPDATA%\Programs\FloatIsle`，不需要管理员）。这个仓库不发布构建产物，安装包自己打。
 
 安装包没签名，首次运行会弹 SmartScreen，点「更多信息 → 仍要运行」。
 

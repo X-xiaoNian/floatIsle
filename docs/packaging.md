@@ -1,9 +1,37 @@
 # 打包
 
-面向 Windows 10 / 11 x64。产出单个 `floatisle-<版本>-windows-x64-setup.exe`（约 146 MB），
+面向 Windows 10 / 11 x64。产出单个 `floatisle-<版本>-windows-x64-setup.exe`（约 142 MB），
 自带 Python 3.12 运行时，用户不需要装 Python。
 
-## 一次性准备
+## 双击打包（推荐）
+
+仓库根目录的 **`打包.bat`** 双击即可，参数全部自动探测：
+
+- 解释器：优先 `.venv\Scripts\python.exe`，否则 `py -3.12`，都要求 3.12 x64；
+- `uv`：优先 `.venv\Scripts\uv.exe`，缺失时自动 `pip install uv`（PyPI 不通退清华镜像）；
+- `ISCC.exe`：`FLOATISLE_ISCC` / `ISCC` 环境变量 → PATH → 注册表 → `%LOCALAPPDATA%` 等常见位置；
+- Python embed 包：下载一次后缓存在 `build\cache\`，按 `build_installer.py` 里的 SHA256 校验；
+- 版本号：默认取 `floatisle/__init__.py` 的 `__version__`。
+
+编排逻辑在 `packaging/one_click.py`（只负责找环境 + 调 `build_installer.py`，构建步骤不在这里重复）。
+参数原样透传：
+
+```powershell
+打包.bat                        # 按源码版本号打包，完成后在资源管理器里选中产物
+打包.bat --version 1.6.0        # 指定版本（两段式 1.6 会补成 1.6.0）
+打包.bat --check                # 只做环境自检，不构建
+打包.bat --iscc D:\tools\ISCC.exe --output E:\out
+打包.bat --embed-zip D:\python-3.12.10-embed-amd64.zip   # 离线：用现成的运行时包
+打包.bat --force                # 忽略残留的 build\.building
+```
+
+`--no-open` 关掉结束后自动打开资源管理器。全量日志在 `build\last-build.log`；
+终端上 Inno 每个文件的 `Compressing:` 行会被折叠成一行计数，不然要刷两千多行。
+
+耗时参考：**首次**要下 embed 包 + 让 uv 装一遍依赖，本机实测约 16 分钟（网络是瓶颈）；
+之后缓存命中、依赖已在 uv cache 里，重跑约 1 分钟（Inno 压缩 30 秒是固定成本）。
+
+## 一次性准备（双击方式会自动跳过已就绪的步骤）
 
 ```powershell
 # 1. Inno Setup 6（生成安装包）
@@ -13,9 +41,10 @@ winget install --id JRSoftware.InnoSetup --exact
 & .\.venv\Scripts\python.exe -m pip install uv
 ```
 
-`ISCC.exe` 装在 `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`（不是 `Program Files`）。
+`ISCC.exe` 通常装在 `%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`（不是 `Program Files`）；
+装在别处也没关系，`打包.bat` 会从注册表里读 `InstallLocation`。
 
-## 打包
+## 命令行打包（CI / 脚本用）
 
 ```powershell
 cd D:\wisland-src
@@ -27,8 +56,6 @@ $env:PATH = "D:\wisland-src\.venv\Scripts;" + $env:PATH
   --iscc "C:\Users\nian\AppData\Local\Programs\Inno Setup 6\ISCC.exe" `
   --output D:\wisland-src\dist
 ```
-
-产物：`dist\floatisle-1.1.0-windows-x64-setup.exe`（约 22 秒）。
 
 要求构建机是 **Windows x64 + Python 3.12 x64**（脚本里有硬校验，因为要往
 `python312.zip` 同级的 embed 目录里塞 `win_amd64.pyd`）。
@@ -96,7 +123,8 @@ Remove-Item D:\_fi_test -Recurse -Force
 
 - **未数字签名**：首次运行会弹 SmartScreen「Windows 已保护你的电脑」，点「更多信息 → 仍要运行」。
   去掉它需要代码签名证书（OV 约 ¥2000/年，EV 更贵但立即通过）。自签证书对普通用户没意义。
-- 安装包 146 MB，其中 PySide6 占大头；**不内置任何语音识别模型**，用户在翻译页按需下载（Whisper Tiny 104 MB 起）。
+- 安装包约 142 MB，其中 PySide6 占大头；**不内置任何语音识别模型**，用户在翻译页按需下载（Whisper Tiny 104 MB 起）。
   `lzma2/fast` 是为了把编译时间压在 20 秒级，换成 `lzma2/max` 能再小十几 MB，但要多花几分钟。
 - `requirements.txt` 里不锁版本，可重现性靠 `packaging/windows-x64-constraints.txt`。
   升级依赖时先 `uv pip compile` 重生成这个文件，再打包验证。
+- `打包.bat` 只接受 **Python 3.12 x64**：`build_installer.py` 的硬校验如此，3.13 会在第一步就被拒。
