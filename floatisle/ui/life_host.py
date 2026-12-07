@@ -197,6 +197,14 @@ BEHAVIOR_FACES = {
     BEHAVIOR_REST: ("yawn", 2.0),             # 安静倾向：打哈欠
 }
 IDLE_FACE_S = 1.5         # 待机小变化的表情时长
+PEEK_TAIL_S = 1.0         # 表情时刻：闪完后再多留一会儿形象视图，别一闪而过
+
+
+def flash_duration(dec: BehaviorDecision) -> float:
+    """决策对应的表情时长（表情时刻借视图要借多久就看它）。"""
+    if dec.kind == BEHAVIOR_IDLE_VARIATION:
+        return IDLE_FACE_S
+    return BEHAVIOR_FACES.get(dec.kind, ("", IDLE_FACE_S))[1]
 
 
 def pick_idle_mood(face, rng: random.Random | None = None) -> str:
@@ -433,11 +441,28 @@ class LifeHost(QtCore.QObject):
                 allow = not self._living.wants_strip()
             except Exception:                        # noqa: BLE001
                 allow = True
-        apply_decision(dec, face=self._face, living=self._living,
-                       allow_face=allow, rng=self._rng)
+        acted = apply_decision(dec, face=self._face, living=self._living,
+                               allow_face=allow, rng=self._rng)
         if allow and self._home_face is not None:
             apply_decision(dec, face=self._home_face, allow_face=True,
                            rng=self._rng)            # 不传 living：celebrate 不双鼓
+        if allow and acted:
+            self._peek(flash_duration(dec) + PEEK_TAIL_S)
+
+    def _peek(self, dur: float):
+        """表情时刻：收起态正在显示播放条 / 时钟时，临时借形象视图把表情演在
+        明处（CompactView.peek_pet 自带到期回视图）。展开态由主页形象直接看，
+        不用借；compact 缺席（测试替身 / 旧岛）就当没这回事。"""
+        island = self._island
+        compact = getattr(island, "compact", None) if island is not None else None
+        if compact is None or getattr(island, "expanded", False):
+            return
+        peek = getattr(compact, "peek_pet", None)
+        if peek is not None:
+            try:
+                peek(dur)
+            except Exception:                        # noqa: BLE001
+                pass
 
     def _note_errors(self):
         """内核丢弃事件是静默计数，这里限频落盘（kernel docstring 的宿主义务）。"""

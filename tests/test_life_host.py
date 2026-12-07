@@ -328,9 +328,20 @@ class _FakeLivingNode:
         self.context_changed = _FakeSignal()
 
 
+class _FakeCompact:
+    def __init__(self):
+        self.view = "music"
+        self.peeks = []
+
+    def peek_pet(self, dur):
+        self.peeks.append(dur)
+
+
 class _FakeIsland:
     def __init__(self):
         self.living = _FakeLivingNode()
+        self.compact = _FakeCompact()
+        self.expanded = False
 
 
 def _fake_ctx(island=None):
@@ -484,6 +495,23 @@ class LifeHostTests(unittest.TestCase):
         host.on_notify({"app": "b", "kind": "im"})
         self.assertEqual(self.face.flashed, [("wink", 1.2)])
 
+    # ---------------- 表情时刻（收起态借形象视图） ----------------
+    def test_flash_peeks_compact_when_playing_view(self):
+        island = _FakeIsland()
+        island.compact.view = "music"
+        host = self._host(island=island)
+        host.on_notify({"app": "a", "kind": "im"})
+        self.assertEqual(len(island.compact.peeks), 1)
+        self.assertAlmostEqual(island.compact.peeks[0], 2.2)   # wink 1.2s + 1s 余量
+
+    def test_no_peek_when_expanded(self):
+        island = _FakeIsland()
+        island.expanded = True
+        host = self._host(island=island)
+        host.on_notify({"app": "a", "kind": "im"})
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])   # 表情照演
+        self.assertEqual(island.compact.peeks, [])             # 展开态不借视图
+
     # ---------------- 自主行为与诊断 ----------------
     def test_tick_dispatches_due_behaviors(self):
         host = self._host()
@@ -530,6 +558,51 @@ class LifeHostTests(unittest.TestCase):
         host.wire(ctx)
         host.close()
         self.assertEqual((host._wired, host._timer.isActive()), ([], False))
+
+
+class CompactViewPeekTests(unittest.TestCase):
+    """CompactView 表情时刻：借形象视图 → 到期回原视图；不打扰用户选择。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        import time as _t
+        cls._t = _t
+
+    def _cv(self, view="music"):
+        from floatisle.ui.compact import CompactView
+        cv = CompactView()
+        cv.view = view
+        return cv
+
+    def test_peek_borrows_and_returns(self):
+        cv = self._cv("music")
+        cv.peek_pet(2.5)
+        self.assertEqual((cv.view, cv._peek_prev), ("pet", "music"))
+        cv._peek_until -= 10.0                     # 快进：拨到过去
+        cv.mode()                                  # mode() 每帧触发归还
+        self.assertEqual((cv.view, cv._peek_until), ("music", 0.0))
+
+    def test_already_pet_view_is_noop(self):
+        cv = self._cv("pet")
+        cv.peek_pet(2.5)
+        self.assertEqual((cv.view, cv._peek_until), ("pet", 0.0))  # 本来就看得见，不借
+
+    def test_wheel_away_mid_peek_not_yanked_back(self):
+        cv = self._cv("clock")
+        cv.peek_pet(2.5)
+        self.assertEqual(cv.view, "pet")
+        cv.set_view("music")                       # 用户中途滚轮转走
+        cv._peek_until -= 10.0
+        cv.mode()
+        self.assertEqual(cv.view, "music")         # 不拉回
+
+    def test_peek_min_duration(self):
+        cv = self._cv("clock")
+        before = self._t.monotonic()
+        cv.peek_pet(0.1)
+        self.assertEqual(cv.view, "pet")
+        self.assertGreaterEqual(cv._peek_until - before, 0.79)   # 最短借 0.8s
 
 
 class RealPipelineTests(unittest.TestCase):

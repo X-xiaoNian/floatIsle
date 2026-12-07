@@ -589,6 +589,8 @@ class CompactView:
         self.views = ["clock", "pet", "music"]
         self.view = "clock"
         self._view_t = -10.0
+        self._peek_prev = ""      # 表情时刻：临时借形象视图之前的原视图
+        self._peek_until = 0.0    # 表情时刻结束时刻（monotonic）；0 = 没在借
         self.look = QtCore.QPointF(0, 0)      # 光标相对胶囊中心的位置（形象的眼睛会看过去）
         self.near = False                      # 光标在附近（形象开心）
         self.pet = PetFace()
@@ -725,6 +727,24 @@ class CompactView:
         if v in self.views:
             self.view = v
 
+    def peek_pet(self, dur: float = 2.5):
+        """表情时刻（生命感）：正在显示时钟 / 播放条时临时借形象视图让表情被看见，
+        演完自动回原视图（实时字幕同款思路：mode() 每帧检查，不加定时器）。
+        本来就在形象视图 = 表情本来就看得见，什么都不做。"""
+        if self.view == "pet":
+            return
+        self._peek_prev = self.view if self.view in self.views else "clock"
+        self._peek_until = time.monotonic() + max(0.8, dur)
+        self.set_view("pet")
+
+    def _peek_tick(self):
+        """表情时刻到期回原视图；中途被滚轮转走就不拉回（尊重用户选择）。"""
+        if self._peek_until and time.monotonic() >= self._peek_until:
+            self._peek_until = 0.0
+            if self.view == "pet":
+                self.set_view(self._peek_prev or "clock")
+            self._peek_prev = ""
+
     def cycle_view(self, d: int):
         i = self.views.index(self.view) if self.view in self.views else 0
         self.view = self.views[(i + (1 if d < 0 else -1)) % len(self.views)]
@@ -735,6 +755,7 @@ class CompactView:
         return bool(self.media.get("has_session") and self.media.get("playing") and self.media.get("title"))
 
     def mode(self) -> str:
+        self._peek_tick()
         now = time.monotonic()
         if self.activity and now < self.activity["until"]:
             m = "activity"
