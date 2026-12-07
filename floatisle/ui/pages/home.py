@@ -872,7 +872,7 @@ class PetWidget(QtWidgets.QWidget):
         self.face = PetFace()
         self.scale = scale
         self.setMinimumWidth(round(64 * scale))
-        self._t = QtCore.QTimer(self, interval=16, timeout=self.update)
+        self._t = QtCore.QTimer(self, interval=16, timeout=self._on_frame)
         self._t.setTimerType(Qt.TimerType.PreciseTimer)
         theme.changed.connect(self.update)
 
@@ -882,13 +882,20 @@ class PetWidget(QtWidgets.QWidget):
     def hideEvent(self, e):
         self._t.stop()
 
-    def paintEvent(self, e):
-        p = painter(self)
+    def _on_frame(self):
+        # 状态推进与绘制分离（规范 §4.2）：这个定时器是主页形象的唯一推进驱动，
+        # paintEvent 只读快照。
         c = QtCore.QRectF(self.rect()).center()
         gc = QtCore.QPointF(self.mapToGlobal(c.toPoint()))
         look = QtCore.QPointF(QtGui.QCursor.pos()) - gc
         near = self.rect().adjusted(-24, -24, 24, 24).contains(self.mapFromGlobal(QtGui.QCursor.pos()))
-        self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0, look, near)
+        self.face.update(look, near, self.scale)
+        self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        c = QtCore.QRectF(self.rect()).center()
+        self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0)
 
 
 class LaunchStrip(QtWidgets.QScrollArea):
