@@ -50,18 +50,37 @@ KIND_ABSORB_OK = "absorb.success"       # 吞噬成功
 KIND_NEAR = "interaction.near"          # 光标靠近形象
 KIND_CONTEXT = "context.changed"        # 前台应用分类变化（只作上下文）
 
-# ------------------------------------------------ 合并窗（秒）：窗口内同类重复直接吞掉
-GATE_NOTIFY_S = 8.0     # 通知：连弹多条只喂一条
-GATE_MAIL_S = 8.0       # 邮件：同账号连报只喂一条
-GATE_STOCK_S = 8.0      # 股票告警：多只同时触发只喂一条
-GATE_MEDIA_S = 30.0     # 切歌：30s 内连切只认第一首
-GATE_NEAR_S = 60.0      # 靠近：60s 内反复凑近不重复报
-GATE_CONTEXT_S = 10.0   # 前台切换：alt-tab 抖动去重
-GATE_AGENT_S = 10.0     # Agent 会话：连发 turn_done 只喂一条
-GATE_ABSORB_S = 8.0     # 吞噬：连续吸入只认第一次
+# ------------------------------------------------ 合并窗（秒）与语义合并键
+# 键 = 类别 + 语义主体（_skey）：同一个体的重复是噪声，不同个体是各自的事实。
+GATE_NOTIFY_S = 8.0     # 通知：同一应用连弹多条只喂一条（notify:微信 / notify:飞书 互不吞）
+GATE_MAIL_S = 8.0       # 邮件：同一账号连报只喂一条（mail:账号）
+GATE_STOCK_S = 8.0      # 股票告警：同一只 8s 内多条只喂一条（stock:代码；多只同时触发各喂）
+GATE_MEDIA_S = 30.0     # 切歌：30s 内连切只认第一首（类别级：连切本身就是噪声）
+GATE_NEAR_S = 60.0      # 靠近：60s 内反复凑近不重复报（类别级）
+GATE_CONTEXT_S = 10.0   # 前台切换：alt-tab 抖动去重（类别级）
+GATE_AGENT_S = 10.0     # Agent：同一提供方同一事实连发只喂一条（agent:类型:提供方）
+GATE_ABSORB_S = 8.0     # 吞噬：同类内容连续吸入只认第一次（absorb:类型）
 
 TICK_S = 30.0      # 自主行为询问周期（内核内部还有 600s 级别的频率门）
 NOTE_GAP_S = 60.0  # 内核丢弃事件的落盘提示最多每分钟一条
+
+_DIAG_GAP_S = 60.0                              # 表现适配器异常的诊断限频：每侧每分钟一条
+_diag_last = {"living": 0.0, "face": 0.0}       # 上次落盘时刻（模块级：纯函数外挂的最小状态）
+
+
+def _skey(category: str, entity) -> str:
+    """合并窗语义键：类别 + 个体；个体缺失退回纯类别（宁可多合并也别造空个体键）。"""
+    text = str(entity or "").strip()
+    return f"{category}:{text}" if text else category
+
+
+def _diag_side(side: str, exc: Exception):
+    """表现适配器异常的独立限频落盘（兑现 AGENTS「except 不许静默」；每侧每分钟最多一条）。"""
+    now = time.monotonic()
+    if now - _diag_last[side] < _DIAG_GAP_S:
+        return
+    _diag_last[side] = now
+    crash.warn(f"表现适配器 {side} 异常（限频诊断）：{type(exc).__name__}: {exc}")
 
 
 def _pair(key: str, value) -> tuple[str, str] | None:
@@ -234,8 +253,8 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
         try:
             living.bump()
             acted = True
-        except Exception:                            # noqa: BLE001 — 鼓起失败不拖累表情
-            pass
+        except Exception as exc:                     # noqa: BLE001 — 鼓起失败不拖累表情
+            _diag_side("living", exc)
     if allow_face and face is not None:
         try:
             if dec.kind == BEHAVIOR_IDLE_VARIATION:
@@ -246,8 +265,8 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
                 if mapping is not None:
                     face.flash(mapping[0], mapping[1])
                     acted = True
-        except Exception:                            # noqa: BLE001 — 表情失败不影响岛体
-            pass
+        except Exception as exc:                     # noqa: BLE001 — 表情失败不影响岛体
+            _diag_side("face", exc)
     return acted
 
 
@@ -291,12 +310,18 @@ class LifeHost(QtCore.QObject):
         return bool(life.get("enabled", False)) if isinstance(life, dict) else False
 
     def reload(self):
-        """设置页改完开关调：开就确保在跑，关就停（内核状态保留，惰性衰减）。"""
+        """设置页改完开关调：开就确保在跑；关就停表并清全部旧账——内核复位
+        （情绪 / 冷却 / 自主计时归零）、合并窗与曲目身份丢弃（规范 §8「关闭
+        生命功能」）。重开时是干净的新生，不带走关前的情绪与节流状态。"""
         if self.enabled():
             if not self._timer.isActive():
                 self._timer.start()
-        else:
-            self._timer.stop()
+            return
+        self._timer.stop()
+        self._core.reset()
+        self._gate = RecentGate()
+        self._track_key = None
+        self._errors_seen = self._core.ignored_errors   # 同步诊断基线，防旧账误报
 
     def start(self):
         self.reload()
@@ -343,21 +368,21 @@ class LifeHost(QtCore.QObject):
             return                          # silent 是去重替换，不是新事实
         if str(payload.get("kind") or "") == "mail":
             return                          # 邮件只走 mailcheck 一条路（见模块 docstring）
-        self._feed_gate("notify", GATE_NOTIFY_S,
+        self._feed_gate(_skey("notify", payload.get("app")), GATE_NOTIFY_S,
                         evt_notify(payload, self._next_id(), self._now()))
 
     def on_mail(self, payload: dict):
         payload = payload or {}
         if not self.enabled():
             return
-        self._feed_gate("mail", GATE_MAIL_S,
+        self._feed_gate(_skey("mail", payload.get("user")), GATE_MAIL_S,
                         evt_mail(payload, self._next_id(), self._now()))
 
     def on_stock_alert(self, payload: dict):
         payload = payload or {}
         if not self.enabled():
             return
-        self._feed_gate("stock", GATE_STOCK_S,
+        self._feed_gate(_skey("stock", payload.get("code")), GATE_STOCK_S,
                         evt_stock_alert(payload, self._next_id(), self._now()))
 
     def on_media(self, payload: dict):
@@ -375,13 +400,14 @@ class LifeHost(QtCore.QObject):
         payload = payload or {}
         if not self.enabled():
             return
-        self._feed_gate("agent", GATE_AGENT_S,
+        self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}"),
+                        GATE_AGENT_S,
                         evt_agent(kind, payload, self._next_id(), self._now()))
 
     def on_absorb(self, _kind: str, ok: bool):
         if not self.enabled() or not ok:
             return                          # 失败不喂（收窄备案，见模块 docstring）
-        self._feed_gate("absorb", GATE_ABSORB_S,
+        self._feed_gate(_skey("absorb", _kind), GATE_ABSORB_S,
                         evt_absorb_ok(self._next_id(), self._now()))
 
     def on_near(self):

@@ -254,6 +254,30 @@ class ApplyDecisionTests(unittest.TestCase):
     def test_no_face_no_living_is_quiet_noop(self):
         self.assertFalse(apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), None, None))
 
+    def test_adapter_failures_warn_rate_limited_independently(self):
+        """G2.1：两侧异常各自独立记账落盘，限频窗内不刷屏（兑现 except 不静默）。"""
+        from floatisle.ui import life_host
+        life_host._diag_last.update({"living": 0.0, "face": 0.0})
+        face, living = _FakeFace(fail=True), _FakeLiving()
+
+        def boom():
+            raise RuntimeError("鼓起故障")
+
+        living.bump = boom
+        with patch.object(life_host.crash, "warn") as warn:
+            apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face)       # face 坏 → 记 1
+            apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face)       # 限频窗内不重复
+            self.assertEqual(warn.call_count, 1)
+            self.assertIn("face", warn.call_args_list[0].args[0])
+            good = _FakeFace()
+            apply_decision(_dec(BEHAVIOR_CELEBRATE), good, living)  # living 坏 → 独立记账
+            self.assertEqual(warn.call_count, 2)
+            self.assertIn("living", warn.call_args_list[1].args[0])
+            self.assertEqual(good.flashed, [("excited", 1.4)])      # 鼓起坏了表情照演
+            life_host._diag_last["face"] = 0.0                      # 过窗后再坏再记
+            apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face)
+            self.assertEqual(warn.call_count, 3)
+
 
 class PetFaceWhitelistTests(unittest.TestCase):
     """映射表里的表情必须全在真 PetFace 的 flash() 白名单内（离屏校验）。"""
@@ -511,6 +535,61 @@ class LifeHostTests(unittest.TestCase):
         host.on_notify({"app": "a", "kind": "im"})
         self.assertEqual(self.face.flashed, [("wink", 1.2)])   # 表情照演
         self.assertEqual(island.compact.peeks, [])             # 展开态不借视图
+
+    # ---------------- G2.1：语义合并键 ----------------
+    def test_gate_key_is_semantic_per_entity(self):
+        """同一个体的重复是噪声（吞），不同个体是各自的事实（各喂）。"""
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            host.on_notify({"app": "微信"})
+            host.on_notify({"app": "微信"})               # 同应用同窗：吞
+            host.on_notify({"app": "飞书"})               # 不同应用：放行
+            self.assertEqual(feed.call_count, 2)
+            host.on_mail({"user": "a@x.com"})
+            host.on_mail({"user": "a@x.com"})             # 同账号：吞
+            host.on_mail({"user": "b@y.com"})             # 不同账号：放行
+            self.assertEqual(feed.call_count, 4)
+            host.on_stock_alert({"code": "sh000001"})
+            host.on_stock_alert({"code": "sh000001"})     # 同一只：吞
+            host.on_stock_alert({"code": "sz399001"})     # 多只同时告警：各喂（修正前会全吞）
+            self.assertEqual(feed.call_count, 6)
+
+    def test_agent_gate_key_is_provider_and_kind(self):
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            host.on_agent("turn_done", {"provider": "claude"})
+            host.on_agent("turn_done", {"provider": "claude"})   # 同体同窗：吞
+            host.on_agent("turn_done", {"provider": "dsh"})      # 不同提供方：放行
+            host.on_agent("error", {"provider": "claude"})       # 同提供方不同事实：放行
+            self.assertEqual(feed.call_count, 3)
+
+    def test_absorb_gate_key_is_kind_and_empty_entity_falls_back(self):
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            host.on_absorb("clip", True)
+            host.on_absorb("clip", True)                 # 同类同窗：吞
+            host.on_absorb("pic", True)                  # 不同类：放行
+            self.assertEqual(feed.call_count, 2)
+            host.on_notify({})                           # 无个体退回纯类别键
+            host.on_notify({})
+            self.assertEqual(feed.call_count, 3)
+
+    # ---------------- G2.1：开关状态清理 ----------------
+    def test_disable_resets_state_for_clean_reenable(self):
+        host = self._host()
+        host.on_notify({"app": "a", "kind": "im"})
+        self.assertGreater(host._core.emotions.valence, 0.0)
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+        self._set_enabled(False)
+        host.reload()
+        self.assertAlmostEqual(host._core.emotions.valence, 0.0)   # 内核复位
+        self.assertFalse(host._timer.isActive())
+        self.assertIsNone(host._track_key)                          # 曲目身份丢弃
+        self._set_enabled(True)
+        host.reload()
+        self.assertTrue(host._timer.isActive())
+        host.on_notify({"app": "a", "kind": "im"})                  # 新窗新内核：立刻再演
+        self.assertEqual(self.face.flashed, [("wink", 1.2), ("wink", 1.2)])
 
     # ---------------- 自主行为与诊断 ----------------
     def test_tick_dispatches_due_behaviors(self):
