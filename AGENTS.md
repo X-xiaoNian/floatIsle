@@ -123,7 +123,7 @@ D:\wisland-src\
 
 | 包 | 模块 |
 | --- | --- |
-| `core/` | `bg config crash langs plugin __init__` |
+| `core/` | `bg config crash langs life plugin __init__`（`life/` 是 G1 数字生命内核子包，纯标准库） |
 | `services/` | `audio clash clipboard feishu lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` |
 | `ui/` | `anim compact glass island lookup nav shape theme widgets __init__` |
 | `ui/pages/` | `base home info settings system tools usage __init__` |
