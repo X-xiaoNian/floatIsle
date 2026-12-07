@@ -30,6 +30,7 @@
 | `docs/snip.md` | 要改截图模块的人 | 截图 / 贴图的用法与实现要点 |
 | `docs/agent-refactor-audit.md` | 要接 Agent 页的人 | Phase 0 现状审查：页面/主题/用量/数据源、性能基线、改动面与风险 |
 | `docs/agent-provider-architecture.md` | 要写 Agent 页 / 接 Provider 的人 | Phase 1 架构设计：模块划分、数据结构、状态判定、读取流程、缓存与刷新、配置、测试设计 |
+| `docs/architecture/overview.md` | 负责总体架构与跨模块设计的人 | 六项核心原则、模块边界、事件契约、生命与 Agent 解耦、动画生命周期、故障隔离、性能与验收要求 |
 
 写作约定：
 
