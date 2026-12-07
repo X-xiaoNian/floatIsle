@@ -79,6 +79,9 @@ class PetFace:
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
+        # 表现快照（update 写、paint 读）：当前表情与眨眼系数 0..1
+        self._m = "default"
+        self.blink = 0.0
 
     # ---------- 事件 ----------
     def react(self, kind: str = "surprise"):
@@ -106,7 +109,12 @@ class PetFace:
         self._last_mood = self.mood
 
     # ---------- 状态推进 ----------
-    def _step(self, look: QtCore.QPointF, near: bool, s: float):
+    def update(self, look: QtCore.QPointF, near: bool, s: float) -> None:
+        """唯一的状态推进入口：表情决策、视线目标、八组弹簧、眨眼调度。
+
+        dt 由单调钟自己算（限幅 0.001..0.05），推进频率不依赖绘制频率——
+        谁持有这个实例，谁就按自己的帧节奏调 update；paint 只读快照。
+        """
         now = time.monotonic()
         dt = min(0.05, max(0.001, now - self._t))
         self._t = now
@@ -125,7 +133,6 @@ class PetFace:
         elif self.flash_mood:
             self.flash_mood = ""
             self.flash_until = 0.0
-        self._m = m
         # 视线
         if not near and abs(look.x()) > 420 * s:
             tx = math.sin(now * 0.55) * 0.8 + math.sin(now * 1.7) * 0.15
@@ -178,7 +185,9 @@ class PetFace:
         b = 0.0
         if self.blink_at <= now < self.blink_at + dur and m in ("default", "pout", "shy", "star"):
             b = math.sin((now - self.blink_at) / dur * math.pi)
-        return b
+        # 写表现快照，paint 只读这两个值
+        self._m = m
+        self.blink = b
 
     # ---------- 绘制 ----------
     @staticmethod
@@ -201,10 +210,10 @@ class PetFace:
         p.quadTo(cx, cy, cx, cy - r)
         return p
 
-    def paint(self, p: QtGui.QPainter, cx: float, cy: float, s: float, a: float,
-              look: QtCore.QPointF, near: bool):
-        b = self._step(look, near, s)
-        m = getattr(self, "_m", "default")
+    def paint(self, p: QtGui.QPainter, cx: float, cy: float, s: float, a: float):
+        """只读快照绘制：不推进弹簧、不选表情、不改任何期限（规范 §4.1）。"""
+        b = self.blink
+        m = self._m
         now = time.monotonic()
         tired = clamp(self.tired.x, 0, 1)
         wide = clamp(self.wide.x, -0.3, 1.0)
@@ -566,6 +575,9 @@ class CompactView:
         self.ticker: list[tuple[str, float, float]] = []  # (name, price, pct)
         self._mode = "idle"
         self._mode_t = 0.0
+        # 按压形变（island 的 tick 算好写进来，paint 只读）
+        self.press = (0.0, 0.0)                # (按压强度 0..1.2, 相对位置 -1..1)
+        self.squash = (1.0, 1.0)               # (宽倍数, 高倍数)
         # 收起态视图（滚轮切换）：clock = 时间天气，pet = 可爱形象，music = 音乐
         self.views = ["clock", "pet", "music"]
         self.view = "clock"
@@ -993,20 +1005,18 @@ class CompactView:
 
     def _paint_pet(self, p, r, a):
         cx, cy = r.center().x(), r.center().y()
-        sx, sy = getattr(self, "squash", (1.0, 1.0))
-        amount, rel = getattr(self, "press", (0.0, 0.0))
+        sx, sy = self.squash
+        amount, rel = self.press
         amount = clamp(amount, 0.0, 1.2)
         side_w = abs(rel)                     # 0 = 按在中间，1 = 按在一端
         lean = -rel * min(1.0, amount * 1.6)   # 向没被按的一侧倾斜
-        self.pet.spread = amount * (1 - side_w) * 9.0
-        self.pet.tilt = amount * (1 - side_w) * 14.0
         p.save()
         p.translate(cx, cy)
         p.translate(lean * 24.0, 0)            # 明显地偏向没被按的一侧
         p.rotate(lean * 18.0)
         p.scale(sx, sy)                       # 灵动岛被按压时表情一起被压扁
         p.translate(-cx, -cy)
-        self.pet.paint(p, cx, cy - 1, 1.0, a, self.look, self.near)
+        self.pet.paint(p, cx, cy - 1, 1.0, a)
         p.restore()
         x = r.right() - 14
         x = self._paint_agent(p, x, cy, a)

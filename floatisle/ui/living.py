@@ -152,26 +152,47 @@ class Living(QtCore.QObject):
     def _on_foreground(self, kind: str):
         self.context = kind
         self.context_changed.emit(kind)
+        moved = False
         if not self.morph:
-            self._proportion.to(0.0)
-            self._pulse.to(0.0)
+            moved = self._target(self._proportion, 0.0, 220.0, 0.8)
+            moved = self._target(self._pulse, 0.0, 190.0, 0.55) or moved
+        elif self.mode == MODE_ABSORBING:
             return
-        # 吸入期间不让前台抢状态；结束后自然回落
-        if self.mode == MODE_ABSORBING:
-            return
-        self.set_mode(MODE_IDLE if kind == KIND_OTHER else MODE_CONTEXT, f"前台 {kind}")
-        self._proportion.to(1.0 if kind == KIND_IDE else 0.0, 220.0, 0.8)
-        # 只有 IDE 有脉搏（Agent 在跑的那口气）；媒体靠波形和染色，别叠加
-        self._pulse.to(1.4 if kind == KIND_IDE else 0.0, 190.0, 0.55)
+        else:
+            # 吸入期间不让前台抢状态；结束后自然回落
+            self.set_mode(MODE_IDLE if kind == KIND_OTHER else MODE_CONTEXT, f"前台 {kind}")
+            moved = self._target(self._proportion, 1.0 if kind == KIND_IDE else 0.0, 220.0, 0.8)
+            moved = self._target(self._pulse, 1.4 if kind == KIND_IDE else 0.0, 190.0, 0.55) or moved
+        if moved:
+            # 目标变了就要唤醒帧循环（island 的 timer 停着时只有这条信号能拉起来）
+            self.effects_changed.emit()
 
     # -------------------------------------------------- 阶段 A：活视觉
+    def _target(self, s: Spring, value: float, k: float | None = None,
+                r: float | None = None) -> bool:
+        """to() 的带返回版：目标真的变了才返回 True（变了才需要唤醒帧循环）。"""
+        if abs(s.target - value) < 1e-9:
+            return False
+        s.to(value, k, r)
+        return True
+
     def media_tint(self, color: QtGui.QColor | None):
-        """媒体主色。传 None 表示「没有主色」，染色淡回去。"""
+        """媒体主色。传 None 表示「没有主色」，染色淡回去。
+
+        两个唤醒点（规范 §4.3：effects_changed 只在确实需要重绘时发出）：
+        - 强度目标变化（开始淡入 / 淡出）——timer 停着时全靠这条拉起来；
+        - 主色本身变化（强度已经到位，换歌只换颜色）——不发的话染色会停在旧颜色。
+        """
         if not self.visual or not self.enabled or color is None or not color.isValid():
-            self._tint.to(0.0, TINT_FADE_S * 1000.0, 0.9)
+            if self._target(self._tint, 0.0, TINT_FADE_S * 1000.0, 0.9):
+                self.effects_changed.emit()
             return
-        self._tint_col = QtGui.QColor(color)
-        self._tint.to(TINT_STRENGTH, TINT_FADE_S * 1000.0, 0.9)
+        col = QtGui.QColor(color)
+        changed = self._target(self._tint, TINT_STRENGTH, TINT_FADE_S * 1000.0, 0.9)
+        changed = (col != self._tint_col) or changed
+        self._tint_col = col
+        if changed:
+            self.effects_changed.emit()
 
     def bump(self):
         """新消息：鼓起 1.15x 后回弹。分两段走，别一次 to 两次（后者会把前者覆盖掉）。"""
@@ -280,11 +301,9 @@ class Living(QtCore.QObject):
     def step(self, dt: float):
         if not self.enabled:
             return
-        moving = False
         for s in (self._pulse, self._bulge, self._tint, self._proportion, self._absorb):
             if not s.rest:
                 s.step(dt)
-                moving = True
         self._phase += dt * 1.6
         # 鼓起分两段：先鼓到 1.15，到点（或已到位）再弹回 1.0
         if self._bump_on:
@@ -292,15 +311,30 @@ class Living(QtCore.QObject):
             if self._bump_t >= 0.26 or self._bulge.rest:
                 self._bump_on = False
                 self._bulge.to(1.0, 200.0, 0.62)
-        if self.moving() or moving:
-            self.effects_changed.emit()
+        # 动画进行中不发 effects_changed：主循环每帧本来就会重绘，逐帧信号是无效通知
+        # （规范 §4.3）。信号只负责「动画开始时唤醒停着的 timer」，各入口
+        # （bump / media_tint / _on_foreground / set_mode）在改目标时发。
         if (self.mode == MODE_ABSORBING and self._absorb_until
                 and time.monotonic() >= self._absorb_until):
             self._absorb_until = 0.0
             self.finish_absorb(True)
 
     def moving(self) -> bool:
-        return abs(self._pulse.x) > 0.05 or abs(self._bulge.x - 1.0) > 0.004
+        """还有没有需要推进的活动。这是 island._needs_frames() 的唯一活岛判据，
+        必须与 step() 实际推进的集合一一对齐（规范 §4.3）：
+
+        - 五组弹簧任一未静止（pulse / bulge / tint / proportion / absorb）；
+        - 鼓起两段还没走完（bump 的「回弹半程」是纯时间状态，不是弹簧）；
+        - 吸入期限未到（finish_absorb 由 step 在期限点触发，停帧就永远停在半路）。
+
+        少查一项，island 就会在展开态静止判定里把 timer 停掉，动画冻在半路再不动。
+        """
+        if self._bump_on or self.mode == MODE_ABSORBING:
+            return True
+        for s in (self._pulse, self._bulge, self._tint, self._proportion, self._absorb):
+            if not s.rest:
+                return True
+        return False
 
     # -------------------------------------------------- 调试
     def debug_text(self) -> str:

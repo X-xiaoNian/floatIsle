@@ -731,6 +731,10 @@ class Island(QtWidgets.QWidget):
             rel = QtCore.QPointF(QtGui.QCursor.pos()) - c
             self.compact.look = rel
             self.compact.near = abs(rel.x()) < self.body.width() / 2 + 40 and abs(rel.y()) < self.body.height() / 2 + 40
+            # PetFace 的唯一推进入口：只在形象视图选中且没进细边时推进——细边状态
+            # paintEvent 提前返回、表情根本不画，不该白白推弹簧（规范 §4.1）；paint 只读快照。
+            if self.compact.view == "pet" and not self._strip_wanted():
+                self.compact.pet.update(self.compact.look, self.compact.near, 1.0)
         if self.expanded:
             # 展开态：越过目标后不再回落到目标以下（保留过冲回弹，但不会比内容小）
             for sp, key in ((self.sw, "w"), (self.sh, "h")):
@@ -782,6 +786,22 @@ class Island(QtWidgets.QWidget):
                 self.veil.update()
 
         self._update_geometry()
+        if not self.expanded:
+            # 按压形变参数：原来在 _paint_rest 里现算现写（绘制路径不该改状态），
+            # 挪到 tick 算好写进 compact，paint 只读（规范 §4.1）。
+            pk = clamp(self.poke.x, -0.5, 1.2) if self.mode == "anchored" else 0.0
+            _horiz = self.edge in ("top", "bottom")
+            bb = self.body
+            _cu = bb.center().x() if _horiz else bb.center().y()
+            _half = max(1.0, (bb.width() if _horiz else bb.height()) / 2)
+            _pp = self._poke_sm - QtCore.QPointF(self._win_origin)
+            _rel = clamp(((_pp.x() if _horiz else _pp.y()) - _cu) / _half, -1.0, 1.0) if pk > 0.005 else 0.0
+            self.compact.press = (max(0.0, pk), _rel)
+            self.compact.squash = ((1 + 0.05 * pk, 1 - 0.16 * pk) if _horiz
+                                   else (1 - 0.16 * pk, 1 + 0.05 * pk))
+            side_w = abs(_rel)
+            self.compact.pet.spread = self.compact.press[0] * (1 - side_w) * 9.0
+            self.compact.pet.tilt = self.compact.press[0] * (1 - side_w) * 14.0
         if not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
             self.timer.setInterval(16)
@@ -1193,17 +1213,8 @@ class Island(QtWidgets.QWidget):
             rad.setColorAt(0, QtGui.QColor(255, 255, 255, 80 if not theme.dark else 55))
             rad.setColorAt(1, QtGui.QColor(255, 255, 255, 0))
             p.strokePath(path, QtGui.QPen(QtGui.QBrush(rad), 1.0))
-        # 6) 收起状态内容
+        # 6) 收起状态内容（按压形变参数由 _tick 算好写进 compact，这里只读）
         if self.compact_a.x > 0.01 and (not self.edge_strip or self.mode == "drag"):
-            pk = clamp(self.poke.x, -0.5, 1.2) if (self.mode == "anchored" and not self.expanded) else 0.0
-            _horiz = self.edge in ("top", "bottom")
-            _cu = bb.center().x() if _horiz else bb.center().y()
-            _half = max(1.0, (bb.width() if _horiz else bb.height()) / 2)
-            _pp = self._poke_sm - QtCore.QPointF(self._win_origin)
-            _rel = clamp(((_pp.x() if _horiz else _pp.y()) - _cu) / _half, -1.0, 1.0) if pk > 0.005 else 0.0
-            self.compact.press = (max(0.0, pk), _rel)
-            horiz = self.edge in ("top", "bottom")
-            self.compact.squash = ((1 + 0.05 * pk, 1 - 0.16 * pk) if horiz else (1 - 0.16 * pk, 1 + 0.05 * pk))
             p.save()
             p.setClipPath(path)               # 内容（含表情）不超出灵动岛
             ca = self.compact_a.x
