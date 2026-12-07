@@ -55,6 +55,9 @@ DEFAULTS: dict = {
                 "afk_reset_min": 5, # 输入空闲多久算「已经休息过」（计时归零）
                 "snooze_min": 10,   # 提醒后多少分钟内不再打扰
             },
+            "life": {               # 生命感（docs/架构/life-core.md，G2 表现适配）
+                "enabled": False,   # 通知/邮件/切歌等事件喂本地内核，偶尔眨眼好奇打哈欠
+            },
         },
     },
     "hotkeys": {

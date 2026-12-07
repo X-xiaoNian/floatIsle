@@ -13,12 +13,14 @@
   时钟照常前进——长眠醒来不许情绪巨大跳变（规范 §4）。
 - **合并收益**：RECENT_WINDOW_S 内同 (source, kind) 重复事件按 1/n 递减，
   连续消息推不高情绪（规范 §4「同类事件合并或递减收益」）。
-- **来源权重**（规范 §6 首期策略）：user / media / agent 有轻微正影响，
-  environment / system / time 只作上下文、完全不动情绪；内置表没有任何
+- **来源权重**（规范 §6 首期策略）：user / media / agent / system·提醒 有轻微
+  正影响，environment / time 只作上下文、完全不动情绪；内置表没有任何
   负项——「负面事件不自动等于负面情绪」。具体事件类型的细分权重
   由 G2 适配层决定，G1 内核只认来源。
-- **行为映射**（规范 §5/§6）：source → 抽象行为与优先级；environment / system
-  不产行为（只作上下文与生命周期事实）。同类行为独立冷却；用户事件后
+- **行为映射**（规范 §5/§6）：source → 抽象行为与优先级；environment
+  不产行为（只作上下文）。生命周期事实（启动/恢复/关闭）按修订后的
+  规范 §6 不喂内核（宿主自管），因此 system 来源对应「提醒」档
+  （G2 修订备案见 life-core.md §6）。同类行为独立冷却；用户事件后
   USER_PREEMPT_WINDOW_S 内自主行为让路；自主行为有全局最小间隔 + 抖动 +
   可复现的概率门（规范 §5「冷却 / 打断 / 频率上限 / 随机可测试」）。
 - **无队列**：行为过期即失效，不做窗口隐藏期的排队回放（规范 §5），
@@ -41,9 +43,10 @@ from collections.abc import Callable
 from .model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE, BEHAVIOR_COMFORT,
                     BEHAVIOR_CURIOUS, BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST,
                     PRIORITY_AMBIENT, PRIORITY_CONTEXT, PRIORITY_IDLE,
-                    PRIORITY_USER, SOURCE_AGENT, SOURCE_ENVIRONMENT, SOURCE_MEDIA,
-                    SOURCE_SYSTEM, SOURCE_TIME, SOURCE_USER, BehaviorDecision,
-                    EmotionState, LifeEvent, LifeSnapshot, Personality)
+                    PRIORITY_SYSTEM, PRIORITY_USER, SOURCE_AGENT,
+                    SOURCE_ENVIRONMENT, SOURCE_MEDIA, SOURCE_SYSTEM, SOURCE_TIME,
+                    SOURCE_USER, BehaviorDecision, EmotionState, LifeEvent,
+                    LifeSnapshot, Personality)
 
 # 无事件时向中性基线指数回归的时间常数（秒）。数值越小忘得越快。
 VALENCE_TAU_S = 120.0
@@ -64,19 +67,21 @@ SOURCE_IMPRESSIONS = {
     SOURCE_USER: (0.15, 0.10, 0.05),        # 互动：轻微愉悦 + 激活
     SOURCE_MEDIA: (0.06, 0.04, 0.0),        # 媒体：低到中权重
     SOURCE_AGENT: (0.04, 0.02, 0.0),        # Agent：默认低权重
+    SOURCE_SYSTEM: (0.04, 0.02, 0.0),       # 系统·提醒（通知/邮件/告警，G2 修订）：轻微正影响
     SOURCE_ENVIRONMENT: (0.0, 0.0, 0.0),    # 上下文：不直接等于情绪
-    SOURCE_SYSTEM: (0.0, 0.0, 0.0),         # 生命周期恢复：不作情绪刺激
     SOURCE_TIME: (0.0, 0.0, 0.0),           # 时间事实：低频触发，不动情绪
 }
 
 # 来源 → (抽象行为, 优先级)，规范 §5 的优先级表。None = 只记录上下文，不产行为。
+# 生命周期类事实（启动/恢复/关闭）按修订后的规范 §6 不喂内核，宿主自管，
+# 所以 system 来源在这里安全地对应「提醒」档（G2 修订备案见 life-core.md §6）。
 SOURCE_BEHAVIORS = {
     SOURCE_USER: (BEHAVIOR_ACKNOWLEDGE, PRIORITY_USER),      # 1 用户即时回应
+    SOURCE_SYSTEM: (BEHAVIOR_ACKNOWLEDGE, PRIORITY_SYSTEM),  # 2 重要系统 / 提醒事件
     SOURCE_MEDIA: (BEHAVIOR_ACKNOWLEDGE, PRIORITY_AMBIENT),  # 4 普通媒体变化
     SOURCE_AGENT: (BEHAVIOR_CURIOUS, PRIORITY_CONTEXT),      # 3 工作上下文变化
     SOURCE_TIME: (BEHAVIOR_IDLE_VARIATION, PRIORITY_IDLE),   # 5 自主待机
     SOURCE_ENVIRONMENT: None,
-    SOURCE_SYSTEM: None,
 }
 
 # 同类行为独立冷却（秒）：冷却内同类不再产出（情绪影响不受冷却影响）。

@@ -10,6 +10,7 @@ import time
 
 from PySide6 import QtCore, QtGui
 
+from ..core import crash
 from .anim import clamp, ease_out
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from .widgets import rounded_pixmap
@@ -76,6 +77,7 @@ class PetFace:
         self.surprise_until = 0.0
         self.flash_mood = ""            # 瞬态表情（吞噬 / 吐出），由活岛触发
         self.flash_until = 0.0
+        self.on_near = None             # 鼠标刚靠近时的回调（生命感 LifeHost 挂它喂内核）
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
@@ -120,6 +122,11 @@ class PetFace:
         self._t = now
         if near and not self._near:
             self._pick()                       # 鼠标刚靠近：随机换表情
+            if self.on_near is not None:       # 生命感：靠近也是用户在场的证据
+                try:
+                    self.on_near()
+                except Exception:              # noqa: BLE001 — 回调坏不能拖垮绘制
+                    crash.warn("PetFace on_near 回调异常")
         elif not near and self._near:
             self.mood = "default"
         self._near = near
@@ -582,6 +589,8 @@ class CompactView:
         self.views = ["clock", "pet", "music"]
         self.view = "clock"
         self._view_t = -10.0
+        self._peek_prev = ""      # 表情时刻：临时借形象视图之前的原视图
+        self._peek_until = 0.0    # 表情时刻结束时刻（monotonic）；0 = 没在借
         self.look = QtCore.QPointF(0, 0)      # 光标相对胶囊中心的位置（形象的眼睛会看过去）
         self.near = False                      # 光标在附近（形象开心）
         self.pet = PetFace()
@@ -718,6 +727,24 @@ class CompactView:
         if v in self.views:
             self.view = v
 
+    def peek_pet(self, dur: float = 2.5):
+        """表情时刻（生命感）：正在显示时钟 / 播放条时临时借形象视图让表情被看见，
+        演完自动回原视图（实时字幕同款思路：mode() 每帧检查，不加定时器）。
+        本来就在形象视图 = 表情本来就看得见，什么都不做。"""
+        if self.view == "pet":
+            return
+        self._peek_prev = self.view if self.view in self.views else "clock"
+        self._peek_until = time.monotonic() + max(0.8, dur)
+        self.set_view("pet")
+
+    def _peek_tick(self):
+        """表情时刻到期回原视图；中途被滚轮转走就不拉回（尊重用户选择）。"""
+        if self._peek_until and time.monotonic() >= self._peek_until:
+            self._peek_until = 0.0
+            if self.view == "pet":
+                self.set_view(self._peek_prev or "clock")
+            self._peek_prev = ""
+
     def cycle_view(self, d: int):
         i = self.views.index(self.view) if self.view in self.views else 0
         self.view = self.views[(i + (1 if d < 0 else -1)) % len(self.views)]
@@ -728,6 +755,7 @@ class CompactView:
         return bool(self.media.get("has_session") and self.media.get("playing") and self.media.get("title"))
 
     def mode(self) -> str:
+        self._peek_tick()
         now = time.monotonic()
         if self.activity and now < self.activity["until"]:
             m = "activity"

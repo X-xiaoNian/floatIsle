@@ -18,7 +18,8 @@ from floatisle.core.life.kernel import BEHAVIOR_TTL_S, LifeCore
 from floatisle.core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CURIOUS,
                                        BEHAVIOR_IDLE_VARIATION, LifeEvent,
                                        PRIORITY_AMBIENT, PRIORITY_CONTEXT,
-                                       PRIORITY_IDLE, Personality, PRIORITY_USER)
+                                       PRIORITY_IDLE, PRIORITY_SYSTEM,
+                                       Personality, PRIORITY_USER)
 
 
 class _Clock:
@@ -67,10 +68,21 @@ class EvolutionTests(_Base):
         self.assertAlmostEqual(self.valence(), 0.06, places=6)
 
     def test_context_sources_never_move_emotions(self):
-        for src in ("environment", "system", "time"):
+        for src in ("environment", "time"):
             self.core.on_event(_evt(source=src, kind=f"{src}.tick"))
         self.assertEqual((self.core.emotions.valence, self.core.emotions.arousal,
                           self.core.emotions.comfort), (0.0, 0.0, 0.0))
+
+    def test_system_alert_has_gentle_impact_and_acknowledges(self):
+        """G2 修订（life-core.md §6 备案）：系统·提醒有轻微正影响 + 优先级 2 轻回应。"""
+        decs = self.core.on_event(_evt(source="system", kind="notify.arrived"))
+        self.assertAlmostEqual(self.valence(), 0.04, places=6)
+        self.assertEqual(len(decs), 1)
+        self.assertEqual(decs[0].kind, BEHAVIOR_ACKNOWLEDGE)
+        self.assertEqual(decs[0].priority, PRIORITY_SYSTEM)
+        decs2 = self.core.on_event(_evt(source="system", kind="notify.arrived"))
+        self.assertAlmostEqual(self.valence(), 0.04 + 0.04 / 2.0, places=5)  # 同源同类合并 1/2
+        self.assertEqual(decs2, [])                        # ack 冷却压住第二条轻回应
 
     def test_missing_intensity_confidence_halved(self):
         # 没报强度按 0.5、没报可信度按 0.5：0.15 × 0.25
@@ -243,10 +255,10 @@ class DecisionTests(_Base):
         self.assertAlmostEqual(d_hi.intensity, 1.0, places=6)
         self.assertAlmostEqual(d_lo.intensity, 0.7, places=6)
 
-    def test_env_system_yield_no_decision(self):
+    def test_env_yields_no_decision(self):
+        # environment 仍是无行为无情绪的纯上下文；system 已按 G2 修订改为提醒档
         self.assertEqual(self.core.on_event(_evt(source="environment",
                                                  kind="env.fullscreen")), [])
-        self.assertEqual(self.core.on_event(_evt(source="system", kind="system.start")), [])
 
     def test_acknowledge_cooldown_shared_across_sources(self):
         self.core.on_event(_evt(source="user"))            # ack 冷却开表
