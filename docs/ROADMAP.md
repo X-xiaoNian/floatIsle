@@ -93,6 +93,27 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 - [ ] 无事件时无后台高频循环。
 - [ ] 情绪和行为决策可解释、可测试，不依赖 UI 文案或表情编号。
 
+**只读盘点结论（2026-12-07，已完成）**：
+- **落点建议**：`core/life/` 子包，`model.py` + `kernel.py` 两个文件起步。`core/` 现只依赖自己（AGENTS.md §2），LifeCore 纯 Python 无 Qt 放这里天然满足红线；`services/`、`ui/` 本就允许依赖 `core`，G2 接线不需要新增反向依赖。实现时若发现不合适，先改本节再动工。
+- **Living 出入参（G2 适配面，已核实 `ui/living.py`）**：入口 `set_mode / media_tint / bump / start_absorb / finish_absorb`，出口 `size_mul / wave / tint_layer / wants_strip / alpha_mul / absorb_progress / moving`；前台分类（ide/media/fullscreen/chat/other）由其内部 `ForegroundWatcher` 持有，变化才发 `context_changed`。
+- **输入源候选（G2 事件适配原料，均已核实信号存在）**：`media.changed / cover_changed`、`notify.notified / counts_changed`、`mailcheck.new_mail`、`stocks.alert`、`AgentWatch.event（turn_done | error）/ counted`、`RestCoach.tick()`（自带 snooze 冷却）、`Living.context_changed`、吞噬成败（`ui/absorb.py`）、PetFace 靠近/点击。
+- **现有决策散点（LifeCore 后续要收编的，G1 不动）**：所有服务事件目前直连 `island.activity() / Living.bump()`，一视同仁「鼓一下」；唯一带冷却概念的是 RestCoach 的 snooze。
+
+**任务清单**（实现分支 `feat/lifecore`，逐任务独立提交与验收）：
+
+| 任务 | 对应 | 范围 | 验收门 |
+|---|---|---|---|
+| T1 领域模型 | G1.1 | `core/life/model.py`：`LifeEvent`（frozen；event_id/source/kind/occurred_at/intensity/confidence/context/expires_at，构造期校验）、`EmotionState`（valence/arousal/comfort ∈ [-1,1]，默认中性）、`Personality`（四参数 ∈ [0,1]，固定默认）、`BehaviorDecision`（六类白名单 kind + intensity + 触发事件引用 + expires_at + priority + interruptible）、`LifeSnapshot` | 纯单测：边界裁剪、非法 kind 拒绝、frozen 不可变；该模块 import 无 PySide6 / ctypes / 网络库 |
+| T2 情绪演化与事件管道 | G1.2 | `core/life/kernel.py` 前半：惰性时间推进（只在事件到达 / 快照 / 查询到期时补算衰减，休眠按最大补算窗口封顶）、事件影响（校验 → 人格调制 → 边界裁剪）、同类事件合并递减收益；event_id 去重（LRU 上限）、TTL 过期丢弃、乱序不倒退内核时钟、队列上限 | 注入时钟单测：时间跳变封顶、衰减时间常数、重复 / 过期 / 乱序 / 超限各一例 |
+| T3 行为决策 | G1.3 | `kernel.py` 后半：五级优先级、同类行为独立冷却、用户事件抢占自主行为、自主行为全局频率上限 + 可注入种子随机、到期行为过滤 | 固定种子序列复现；冷却内不出同类；用户事件打断自主行为；过期决策不再输出 |
+| T4 内核门面与生命周期 | G1.5 | `LifeCore.on_event(evt) -> list[BehaviorDecision]` 同步返回、`due_behaviors(now)` 纯查询（自主行为靠宿主低频询问，内核自身零 timer 零线程）、`snapshot()`、`reset()`、异常丢弃本次决策恢复默认 | 注入抛异常的事件 → 内核状态不变；`reset()` 后快照等同新实例；无事件调用零推进 |
+| T5 单元测试矩阵 | G1.4 | `tests/test_life_model.py` + `tests/test_life_kernel.py`，覆盖 life-core.md §9 纯单元清单全项 | 不建 QApplication、不 sleep、不依赖真实时钟 / 随机数；全套通过 |
+| T6 G1 验收审查 | — | 对照 life-core.md §11 清单逐条核（全包 grep 无禁用 import）；同步 `docs/架构/life-core.md` 状态行、AGENTS.md 模块清单 `core/` 行、本文与本交接文档 | §11 全勾，文档三处一致 |
+
+依赖顺序：T1 → T2 → T3 → T4 → T5（测试随各任务同行，最后补全矩阵）→ T6。
+
+**G1 明确不做**：不改 `Living / PetFace / Island / absorb` 一行；不接任何 `ctx.*` 信号；不加 timer / 线程 / 第三方依赖；不动 `island.living.*` 现有配置键（内核首期无用户可见开关，开关属 G2 产品决策）。
+
 ### G2 — 生命输入与表现适配
 
 **目的**：将现有 Living、PetFace 与新 LifeCore 接起来，但不把领域决策塞进绘制层。
@@ -251,6 +272,7 @@ PR / 提交说明必须报告实际测试结果和环境。若未执行，明确
 |---|---|---|---|
 | 2026-12-07 | G0 | `feat/anim-lifecycle` 定点源码复核通过；等待合并 main 和合并后回归 | 远程分支 4 commits ahead；7 个文件变更；三个目标文件已复核 |
 | 2026-12-07 | G0 | 合并 main、完整测试复核、真机回归确认，阶段标记**通过** | merge `3d85b01`；473/473（36.2s，本机 `.venv`）；用户真机确认 |
+| 2026-12-07 | G1 | 只读盘点与任务拆解完成（T1–T6，见 G1 节任务清单）；等待用户确认后开 `feat/lifecore` | `ui/living.py`、`ui/rest.py`、`services/agent/watch.py`、`core/plugin.py`、`core/config.py` 五处接口已核实 |
 
 ---
 
