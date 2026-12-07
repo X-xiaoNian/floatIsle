@@ -252,15 +252,30 @@ class ClipRow(Hoverable):
 
 
 class ClipboardPage(Page):
+    """剪贴板页：文本 / 图片历史，以及「截图」分类下的历史截图。"""
+
     key, glyph, title, height = "clip", G.CLIP, "剪贴板", 400
 
     def __init__(self, ctx):
         super().__init__(ctx)
+        from .shots import ShotGallery
+
+        # 截图和剪贴板条目是同一类东西（都是临时留在手边的内容），
+        # 所以不单开一页，在这里分两个分类放
+        self.mode = Segmented(["剪贴板", "截图"])
+        self.mode.setFixedWidth(132)
+        self.mode.changed.connect(lambda _: self._sync_mode())
+
         clear = PillButton("清空", G.TRASH, height=28)
         self.clear_btn = clear
         clear.clicked.connect(lambda: ctx.clipboard.clear())
         shot = PillButton("截图", G.SNIP, height=28)
+        self.shot_btn = shot
         shot.clicked.connect(lambda: ctx.actions.snip())
+        self.scan_btn = IconButton(G.REFRESH, 30, 12, "重新扫描")
+        self.scan_btn.clicked.connect(lambda: self.gallery.refresh())
+        self.folder_btn = PillButton("打开文件夹", G.OPEN, height=28)
+        self.folder_btn.clicked.connect(lambda: self.gallery.open_dir())
         # 保留条数最多能调到 200（设置页），没有搜索就只能一直往下滚
         self.search = LineEdit("搜索剪贴板")
         self.search.textChanged.connect(lambda _: self.refresh())
@@ -273,16 +288,42 @@ class ClipboardPage(Page):
         self.list.setVerticalSpacing(20)
         self.list.setColumnStretch(0, 1)
         self.list.setColumnStretch(1, 1)
-        self.setLayout(vbox(self.search, hbox(None, self.count, shot, clear, margins=(0, 0, 14, 0)),
-                            (self.sc, 1), spacing=6))
+        self.gallery = ShotGallery(ctx, page=self)
+        self.stack = QtWidgets.QStackedWidget()
+        self.stack.addWidget(self.sc)
+        self.stack.addWidget(self.gallery)
+        self.setLayout(vbox(hbox(self.mode, (self.search, 1), self.count, self.shot_btn, self.scan_btn,
+                                 self.folder_btn, clear, spacing=6, margins=(0, 0, 14, 0)),
+                            (self.stack, 1), spacing=6))
         ctx.clipboard.changed.connect(self._changed)
         self._dirty = True
-        self.height = 400 if ctx.clipboard.items() else 150      # 打开时直接用对的高度
         self._just = None
+        self._total = 0
+        self.mode.set_index(0)
+        self._sync_mode()
+
+    def _sync_mode(self):
+        """按分类切换两套工具条、内容区和页面高度。"""
+        shots = self.mode.index == 1
+        if shots:
+            self.gallery.refresh()
+        else:
+            self.refresh()
+        self.stack.setCurrentIndex(1 if shots else 0)
+        self.shot_btn.setVisible(not shots)
+        self.clear_btn.setVisible(not shots and self._total > 0)
+        self.scan_btn.setVisible(shots)
+        self.folder_btn.setVisible(shots)
+        self.search.setVisible(not shots and self._total > 0)
+        if shots:
+            self.count.setText(self.gallery.label())
+            self.set_height(380 if self.gallery.total() else 240)
+        else:
+            self.set_height(400 if self._total else 150)
 
     def _changed(self):
         self._dirty = True
-        if self.active:
+        if self.active and self.mode.index == 0:
             self.refresh()
 
     def _query(self) -> str:
@@ -316,6 +357,9 @@ class ClipboardPage(Page):
                                       align=Qt.AlignmentFlag.AlignCenter), 0, 0, 1, 2)
         self.list.setRowStretch(max(1, (n + 1) // 2), 1)
         total = len(items)
+        self._total = total
+        if self.mode.index == 1:
+            return                                    # 截图分类的计数归画廊自己管
         self.search.setVisible(total > 0)
         self.count.setText(f"{n} / {total} 条" if q else f"{total} 条")
         self.sc.setVisible(n > 0)
@@ -330,7 +374,11 @@ class ClipboardPage(Page):
 
     def on_show(self):
         super().on_show()
-        if self._dirty:
+        if self.mode.index == 1:
+            self.gallery.refresh()
+            self.count.setText(self.gallery.label())
+        elif self._dirty:
+            self.refresh()
             self.refresh()
 
 

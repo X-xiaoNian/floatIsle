@@ -263,7 +263,6 @@ def main():
     from .ui.pages.settings import SettingsPage
     from .ui.pages.tools import ClipboardPage, TranslatePage
     from .ui.pages.agent import AgentPage
-    from .ui.pages.shots import ShotsPage
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
     from .ui.widgets import glyph_pixmap
 
@@ -305,7 +304,7 @@ def main():
     ctx.island = None
 
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
-             PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx), ShotsPage(ctx),
+             PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx),
              SettingsPage(ctx)]
     ctx.pages = {p.key: p for p in pages}
     P = ctx.pages

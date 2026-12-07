@@ -203,9 +203,9 @@ class PageTests(unittest.TestCase):
         page.search.setText("发票")             # 命中标题
         self.assertEqual([r["kind"] for r in page.hist.rows], ["mail"])
 
-    # ---------------- 截图画廊 ----------------
-    def test_shots_page_lists_pngs_newest_first(self):
-        from floatisle.ui.pages.shots import ShotsPage
+    # ---------------- 截图画廊（剪贴板页的第二个分类） ----------------
+    def test_shot_gallery_lists_pngs_newest_first(self):
+        from floatisle.ui.pages.shots import ShotGallery
 
         tmp = Path(tempfile.mkdtemp(prefix="floatisle-shots-"))
         for i, name in enumerate(("截图_20260101_000000.png", "截图_20260102_000000.png")):
@@ -214,19 +214,46 @@ class PageTests(unittest.TestCase):
             img.save(str(tmp / name), "PNG")
         (tmp / "note.txt").write_text("x", encoding="utf-8")
 
-        ctx = SimpleNamespace(snip=SimpleNamespace(save_dir=lambda: tmp), island=None)
-        page = ShotsPage(ctx)
-        self.addCleanup(page.deleteLater)
-        page.on_show()
+        ctx = SimpleNamespace(snip=SimpleNamespace(save_dir=lambda: tmp))
+        gallery = ShotGallery(ctx)
+        self.addCleanup(gallery.deleteLater)
+        gallery.resize(640, 380)
+        gallery.refresh()
 
-        self.assertEqual(page.grid.count(), 2)          # 只认 .png
-        self.assertIn("2", page.count.text())
-        names = [page.grid.itemAt(i).widget().path.name for i in range(page.grid.count())]
+        self.assertEqual(gallery.grid.count(), 2)          # 只认 .png
+        self.assertEqual(gallery.total(), 2)
+        self.assertIn("2", gallery.label())
+        names = [gallery.grid.itemAt(i).widget().path.name for i in range(gallery.grid.count())]
         self.assertEqual(names[0], "截图_20260102_000000.png")   # 新的在前
 
         # 删除后重新扫描
-        page._delete(tmp / names[0])
-        self.assertEqual(page.grid.count(), 1)
+        gallery._delete(tmp / names[0])
+        self.assertEqual(gallery.grid.count(), 1)
+
+    def test_clipboard_page_switches_to_shot_gallery(self):
+        from floatisle.ui.pages.tools import ClipboardPage
+
+        tmp = Path(tempfile.mkdtemp(prefix="floatisle-shots-tab-"))
+        img = QtGui.QImage(40, 30, QtGui.QImage.Format.Format_RGB32)
+        img.fill(QtGui.QColor("#4f8cff"))
+        img.save(str(tmp / "截图_20260103_000000.png"), "PNG")
+
+        clip = FakeClipboard([{"id": 1, "kind": "text", "text": "hello", "pinned": False}])
+        ctx = SimpleNamespace(clipboard=clip, actions=SimpleNamespace(snip=lambda: None),
+                              snip=SimpleNamespace(save_dir=lambda: tmp))
+        page = ClipboardPage(ctx)
+        self.addCleanup(page.deleteLater)
+
+        self.assertEqual(page.mode.items, ["剪贴板", "截图"])
+        self.assertEqual(page.stack.currentIndex(), 0)
+
+        page.mode.set_index(1, emit=True)                  # 切到截图分类
+        self.assertEqual(page.stack.currentIndex(), 1)
+        self.assertEqual(page.count.text(), "1 张")
+        self.assertFalse(page.clear_btn.isVisibleTo(page))
+        self.assertTrue(page.scan_btn.isVisibleTo(page))
+        self.assertTrue(page.folder_btn.isVisibleTo(page))
+        self.assertFalse(page.search.isVisibleTo(page))
 
     # ---------------- 性能页 ----------------
     def test_perf_page_starts_and_stops_sampling(self):

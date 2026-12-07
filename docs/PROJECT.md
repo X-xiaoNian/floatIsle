@@ -187,7 +187,7 @@ app.py ──► ui/ ──► services/ ──► core/
 
 16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
-11 个页面（`app.py` 的 `pages` 列表，key / 标题 / 默认高度）：
+10 个页面（`app.py` 的 `pages` 列表，key / 标题 / 默认高度）：
 
 | key | 标题 | 高 | 文件 |
 | --- | --- | ---: | --- |
@@ -197,10 +197,9 @@ app.py ──► ui/ ──► services/ ──► core/
 | `weather` | 天气 | 318 | 同上 |
 | `ctl` | 控制 | 180 | `ui/pages/system.py` |
 | `perf` | 性能 | 296 | 同上（`PerfPage`） |
-| `clip` | 剪贴板 | 400 | `ui/pages/tools.py`（同文件另有 `TranslatePage`） |
+| `clip` | 剪贴板 | 400 | `ui/pages/tools.py`（同文件另有 `TranslatePage`）；页内分「剪贴板 / 截图」两类，截图网格在 `ui/pages/shots.py` 的 `ShotGallery` |
 | `trans` | 翻译 | 330 | 同上 |
 | `agent` | Agent | 620 | `ui/pages/agent.py` |
-| `shots` | 截图 | 380 | `ui/pages/shots.py` |
 | `cfg` | 设置 | 360 | `ui/pages/settings.py` |
 
 新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key` / `glyph` / `title` / `height`）+ 加进 `app.py:256` 的列表。导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 过滤后自动生成，不需要手动改图标组。
