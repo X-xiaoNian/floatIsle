@@ -368,3 +368,72 @@ class FacadeTests(_Base):
             self.core.due_behaviors()
         self.assertEqual((self.core.emotions.valence, self.core.emotions.arousal,
                           self.core.emotions.comfort), before)   # 纯查询不动状态
+
+
+class MatrixTests(_Base):
+    """T5：life-core.md §9 清单查漏补全。"""
+
+    def test_life_without_agent_scenario(self):
+        """无 Agent 的完整工作场景：只有用户 / 媒体 / 时间的 5 分钟会话。"""
+        personality_before = self.core._personality
+        kinds = set()
+        with _always_fire():
+            for step in range(30):                          # 5 分钟，每 10s 一个事实
+                self.clock.advance(10.0)
+                if step % 3 == 0:
+                    e = _evt(source="user", kind="interaction.tap",
+                             event_id=f"ua{step}")
+                elif step % 3 == 1:
+                    e = _evt(source="media", kind="media.started",
+                             event_id=f"ma{step}", intensity=None, confidence=None)
+                else:
+                    e = _evt(source="time", kind="time.idle",
+                             event_id=f"ta{step}", intensity=None, confidence=None)
+                for d in self.core.on_event(e):
+                    kinds.add(d.kind)
+                for d in self.core.due_behaviors():
+                    kinds.add(d.kind)
+        self.assertTrue(kinds <= {BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_IDLE_VARIATION},
+                        f"出现了预期外的行为：{kinds}")
+        for v in (self.core.emotions.valence, self.core.emotions.arousal,
+                  self.core.emotions.comfort):
+            self.assertGreaterEqual(v, -1.0)
+            self.assertLessEqual(v, 1.0)                    # 全程有界
+        self.assertEqual(self.core._personality, personality_before)   # 人格没被事件改写
+        self.assertEqual(self.core.ignored_errors, 0)       # 零异常
+
+    def test_extreme_personalities_stay_in_bounds(self):
+        for p in (Personality(sociability=0.0, calmness=0.0, playfulness=0.0),
+                  Personality(sociability=1.0, calmness=1.0, playfulness=1.0)):
+            core = LifeCore(personality=p, clock=self.clock, seed=0)
+            for step in range(20):
+                self.clock.advance(60.0)
+                core.on_event(_evt(source="user", event_id=f"xp{step}"))
+            for v in (core.emotions.valence, core.emotions.arousal,
+                      core.emotions.comfort):
+                self.assertGreaterEqual(v, -1.0)
+                self.assertLessEqual(v, 1.0)
+
+
+class LifePackagePurityTests(unittest.TestCase):
+    """T5/T6：core/life 全包 import 纯净审计——只许标准库白名单 + 包内相对导入，
+    未来新增模块自动纳入（规范 §11 第一条）。"""
+
+    _ALLOWED_ROOTS = {"__future__", "math", "random", "time", "collections", "dataclasses"}
+
+    def test_every_module_in_package_is_pure(self):
+        pkg_dir = Path(kernel.__file__).resolve().parent
+        modules = sorted(pkg_dir.glob("*.py"))
+        self.assertGreaterEqual(len(modules), 3)            # __init__ + model + kernel
+        for path in modules:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        root = alias.name.split(".")[0]
+                        self.assertIn(root, self._ALLOWED_ROOTS,
+                                      f"{path.name} 导入了 {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and not node.level:
+                    root = (node.module or "").split(".")[0]
+                    self.assertIn(root, self._ALLOWED_ROOTS,
+                                  f"{path.name} 从 {node.module} 导入")
