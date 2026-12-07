@@ -72,12 +72,31 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 系统声音 → 语音识别（sherpa-onnx，首次在翻译页点「下载模型」）→ 翻译。收起态上显示源语言与译文。语言在翻译页顶部下拉选。
 
+### 插件
+
+往 `floatisle/plugins/`（随仓库）或 `data/plugins/`（自己写，不进仓库）放一个 `.py`，在设置页「服务 → 插件」里启用并重启浮屿，导航栏就多一个页面：
+
+```python
+title = "你好"
+
+def setup(ctx):
+    from floatisle.ui.pages.base import Page
+    class HelloPage(Page):
+        key = "hello"
+        glyph = "☀"      # 图标码位，可用 ui.theme.G 里的
+        title = "你好"
+        height = 120
+    return [HelloPage(ctx)]
+```
+
+坏插件只影响自己：setup 抛错会被跳过并记进崩溃日志，页面 key 与现有页面重复时只丢那一页。未启用的插件一个字节都不会执行。
+
 ### 设置页
 
 导航栏右边齿轮，或右键菜单「设置…」。三组：
 
 - **外观**：主题、自定义渐变、展开方式、收起态、自动轮换、位置固定、全屏隐藏、出现在截图里、鼠标穿透、细边、活岛效果
-- **服务**：翻译服务商与密钥、翻译方向与识别模型、天气、邮件账户、飞书
+- **服务**：翻译服务商与密钥、翻译方向与识别模型、天气、邮件账户、飞书、插件
 - **高级**：热键、截图、手感（悬停/收起延迟、毛玻璃帧率）、开机自启、重新加载配置、崩溃记录
 
 大多数改动立即生效，只有「自动轮换」需要重启。
@@ -136,7 +155,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | `mail.imap` | 多邮箱账户 |
 | `feishu.*` / `feishu.calendar.*` | 飞书开放平台配置、日历条（需日历只读权限 + 重新授权） |
 | `agent.enabled` / `refresh_s` / `watch_*` | Agent 扫描范围、刷新间隔、守望提醒（会话说完 / 读取失败时气泡） |
-| `launcher` | 主页启动器列表 |
+| `launcher` / `plugins.enabled` | 主页启动器列表、要加载的插件（重启生效） |
 
 完整模板见 [config.example.json](config.example.json)。
 

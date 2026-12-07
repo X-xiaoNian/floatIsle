@@ -211,6 +211,11 @@ DEFAULTS: dict = {
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},
     ],
+    "plugins": {
+        # 插件系统一阶段（docs/plugins/phase1-implementation.md）：要加载的插件名，
+        # 扫 floatisle/plugins/（内置）与 data/plugins/（自写）。空 = 行为与现在一致。
+        "enabled": [],
+    },
 }
 
 

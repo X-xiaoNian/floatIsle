@@ -308,6 +308,13 @@ def main():
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
              PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx),
              SettingsPage(ctx)]
+
+    # 插件一阶段（docs/plugins/phase1-implementation.md）：在 Island 构造前拼进
+    # pages，导航栏 / hidden_pages 过滤 / 右键菜单全部自动。此时服务已全部就绪，
+    # 插件页的 setup(ctx) 拿得到全套；坏插件在管理器里逐个隔离。
+    from .core.plugin import PluginManager
+    ctx.plugins = PluginManager(ctx)
+    pages = pages + ctx.plugins.load_enabled(existing_keys={p.key for p in pages})
     ctx.pages = {p.key: p for p in pages}
     P = ctx.pages
 

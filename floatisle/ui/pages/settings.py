@@ -1093,7 +1093,29 @@ class SettingsPage(Page):
             Row("扫描间隔", self._num("agent.watch_interval_s", 30, 3600, apply=apply_watch),
                 "秒，下限 30；首轮只记基线，不会把历史会话全弹一遍"))
 
-        return self._scroll(tr, w, mail, feishu, agent_card)
+        # ---- 插件（一阶段：重启生效，docs/plugins/phase1-implementation.md） ----
+        # plugins.enabled 是列表不是布尔，所以这里用裸 Switch 逐项写，不走 _switch。
+        def plugin_card():
+            pm = getattr(self.ctx, "plugins", None)
+            note = Label("改动重启后生效。目录：floatisle/plugins/（内置）、data/plugins/（自写，"
+                         "目录不存在就忽略）", 10.5, level=3, wrap=True)
+            infos = pm.list_all() if pm is not None else []
+            if not infos:
+                return self._card("插件", Label("没有发现任何插件", 10.5, level=3), note)
+            rows = []
+            for info in infos:
+                sw = Switch(bool(info["enabled"]))
+
+                def on_toggled(on, name=info["name"]):
+                    pm.set_enabled(name, bool(on))
+                    self._applied(f"插件 {name} 已{'启用' if on else '停用'}（重启后生效）")
+
+                sw.toggled.connect(on_toggled)
+                desc = info["description"] or ("内置插件" if info["builtin"] else "自写插件")
+                rows.append(Row(f"{info['title']}（{info['name']}）", sw, desc))
+            return self._card("插件", *rows, note)
+
+        return self._scroll(tr, w, mail, feishu, agent_card, plugin_card())
 
     def _test(self):
         self._flash.stop()

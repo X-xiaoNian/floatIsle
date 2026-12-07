@@ -117,7 +117,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 438 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 447 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -153,7 +153,7 @@
 
 ## 5. 代码地图
 
-`floatisle/` 共 **79 个 Python 文件、约 30 200 行**。按「谁依赖谁」分四层，**依赖只能自上而下**：
+`floatisle/` 共 **83 个 Python 文件、约 31 000 行**。按「谁依赖谁」分四层，**依赖只能自上而下**：
 
 ```
 app.py ──► ui/ ──► services/ ──► core/
@@ -172,8 +172,8 @@ app.py ──► ui/ ──► services/ ──► core/
 | `live/` | 1 880 | 实时字幕流水线 |
 | `snip/` | 2 148 | 截图与贴图（懒加载） |
 | `learn/` | 728 | 词典、分词、单词本 |
-| `core/` | 1 238 | 配置、后台线程、崩溃记录 |
-| `app.py` + `__init__.py` | 971 | 入口与装配 |
+| `core/` | 1 418 | 配置、后台线程、崩溃记录、插件装载 |
+| `app.py` + `__init__.py` | 1 005 | 入口与装配 |
 
 ### 入口与装配
 
@@ -181,9 +181,10 @@ app.py ──► ui/ ──► services/ ──► core/
 | --- | ---: | --- |
 | `run.pyw` | — | 引导：检测到控制台就换 GUI 解释器重启；`_Tee` 把 stdout/stderr 写 `data/floatisle.log`；`--guard <pid>` 守护模式 |
 | `floatisle/app.py` | 962 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 15 个服务 → 9 个页面 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
-| `floatisle/core/config.py` | 348 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
+| `floatisle/core/config.py` | 361 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
 | `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
+| `floatisle/core/plugin.py` | 167 | 插件装载（一阶段）：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；`setup(ctx)` 返回页面列表，`app.py` 拼进 `pages`（重启生效） |
 
 16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
@@ -251,7 +252,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 438 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 447 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -305,7 +306,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**438 个用例全过**（约 36 秒），`compileall` 返回 0。
+当前基线：**447 个用例全过**（约 36 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -332,6 +333,7 @@ cd D:\wisland-src
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
 | `test_agent_watch.py` | 12 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移 |
 | `test_feishu_calendar.py` | 11 | 事件解析（datetime/date 两种形态、全天与已取消跳过、坏时区回退 +8）、选「下一场未结束」、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
+| `test_plugins.py` | 9 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删 |
 
 **测试注意事项**：
 

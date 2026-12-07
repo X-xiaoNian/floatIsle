@@ -1,0 +1,200 @@
+# -*- coding: utf-8 -*-
+"""插件系统一阶段（core/plugin.py）的加载规则测试。
+
+插件源码由测试写入临时目录（sentinel 用「导入时写 .flag 文件」实现，进程内不留
+全局状态），PluginManager 的目录经构造参数注入 —— 不给生产代码加钩子。
+页面合法性用真 `Page` 子类与鸭子对象两种都验（docs/plugins/phase1-implementation.md §6）。
+"""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6 import QtWidgets
+
+from floatisle.core.config import cfg
+from floatisle.core.plugin import PluginManager
+from floatisle.ui.pages.base import Page
+
+GOOD = '''
+from pathlib import Path
+Path(__file__).with_suffix(".flag").write_text("imported", encoding="utf-8")
+name = "hello"
+title = "你好"
+description = "测试插件"
+
+
+def _page(key):
+    return type("P", (), {"key": key, "glyph": "G", "title": key, "height": 120})()
+
+
+def setup(ctx):
+    ctx.log.append("setup:" + name)
+    return [_page("hello"), _page("hello2")]
+'''
+
+REAL_PAGE = '''
+from pathlib import Path
+from floatisle.ui.pages.base import Page
+Path(__file__).with_suffix(".flag").write_text("imported", encoding="utf-8")
+
+
+class RealPage(Page):
+    key = "real"
+    glyph = "R"
+    title = "真页面"
+    height = 90
+
+
+def setup(ctx):
+    return [RealPage(ctx)]
+'''
+
+BAD = '''
+from pathlib import Path
+Path(__file__).with_suffix(".flag").write_text("imported", encoding="utf-8")
+
+
+def setup(ctx):
+    raise RuntimeError("setup 炸了")
+'''
+
+NO_SETUP = 'x = 1\n'
+
+OFF = '''
+from pathlib import Path
+Path(__file__).with_suffix(".flag").write_text("imported", encoding="utf-8")
+'''
+
+
+class Ctx:
+    def __init__(self):
+        self.log = []
+
+
+class PluginTests(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for o in (patch.dict(cfg.data, plugins={}), patch.object(cfg, "save")):
+            o.start()
+            self.addCleanup(o.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.builtin = Path(self._tmp.name) / "builtin"
+        self.external = Path(self._tmp.name) / "data_plugins"
+        self.builtin.mkdir()
+        self.ctx = Ctx()
+
+    def mgr(self):
+        return PluginManager(self.ctx, builtin_dir=self.builtin, external_dir=self.external)
+
+    @staticmethod
+    def _put(base: Path, name: str, src: str):
+        base.mkdir(parents=True, exist_ok=True)
+        (base / f"{name}.py").write_text(src, encoding="utf-8")
+
+    def _flag(self, base: Path, name: str) -> Path:
+        return base / f"{name}.flag"
+
+    # ------------------------------------------------------------ 基础
+    def test_empty_dirs_load_nothing(self):
+        self.assertEqual(self.mgr().load_enabled({"home"}), [])
+        self.assertEqual(self.mgr().list_all(), [])
+
+    def test_enabled_plugin_loads_pages_and_gets_ctx(self):
+        self._put(self.builtin, "hello", GOOD)
+        mgr = self.mgr()
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        pages = mgr.load_enabled({"home", "msg"})
+        self.assertEqual([p.key for p in pages], ["hello", "hello2"])
+        self.assertEqual(self.ctx.log, ["setup:hello"])
+        self.assertTrue(self._flag(self.builtin, "hello").exists())
+        info = mgr.list_all()
+        self.assertEqual(len(info), 1)
+        self.assertEqual(info[0]["title"], "你好")
+        self.assertEqual(info[0]["description"], "测试插件")
+        self.assertTrue(info[0]["builtin"] and info[0]["loaded"] and info[0]["enabled"])
+
+    def test_disabled_plugin_never_imports(self):
+        self._put(self.builtin, "hello", GOOD)
+        self._put(self.builtin, "quiet", OFF)
+        pages = self.mgr().load_enabled({"home"})          # enabled 为空
+        self.assertEqual(pages, [])
+        self.assertFalse(self._flag(self.builtin, "hello").exists())
+        self.assertFalse(self._flag(self.builtin, "quiet").exists())
+        # 只启用 hello 时，quiet 依旧一个字节都不执行
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        self.mgr().load_enabled({"home"})
+        self.assertFalse(self._flag(self.builtin, "quiet").exists())
+
+    # ------------------------------------------------------------ 错误隔离
+    def test_setup_failure_does_not_poison_others(self):
+        self._put(self.builtin, "bad", BAD)
+        self._put(self.builtin, "hello", GOOD)
+        cfg.data["plugins"] = {"enabled": ["bad", "hello"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["hello", "hello2"])
+        self.assertTrue(self._flag(self.builtin, "bad").exists())      # import 到了
+        self.assertFalse(hasattr(self.ctx, "bad"))                     # setup 失败被吞
+
+    def test_plugin_without_setup_is_skipped(self):
+        self._put(self.builtin, "nos", NO_SETUP)
+        cfg.data["plugins"] = {"enabled": ["nos"]}
+        self.assertEqual(self.mgr().load_enabled({"home"}), [])
+
+    def test_key_collision_drops_page_not_plugin(self):
+        # hello 与原生页撞 key：该页丢弃，hello2 照常进
+        self._put(self.builtin, "hello", GOOD)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        pages = self.mgr().load_enabled({"home", "hello"})
+        self.assertEqual([p.key for p in pages], ["hello2"])
+        # 两个插件互撞（一次 load_enabled 内先来后到）：discover 按名排序，
+        # copy 排在 hello 前面先占住 hello/hello2，hello 的两页全被丢 —— 最终只留一份
+        self._put(self.builtin, "copy", GOOD.replace('name = "hello"', 'name = "copy"'))
+        cfg.data["plugins"] = {"enabled": ["hello", "copy"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["hello", "hello2"])
+        self.assertTrue(self._flag(self.builtin, "hello").exists())   # 两个都 import 了
+        self.assertTrue(self._flag(self.builtin, "copy").exists())
+
+    def test_external_loses_to_builtin_on_same_name(self):
+        self._put(self.builtin, "hello", GOOD)
+        self.external.mkdir(parents=True)
+        (self.external / "hello.py").write_text(GOOD.replace('"你好"', '"外部"'), encoding="utf-8")
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        mgr = self.mgr()
+        mgr.load_enabled({"home"})
+        info = mgr.list_all()
+        self.assertEqual(len(info), 1)                  # 同名只出现一次
+        self.assertEqual(info[0]["title"], "你好")      # 内置胜出
+
+    # ------------------------------------------------------------ 与真 Page 的集成
+    def test_real_page_subclass_passes(self):
+        self._put(self.builtin, "real", REAL_PAGE)
+        cfg.data["plugins"] = {"enabled": ["real"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual(len(pages), 1)
+        self.assertIsInstance(pages[0], Page)
+        self.assertIs(pages[0].ctx, self.ctx)
+
+    # ------------------------------------------------------------ 配置
+    def test_set_enabled_toggles_membership(self):
+        mgr = self.mgr()
+        mgr.set_enabled("hello", True)
+        self.assertEqual(cfg.data["plugins"]["enabled"], ["hello"])
+        mgr.set_enabled("hello2", True)
+        mgr.set_enabled("hello", False)
+        self.assertEqual(cfg.data["plugins"]["enabled"], ["hello2"])
+        mgr.set_enabled("hello2", False)                # 关到空
+        self.assertEqual(cfg.data["plugins"]["enabled"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

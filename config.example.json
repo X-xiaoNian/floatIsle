@@ -239,5 +239,8 @@
       "name": "文件资源管理器",
       "path": "C:/Windows/explorer.exe"
     }
-  ]
+  ],
+  "plugins": {
+    "enabled": []
+  }
 }
