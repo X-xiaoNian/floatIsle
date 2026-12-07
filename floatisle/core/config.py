@@ -199,6 +199,9 @@ DEFAULTS: dict = {
         "enabled": ["claude", "dsh"],  # 要扫哪些本地 Agent；空列表 = 不探测任何目录
         "refresh_s": 60,               # 进页自动刷新的节流秒数；0 = 只手动刷新，负数按 60
         "max_sessions": 60,            # 列表最多渲染多少条（已按「运行中优先 + 最近活动」排序）
+        "watch_enabled": True,         # 守望：会话说完一轮 / 读取失败时主动气泡提醒（docs/agent-watch/README.md）
+        "watch_interval_s": 60,        # 守望轮询间隔（秒），下限 30；首轮只建基线不发提醒
+        "watch_running_window_s": 120, # Claude 计入收起态脉搏数字的「最近活跃」窗口（秒）
     },
     "launcher": [
         {"name": "文件资源管理器", "path": "C:/Windows/explorer.exe"},

@@ -224,7 +224,10 @@
       "dsh"
     ],
     "refresh_s": 60,
-    "max_sessions": 60
+    "max_sessions": 60,
+    "watch_enabled": true,
+    "watch_interval_s": 60,
+    "watch_running_window_s": 120
   },
   "launcher": [
     {

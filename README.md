@@ -135,7 +135,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 | `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒） |
 | `mail.imap` | 多邮箱账户 |
 | `feishu.*` | 飞书开放平台配置 |
-| `agent.enabled` / `refresh_s` | Agent 扫描范围与刷新间隔 |
+| `agent.enabled` / `refresh_s` / `watch_*` | Agent 扫描范围、刷新间隔、守望提醒（会话说完 / 读取失败时气泡） |
 | `launcher` | 主页启动器列表 |
 
 完整模板见 [config.example.json](config.example.json)。

@@ -117,7 +117,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 415 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 427 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -242,6 +242,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/agent/model.py` | 134 | `AgentSession` / `AgentUsage` / 五种状态 / `fmt_tokens` / `total_of` / `provider_full_name` | — |
 | `services/agent/providers.py` | 629 | `ClaudeProvider`（`~/.claude/projects/*.jsonl`）与 `DshProvider`（`~/.dsh/storages/session_projcache/sessions/*.json`），只读、只 `scandir` 逐层 | 本地文件 |
 | `services/agent/service.py` | 209 | 两阶段扫描（后台 `probe` → 扇出 `scan`）、代次取消、按路径增量缓存 | 复用 `core/bg` 线程池 |
+| `services/agent/watch.py` | 180 | Agent 守望：`diff_rounds` 两轮对比出「说完/失败」事件、`running_count` 脉搏口径（Claude 用「最近活跃 + 最后一行 user」近似）、`AgentWatch` 定时拉取发信号 | 复用 `core/bg`，QTimer 主线程 |
 | `services/netease.py` · `lyrics.py` · `mailcheck.py` | 187 / 165 / 300 | 网易云日志、歌词、IMAP 未读（`mail.imap` 可同时配多个账户，逐账户记水位） | 本机日志 / LRCLIB / IMAP |
 
 ### 其它
@@ -249,7 +250,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 415 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 427 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -303,7 +304,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**415 个用例全过**（约 40 秒），`compileall` 返回 0。
+当前基线：**427 个用例全过**（约 36 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -328,6 +329,7 @@ cd D:\wisland-src
 | `test_msg_row_click.py` | 8 | 消息列表行的按下 / 点击 / 右键菜单命中（单行约束、跨行释放不误触、行外事件交还岛） |
 | `test_pages_extra.py` | 8 | 剪贴板搜索过滤、翻译历史筛选与回填、消息按来源筛选、截图画廊按时间排序 |
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
+| `test_agent_watch.py` | 12 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移 |
 
 **测试注意事项**：
 

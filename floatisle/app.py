@@ -639,6 +639,11 @@ def main():
         ctx.weather.refresh()
         if island.living is not None:
             apply_living_cfg(island.living)
+        try:
+            ctx.rest.reload()
+            ctx.agent_watch.reload()
+        except Exception:      # noqa: BLE001
+            pass
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
 
     ctx.reload_cfg = reload_cfg
@@ -813,39 +818,47 @@ def main():
     if cyc > 0:
         QtCore.QTimer(app, interval=cyc * 1000, timeout=auto_cycle).start()
 
-    # ---------------- 活岛：运行中的 Agent 数量（收起态脉搏数字） ----------------
-    from .services.agent.service import AgentService
-    from .services.agent.model import STATUS_ACTIVE
+    # ---------------- Agent 守望：会话说完/读取失败主动提醒 + 收起态脉搏数字 ----------------
+    from .services.agent.watch import AgentWatch
 
-    pulse_svc = AgentService()
+    watch = AgentWatch()
+    ctx.agent_watch = watch
+    agent_count_raw = [0]        # 守望扫出的原始计数；显示层再做 IDE 前台门控
 
-    def agent_count_done(result):
-        n = 0
-        try:
-            n = sum(1 for s in result.sessions() if s.status == STATUS_ACTIVE)
-        except Exception:      # noqa: BLE001
-            n = 0
+    def apply_agent_count():
+        # 门控只在显示层：守望每轮照常扫，「在跑」的判定不跟前台走（docs/agent-watch/README.md §1.4）
+        living = island.living
+        if island.expanded:
+            return               # 展开时收起态不可见，保持原值，收起后下一轮自然刷新
+        n = agent_count_raw[0] if (living is not None and living.enabled
+                                   and living.context == "ide") else 0
         if n != compact.agent_count:
             compact.agent_count = n
             island._kick()
 
-    def poll_agents():
-        living = island.living
-        if living is None or not living.enabled or living.context != "ide":
-            # 只在 IDE / 终端在前台时才扫：别的时候省掉整轮 IO
-            if compact.agent_count:
-                compact.agent_count = 0
-                island._kick()
-            return
-        if island.expanded:
-            return                        # 展开时收起态不可见，别白扫
-        try:
-            pulse_svc.refresh(agent_count_done)
-        except Exception:      # noqa: BLE001
-            pass
+    def on_agent_count(n):
+        agent_count_raw[0] = n
+        apply_agent_count()
 
-    agent_timer = QtCore.QTimer(app, interval=max(5, int(cfg.get("agent.refresh_s", 60) or 60)) * 1000,
-                                timeout=poll_agents)
+    def on_agent_event(kind, payload):
+        title = str(payload.get("title") or "Agent")
+        bits = []
+        if payload.get("tokens"):
+            bits.append(f"token {payload['tokens']}")
+        if payload.get("detail"):
+            bits.append(str(payload["detail"]))
+        if kind == "error":
+            text = f"{title} 读取失败"
+            sub = "；".join(bits) or "下一轮自动重试"
+        else:
+            text = f"{title} · 说完了"
+            sub = "；".join(bits)
+        island.activity({"glyph": _G().PULSE, "title": text, "sub": sub}, 6.0)
+        if island.living is not None:
+            island.living.bump()
+
+    watch.event.connect(on_agent_event)
+    watch.counted.connect(on_agent_count)
 
     def sync_debug(*_a):
         living = island.living
@@ -856,7 +869,7 @@ def main():
             compact.debug_text = text
             island._kick()
     if island.living is not None:
-        island.living.context_changed.connect(lambda _k: poll_agents())
+        island.living.context_changed.connect(lambda _k: apply_agent_count())
         island.living.context_changed.connect(sync_debug)
         island.living.mode_changed.connect(sync_debug)
 
@@ -890,7 +903,7 @@ def main():
     if "stock" in island.nav.keys():
         ctx.stocks.start()
     fs_timer.start()
-    agent_timer.start()
+    watch.reload()
     ctx.rest.start()
     if island.living is not None:
         island.living.set_own_hwnd(int(island.winId()))
@@ -904,10 +917,9 @@ def main():
         except Exception as e:  # noqa: BLE001
             crash.warn(f"停止休息教练失败：{e}")
         try:
-            agent_timer.stop()
-            pulse_svc.close()
+            watch.close()
         except Exception as e:  # noqa: BLE001
-            crash.warn(f"停止 Agent 计数失败：{e}")
+            crash.warn(f"停止 Agent 守望失败：{e}")
         try:
             if island.living is not None:
                 island.living.watcher.stop()

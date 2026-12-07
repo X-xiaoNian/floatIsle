@@ -1068,7 +1068,20 @@ class SettingsPage(Page):
         sync_feishu()
         self.ctx.feishu.state_changed.connect(lambda *_: sync_feishu())
 
-        return self._scroll(tr, w, mail, feishu)
+        # ---- Agent 守望 ----
+        def apply_watch(_=None):
+            aw = getattr(self.ctx, "agent_watch", None)
+            if aw is not None:
+                aw.reload()
+
+        agent_card = self._card(
+            "Agent",
+            Row("守望", self._switch("agent.watch_enabled", apply=apply_watch),
+                "会话说完一轮或读取失败时用气泡提醒；收起态显示的运行中数量也来自它"),
+            Row("扫描间隔", self._num("agent.watch_interval_s", 30, 3600, apply=apply_watch),
+                "秒，下限 30；首轮只记基线，不会把历史会话全弹一遍"))
+
+        return self._scroll(tr, w, mail, feishu, agent_card)
 
     def _test(self):
         self._flash.stop()

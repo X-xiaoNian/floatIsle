@@ -337,7 +337,11 @@ class ClaudeProvider(BaseProvider):
             message_count=count,
             usage=usage,
             on_disk=True,
-            metadata={"raw_id": session_id, "file_size": size, "source_path": path},
+            # last_kind / last_stop 是守望（docs/agent-watch/README.md）的判定输入：
+            # 最后一行是 user 还是 assistant、end_turn 还停在 tool_use。属内部诊断
+            # 字段，不上屏（model.py 的 metadata 约定）。
+            metadata={"raw_id": session_id, "file_size": size, "source_path": path,
+                      "last_kind": last_kind, "last_stop": last_stop},
         )
 
 

@@ -3,9 +3,21 @@
 **目的**：把 Agent 能力从「被动仪表盘」（要自己点开 Agent 页看）升级为「主动守望」——会话跑完、出异常、在等你的时候，岛用现有的气泡 / 鼓起 / 脉搏数字主动告诉你。
 **读者**：未来实现这个功能的 AI 或开发者。
 **约束**：复用 `services/agent/` 现有扫描与缓存，不改 Provider 的白名单边界与状态判定规则（`docs/agent-provider-architecture.md` §1.1 的 10 条修正意见继续生效）。
-**版本**：草案 v1（2026-12-07）
+**版本**：已完成 v1（2026-12-07）
 **位置**：`docs/agent-watch/README.md`
 **优先级**：第二个做（在 `docs/rest-coach/` 之后）。
+
+> **状态：一阶段已完成（2026-12-07）**。落地位置：`services/agent/watch.py`（`diff_rounds`
+> 纯函数 + `running_count` 脉搏口径 + `AgentWatch` 外壳）；Claude `_read_one` 的
+> `metadata` 已带 `last_kind` / `last_stop`（§1.3 v2 的前置，但「在等你」判定本身未做，
+> 见下）；`app.py` 里 `pulse_svc` / `agent_timer` 已被 `AgentWatch` 取代，事件接
+> `island.activity` 气泡 + `Living.bump()`；配置 `agent.watch_enabled` /
+> `watch_interval_s` / `watch_running_window_s` 三处同步；设置页「服务」组新增
+> 「Agent」卡；`tests/test_agent_watch.py` 12 例。
+> 与规范的偏差：① §1.2 的「该 Provider 整轮 ok=False」error 事件按 ok→坏转移发，
+> 基线轮就坏不提醒，恢复后再坏才报（比原文多一个防抖）；② §1.3 的「在等你确认」
+> （`last_stop == "tool_use"` 连续两轮）**尚未实现**，metadata 已备好，后续要开就补
+> `consume_round` 里的一个分支；③ §1.6 的「点气泡唤回终端」仍未做（本来就说暂不做）。
 
 ---
 
