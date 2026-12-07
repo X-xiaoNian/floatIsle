@@ -240,9 +240,16 @@ class ApplyDecisionTests(unittest.TestCase):
     def test_face_exception_isolated(self):
         face, living = _FakeFace(fail=True), _FakeLiving()
         self.assertFalse(apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face))
-        self.assertFalse(apply_decision(_dec(BEHAVIOR_CELEBRATE), face, living))
-        self.assertEqual(living.bumps, 1)                  # 鼓起在表情之前已发生
-        self.assertEqual(face.flashed, [])                 # 故障被吞，不外抛
+        self.assertTrue(apply_decision(_dec(BEHAVIOR_CELEBRATE), face, living))
+        self.assertEqual(living.bumps, 1)                  # face 坏，living 那半照常
+        self.assertEqual(face.flashed, [])                 # 表情故障被吞，不外抛
+
+    def test_living_exception_isolated(self):
+        """规范 §8：单适配器失败隔离该适配器，另一半照常。"""
+        face, living = _FakeFace(), _FakeLiving()
+        living.bump = lambda: (_ for _ in ()).throw(RuntimeError("鼓起故障"))
+        self.assertTrue(apply_decision(_dec(BEHAVIOR_CELEBRATE), face, living))
+        self.assertEqual(face.flashed, [("excited", 1.4)])  # living 坏，表情照演
 
     def test_no_face_no_living_is_quiet_noop(self):
         self.assertFalse(apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), None, None))
@@ -278,7 +285,8 @@ from types import SimpleNamespace                                    # noqa: E40
 from unittest.mock import patch                                      # noqa: E402
 
 from floatisle.core.config import cfg                                # noqa: E402
-from floatisle.ui.life_host import (GATE_NEAR_S, LifeHost)           # noqa: E402
+from floatisle.ui.life_host import (GATE_NEAR_S, GATE_NOTIFY_S,      # noqa: E402
+                                    LifeHost)
 
 
 class _Clock:
@@ -446,6 +454,27 @@ class LifeHostTests(unittest.TestCase):
         host.on_context("ide")
         self.assertEqual(self.face.flashed, [])
 
+    def test_none_payloads_are_safe(self):
+        """集成（规范 §8）：上游发空 payload 不许炸槽。"""
+        host = self._host()
+        host.on_notify(None)
+        host.on_mail(None)
+        host.on_stock_alert(None)
+        host.on_media(None)
+        host.on_agent("turn_done", None)
+        self.assertEqual(self.face.flashed, [("wink", 1.2), ("curious", 1.6)])
+
+    def test_strip_blocks_face_until_revealed(self):
+        """集成（规范 §9）：细边时表情不演，出细边后下一次照常（无排队回放）。"""
+        self.living._strip = True
+        host = self._host()
+        host.on_notify({"app": "a", "kind": "im"})
+        self.assertEqual(self.face.flashed, [])
+        self.clk.advance(GATE_NOTIFY_S + 1)
+        self.living._strip = False
+        host.on_notify({"app": "b", "kind": "im"})
+        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+
     # ---------------- 自主行为与诊断 ----------------
     def test_tick_dispatches_due_behaviors(self):
         host = self._host()
@@ -492,3 +521,22 @@ class LifeHostTests(unittest.TestCase):
         host.wire(ctx)
         host.close()
         self.assertEqual((host._wired, host._timer.isActive()), ([], False))
+
+
+class RealPipelineTests(unittest.TestCase):
+    """集成（规范 §9）：内核输出可被真 PetFace Adapter 消费（离屏全链路）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def test_notify_ends_as_wink_on_real_petface(self):
+        from floatisle.ui.compact import PetFace
+        p = patch.dict(cfg.data["island"]["living"], {"life": {"enabled": True}})
+        p.start()
+        self.addCleanup(p.stop)
+        pet = PetFace()
+        host = LifeHost(face=pet, clock=_Clock())
+        host.on_notify({"app": "微信", "kind": "im"})
+        self.assertEqual(pet.flash_mood, "wink")           # 事件 → 内核 → 真表情
+        self.assertGreater(pet.flash_until, 0.0)

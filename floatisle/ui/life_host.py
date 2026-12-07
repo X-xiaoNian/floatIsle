@@ -218,14 +218,18 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
     拒绝与隔离（规范 §7.3 / §8）：
     - `allow_face=False`（细边 / 收起不可见）时跳过表情，celebrate 仍可鼓起
       （岛体动画不依赖形象可见）；
-    - face / living 抛异常只让本次决策落空，不外抛——单适配器失效不影响内核。
+    - living 与 face 各自独立 try：任一适配器抛异常只让「自己这一半」落空，
+      另一半照常执行——单适配器失效不影响另一适配器（规范 §8）。
     """
-    try:
-        acted = False
-        if dec.kind == BEHAVIOR_CELEBRATE and living is not None:
+    acted = False
+    if dec.kind == BEHAVIOR_CELEBRATE and living is not None:
+        try:
             living.bump()
             acted = True
-        if allow_face and face is not None:
+        except Exception:                            # noqa: BLE001 — 鼓起失败不拖累表情
+            pass
+    if allow_face and face is not None:
+        try:
             if dec.kind == BEHAVIOR_IDLE_VARIATION:
                 face.flash(pick_idle_mood(face, rng), IDLE_FACE_S)
                 acted = True
@@ -234,9 +238,9 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
                 if mapping is not None:
                     face.flash(mapping[0], mapping[1])
                     acted = True
-        return acted
-    except Exception:                               # noqa: BLE001
-        return False
+        except Exception:                            # noqa: BLE001 — 表情失败不影响岛体
+            pass
+    return acted
 
 
 class LifeHost(QtCore.QObject):
@@ -326,6 +330,7 @@ class LifeHost(QtCore.QObject):
 
     # -------------------------------------------------- 事件槽（全部先过开关与合并窗）
     def on_notify(self, payload: dict):
+        payload = payload or {}
         if not self.enabled() or payload.get("silent"):
             return                          # silent 是去重替换，不是新事实
         if str(payload.get("kind") or "") == "mail":
@@ -334,18 +339,21 @@ class LifeHost(QtCore.QObject):
                         evt_notify(payload, self._next_id(), self._now()))
 
     def on_mail(self, payload: dict):
+        payload = payload or {}
         if not self.enabled():
             return
         self._feed_gate("mail", GATE_MAIL_S,
                         evt_mail(payload, self._next_id(), self._now()))
 
     def on_stock_alert(self, payload: dict):
+        payload = payload or {}
         if not self.enabled():
             return
         self._feed_gate("stock", GATE_STOCK_S,
                         evt_stock_alert(payload, self._next_id(), self._now()))
 
     def on_media(self, payload: dict):
+        payload = payload or {}
         if not self.enabled():
             return
         evt = evt_media_track(self._track_key, payload, self._next_id(), self._now())
@@ -354,6 +362,7 @@ class LifeHost(QtCore.QObject):
             self._feed_gate("media", GATE_MEDIA_S, evt)
 
     def on_agent(self, kind: str, payload: dict):
+        payload = payload or {}
         if not self.enabled():
             return
         self._feed_gate("agent", GATE_AGENT_S,
