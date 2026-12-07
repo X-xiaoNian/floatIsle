@@ -136,6 +136,7 @@ def setup(ctx):
 | 全屏看视频 / 开会 | 压成 4 px 细边、半透明 |
 | 来新消息 | 胶囊鼓起一下再回弹 |
 | 连续工作 50 分钟 | 气泡 + 小形象伸懒腰 / 打哈欠，提醒起来走走；离开 5 分钟自动重新计时（设置里可关） |
+| 「生命感」开着时 | 通知、新邮件、切歌、Agent 说完、吞噬成功、光标靠近等事件喂给本地内核，小形象偶尔眨眼回应、探头好奇、兴奋或打哈欠（低频克制，默认关） |
 
 关掉总开关后立刻回到原来的样子。
 
@@ -151,7 +152,7 @@ def setup(ctx):
 | --- | --- |
 | `translate.provider` / `api_key` / `youdao.*` | 翻译服务商与密钥 |
 | `hotkeys.*` | 全局热键 |
-| `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒） |
+| `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒、`living.life.enabled` 生命感，默认关） |
 | `mail.imap` | 多邮箱账户 |
 | `feishu.*` / `feishu.calendar.*` | 飞书开放平台配置、日历条（需日历只读权限 + 重新授权） |
 | `agent.enabled` / `refresh_s` / `watch_*` | Agent 扫描范围、刷新间隔、守望提醒（会话说完 / 读取失败时气泡） |

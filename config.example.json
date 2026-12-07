@@ -34,6 +34,9 @@
         "work_min": 50,
         "afk_reset_min": 5,
         "snooze_min": 10
+      },
+      "life": {
+        "enabled": false
       }
     }
   },

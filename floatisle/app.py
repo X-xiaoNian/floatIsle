@@ -334,6 +334,13 @@ def main():
 
     ctx.rest = RestCoach(living=island.living, face=compact.pet, island=island)
 
+    # ---------------- 生命感：LifeCore 内核的宿主（事实 → 情绪 → 表情小变化） ----------------
+    # 默认关（island.living.life.enabled）；开关与说明见设置页「活岛效果」卡。
+    from .ui.life_host import LifeHost
+
+    ctx.life_host = LifeHost(living=island.living, face=compact.pet,
+                             home_face=P["home"].pet.face, island=island)
+
     # ---------------- 可吞噬（阶段 B）：被吞的东西就地摊在胶囊上 ----------------
     from .ui.absorb import Absorb
 
@@ -664,6 +671,7 @@ def main():
         try:
             ctx.rest.reload()
             ctx.agent_watch.reload()
+            ctx.life_host.reload()
         except Exception:      # noqa: BLE001
             pass
         island.activity({"glyph": G.CHECK, "title": "配置已重新加载"}, 1.8)
@@ -895,6 +903,12 @@ def main():
         island.living.context_changed.connect(sync_debug)
         island.living.mode_changed.connect(sync_debug)
 
+    # 生命感接线要等 agent_watch 建好（wire 还接 notify / mailcheck / stocks /
+    # media / absorb / living.context_changed，六路一次接齐）
+    ctx.life_host.wire(ctx)
+    compact.pet.on_near = ctx.life_host.on_near
+    P["home"].pet.face.on_near = ctx.life_host.on_near
+
     # ---------------- 全屏时隐藏 ----------------
     def check_fullscreen():
         # 活岛形态记忆开着时，「全屏」处理成压成 4px 细边（规范阶段 A），不是整块藏起来。
@@ -927,6 +941,7 @@ def main():
     fs_timer.start()
     watch.reload()
     ctx.rest.start()
+    ctx.life_host.start()
     if island.living is not None:
         island.living.set_own_hwnd(int(island.winId()))
         sync_debug()
@@ -942,6 +957,10 @@ def main():
             watch.close()
         except Exception as e:  # noqa: BLE001
             crash.warn(f"停止 Agent 守望失败：{e}")
+        try:
+            ctx.life_host.close()
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"停止生命感宿主失败：{e}")
         try:
             if island.living is not None:
                 island.living.watcher.stop()

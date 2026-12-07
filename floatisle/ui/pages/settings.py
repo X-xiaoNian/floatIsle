@@ -861,6 +861,9 @@ class SettingsPage(Page):
             rest = getattr(self.ctx, "rest", None)
             if rest is not None:
                 rest.reload()
+            host = getattr(self.ctx, "life_host", None)
+            if host is not None:
+                host.reload()
             if self.island:
                 self.island.update()
 
@@ -876,6 +879,8 @@ class SettingsPage(Page):
                 "拖进来的文字 / 图片 / 快捷方式会被「吃掉」并转成对应动作"),
             Row("休息提醒", self._switch("island.living.rest.enabled", apply),
                 "连续工作 50 分钟后用气泡和小形象表情提醒起来走走（离开 5 分钟自动重新计时）"),
+            Row("生命感", self._switch("island.living.life.enabled", apply),
+                "通知、邮件、切歌、Agent 完成等事件喂给本地内核，偶尔眨眼、好奇、打哈欠（默认关）"),
             Row("调试角标", self._switch("island.living.debug", apply),
                 "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察"))
 

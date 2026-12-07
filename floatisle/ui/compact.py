@@ -10,6 +10,7 @@ import time
 
 from PySide6 import QtCore, QtGui
 
+from ..core import crash
 from .anim import clamp, ease_out
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from .widgets import rounded_pixmap
@@ -76,6 +77,7 @@ class PetFace:
         self.surprise_until = 0.0
         self.flash_mood = ""            # 瞬态表情（吞噬 / 吐出），由活岛触发
         self.flash_until = 0.0
+        self.on_near = None             # 鼠标刚靠近时的回调（生命感 LifeHost 挂它喂内核）
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
@@ -120,6 +122,11 @@ class PetFace:
         self._t = now
         if near and not self._near:
             self._pick()                       # 鼠标刚靠近：随机换表情
+            if self.on_near is not None:       # 生命感：靠近也是用户在场的证据
+                try:
+                    self.on_near()
+                except Exception:              # noqa: BLE001 — 回调坏不能拖垮绘制
+                    crash.warn("PetFace on_near 回调异常")
         elif not near and self._near:
             self.mood = "default"
         self._near = near
