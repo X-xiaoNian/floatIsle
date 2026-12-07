@@ -12,24 +12,25 @@
 > `FeishuService.ensure_token()`，后者已由 `_ensure_token` 转公开，另加了 `has_token()`）；
 > `ui/compact.py` 的 `next_event` + `W_CAL` chip + `_paint_event`（会前 5 分钟倒计时染
 > `theme.accent()`）；`app.py` 装配（`ctx.feishu_calendar`，进 start/stop 循环）；
-> 设置页「飞书」卡新增「日历条」「会前提醒」两行；`tests/test_feishu_calendar.py` 11 例；
+> 设置页「飞书」卡新增「日历条」「会前提醒」两行；`tests/test_feishu_calendar.py` 13 例；
 > 探针 `scratch/probe_feishu_calendar.py`。
 >
-> **已实测（2026-12-07，无 scope 令牌探路由）**：API 命名空间是 `/calendar/v4/`
-> （`calendar/calendar/v4` 与 `calendar/v1` 均为 404）；主日历端点 `GET /calendar/v4/calendars/primary`
-> 存在且缺权限时返回 JSON `code=99991679`，报错正文给出了合法 scope 列表——
-> **`calendar:calendar:readonly` 确认有效**（`feishu.CALENDAR_SCENES` 已按它写死）。
-> 事件列表 `/calendars/:id/events` 的响应字段形态仍按公开文档写的（`_parse_event` 对
-> 意外形态丢条不炸），授权后跑探针回填。
+> **已实测（2026-12-07 真账号，探针全链路跑通）**：API 命名空间 `/calendar/v4/`
+> （`calendar/calendar/v4` 与 `calendar/v1` 均为 404）；`GET /calendar/v4/calendars/primary`
+> 的 **`calendar_id` 直接挂在 `data` 上**（不是 `items[0]` 也不是 `calendar` 包裹，
+> 服务代码已按真实结构改）；events 的 `start_time`/`end_time` 参数要 **Unix 秒字符串**
+> （传 ISO 串报 `190014 invalid request parameters`）。scope 流程验证通过：
+> 控制台加 `calendar:calendar:readonly` → 设置页开「日历条」→ 重新授权 → HTTP 200 code 0。
+> **事件对象的字段形态仍未验证**（测试账号日历 ±30 天没有任何日程）——`_parse_event`
+> 按公开文档写的（`start_time: {datetime, timezone}`），对意外形态丢条不炸；
+> 在飞书里随手建一场测试会议再跑探针即可确认。
 >
 > **与规范的偏差**：① 会前提醒做成 `remind` 信号（服务内 5 秒粒度检查，每事件只发
 > 一次），`ahead_min=0` 语义定为「只显示不提醒」；② 主日历不再「列全量筛 primary」，
-> 直接走 primary 端点（响应包裹形态 items[0] / calendar 两种都认）；③ 消息通道的
+> 直接走 primary 端点（响应形态已按实测收成单形 `data.calendar_id`）；③ 消息通道的
 > 授权链路零改动：日历 scope 只在 `feishu.calendar.enabled` 时追加进授权 URL。
 >
-> **用户侧还差两步**（代码无法代劳）：开放平台控制台给应用加「日历」只读权限
-> （`calendar:calendar:readonly`）→ 设置页飞书卡确认「日历条」开着 → 点「去授权」
-> 重新授权一次。之后探针跑一遍验证事件字段形态，真机看时钟视图出条目。
+> **用户侧两步已完成**（2026-12-07）：控制台权限 + 重新授权均已做完，令牌带日历 scope。
 
 ---
 
@@ -75,14 +76,16 @@ class FeishuCalendar(QtCore.QObject):
 - 构造时接收 `FeishuService` 引用（同 `Living` 接收 `WindowService` 的模式），令牌走
   `feishu.ensure_token()`。
 - `QtCore.QTimer` 每 `interval_s`（默认 300 s，日历不需要 20 s 级轮询）跑一轮：
-  1. 列日历：用户身份 `GET {API}/calendar/v1/calendars`，取 `primary=true` 的主日历
-     （v1 只看主日历，不遍历订阅的共享日历）；
-  2. 拉事件窗 `[now, now + 24 h]`：`GET {API}/calendar/v1/calendars/{calendar_id}/events`
-     （分页参数照 messages/search 的 `page_token` 模式处理）；
+  1. 主日历：用户身份 `GET {API}/calendar/v4/calendars/primary`，`calendar_id` 直接在
+     `data` 上（已实测，见顶部状态）；
+  2. 拉事件窗 `[now, now + 24 h]`：`GET {API}/calendar/v4/calendars/{calendar_id}/events`，
+     `start_time`/`end_time` 传 Unix 秒字符串（已实测；分页参数照 messages/search 的
+     `page_token` 模式处理）；
   3. 挑「现在还没结束的最早一场」作为下一场，发 `updated`。
-- API 路径与返回结构（`items[].start_time/end_time` 是 `{"date": ...}` 或
-  `{"datetime": ..., "timezone": ...}` 两种形态）**实现时以真实响应为准逐一核实**，
-  本文档只锁定交互与数据面，不锁定字段名——第一轮先用真账号探一次再写解析。
+- 返回结构（`items[].start_time/end_time` 是 `{"date": ...}` 或
+  `{"datetime": ..., "timezone": ...}` 两种形态）中，**请求参数与主日历结构已按真实
+  响应核实**；事件对象形态仍以文档为准写了 `_parse_event`，对意外形态丢条不炸，
+  拿到真实样本后回填。
 - 只取 `summary`（标题）与开始/结束时间；**不取**参会人、描述、附件（隐私最小化，
   与消息通道「只投正文摘要」的口径一致）。
 - 错误处理照 `_on_poll_error` 模式：权限错误 → `need_auth`；网络错误 → 状态栏报错、
@@ -128,7 +131,7 @@ class FeishuCalendar(QtCore.QObject):
 ## 4. 明确不做（Non-goals）
 
 - 不做日历页、月视图、事件详情、创建 / 改期（岛只做「下一件事」一件事）。
-- 不读共享日历 / 订阅日历（v1 只看主日历；同事的日程不是你的日程）。
+- 不读共享日历 / 订阅日历（只看主日历；同事的日程不是你的日程）。
 - 不做全天事件的常驻显示（全天事件不是「倒计时」语义，跳过）。
 - 不取参会人 / 描述 / 附件。
 - 不为日历做第二条授权通道（复用 `FeishuService` 的令牌与回调服务器）。

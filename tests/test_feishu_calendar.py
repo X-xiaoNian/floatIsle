@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """飞书日历条（services/feishu_calendar.py）的解析、选场与提醒测试。
 
-网络不经手：事件解析 `_parse_event`、选场 `pick_next` 直接测；
+网络不经手：事件解析 `_parse_event`、选场 `pick_next`、主日历 id 提取 `_primary_id` 直接测；
 `FeishuCalendar` 测 reload 的开关行为、`_on_fetch` 的选场发布与会前提醒的一次性
-（时钟经 `now_fn` 注入）。响应样例按开放平台公开文档的形态手写，
-真实响应拿到后若字段有出入，以探针结果回填并改这里的样例。
+（时钟经 `now_fn` 注入）。事件样例按开放平台公开文档的形态手写（真实事件样本还没拿到）；
+主日历与时间窗参数已用探针实测（2026-12-07）：calendar_id 直接在 data 上，
+events 的 start_time/end_time 是 Unix 秒。
 """
 import os
 import unittest
@@ -16,7 +17,7 @@ from PySide6 import QtWidgets
 
 from floatisle.core.config import cfg
 from floatisle.services.feishu import STATE_NEED_AUTH, STATE_OFF
-from floatisle.services.feishu_calendar import FeishuCalendar, _parse_event, pick_next
+from floatisle.services.feishu_calendar import FeishuCalendar, _parse_event, _primary_id, pick_next
 
 # 一场 14:30-15:00（北京时间）的会议，epoch = 当天 06:30 / 07:00 UTC
 EV_OK = {
@@ -72,6 +73,24 @@ class PickTests(unittest.TestCase):
     def test_none_when_all_ended(self):
         evs = [{"id": "x", "title": "x", "start": NOW - 100, "end": NOW - 1}]
         self.assertIsNone(pick_next(evs, NOW))
+
+
+class PrimaryIdTests(unittest.TestCase):
+    """/calendars/primary 的真实形态（2026-12-07 探针实测）：calendar_id 直接在 data 上。"""
+
+    REAL = {
+        "calendar_id": "feishu.cn_xxx@group.calendar.feishu.cn",
+        "type": "primary", "role": "owner", "color": -11034625,
+    }
+
+    def test_real_shape(self):
+        self.assertEqual(_primary_id(self.REAL), "feishu.cn_xxx@group.calendar.feishu.cn")
+
+    def test_missing_or_bad(self):
+        self.assertEqual(_primary_id({}), "")
+        self.assertEqual(_primary_id(None), "")
+        self.assertEqual(_primary_id("不是字典"), "")
+        self.assertEqual(_primary_id({"calendar_id": None}), "")
 
 
 class CalendarServiceTests(unittest.TestCase):

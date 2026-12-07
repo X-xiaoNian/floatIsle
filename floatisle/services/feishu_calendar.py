@@ -10,8 +10,8 @@ scope 签发的，拿不到日历数据；权限错误单独映射成 need_auth�
 每 interval_s（默认 300 s，下限 60）一轮：
 
     ensure_token()
-    → GET /calendar/v1/calendars                取 primary=true 的主日历
-    → GET /calendar/v1/calendars/:id/events     时间窗 [now, now + 24h]
+    → GET /calendar/v4/calendars/primary           取主日历（calendar_id 直接在 data 上）
+    → GET /calendar/v4/calendars/:id/events        时间窗 [now, now + 24h]，参数是 Unix 秒
     → 选「现在还没结束的最早一场」→ updated 信号
 
 事件只取 summary 与起止时间（隐私最小化，与消息通道「只投正文摘要」同一口径）；
@@ -33,11 +33,12 @@ from PySide6 import QtCore
 from floatisle.core import crash
 from floatisle.core.bg import run_bg
 from floatisle.core.config import cfg
-from .feishu import API, STATE_ERROR, STATE_NEED_AUTH, STATE_OFF, STATE_OK, _iso
+from .feishu import API, STATE_ERROR, STATE_NEED_AUTH, STATE_OFF, STATE_OK
 
-# 路径经 2026-12-07 实测（无 scope 令牌探路由：无效路径回纯文本 404，有效路径回
-# JSON 99991679 缺权限）：日历 API 的命名空间是 /calendar/v4/（不是 calendar/calendar/v4），
-# 且有现成的主日历端点，不用列全量再筛 primary。
+# 路径与形态经 2026-12-07 真账号实测（探针 scratch/probe_feishu_calendar.py）：
+# 命名空间 /calendar/v4/；主日历端点 /calendars/primary 的 calendar_id **直接挂在 data 上**
+# （不是 items[0] 也不是 calendar 包裹）；events 的 start_time / end_time 要 Unix 秒字符串，
+# 传 ISO 串报 190014 invalid request parameters。
 CAL4 = f"{API}/calendar/v4"
 EVENTS_WINDOW_S = 86400        # 一轮最多往前看 24 小时
 PAGE_MAX = 3                   # 事件翻页上限（50 条/页，个人日历足够）
@@ -62,6 +63,13 @@ def _dt(raw, tz) -> float | None:
         except Exception:      # noqa: BLE001  # zoneinfo 库缺失 / 未知时区名都走这里
             t = t.replace(tzinfo=timezone(timedelta(hours=8)))
     return t.timestamp()
+
+
+def _primary_id(data) -> str:
+    """/calendars/primary 响应里的主日历 id。实测（2026-12-07）calendar_id 直接在 data 上。"""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("calendar_id") or "")
 
 
 def _parse_event(ev) -> dict | None:
@@ -206,17 +214,16 @@ class FeishuCalendar(QtCore.QObject):
             if d.get("code") != 0:
                 raise CalendarError(d.get("code"), d.get("msg") or "查主日历失败")
             data = d.get("data") or {}
-            # 响应形态未经真账号验证：items[0] 与 calendar 两种包裹都认
-            items = data.get("items") or []
-            one = items[0] if items else (data.get("calendar") or {})
-            primary = str(one.get("calendar_id") or "")
+            primary = _primary_id(data)
             if not primary:
+                crash.warn(f"飞书日历：主日历响应里没有 calendar_id，data 键：{sorted(data)}")
                 return {"events": [], "until": now}
 
             events: list[dict] = []
             page_token = ""
             for _ in range(PAGE_MAX):
-                params = {"start_time": _iso(now), "end_time": _iso(now + EVENTS_WINDOW_S),
+                # events 的时间窗是 Unix 秒字符串（实测传 ISO 串报 190014）
+                params = {"start_time": str(int(now)), "end_time": str(int(now + EVENTS_WINDOW_S)),
                           "page_size": 50}
                 if page_token:
                     params["page_token"] = page_token
