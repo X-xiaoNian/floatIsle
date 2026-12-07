@@ -423,6 +423,15 @@ class LifeHostTests(unittest.TestCase):
         host.on_media({"title": "三", "artist": "人"})
         self.assertEqual(len(self.face.flashed), 2)
 
+    def test_pause_keeps_track_identity(self):
+        host = self._host()
+        host.on_media({"title": "歌", "artist": "人"})
+        self.assertEqual(len(self.face.flashed), 1)
+        host.on_media({"playing": False, "artist": "人"})  # 暂停：没有在播事实
+        self.clk.advance(31)
+        host.on_media({"title": "歌", "artist": "人"})     # 恢复同曲：不是切歌
+        self.assertEqual(len(self.face.flashed), 1)
+
     def test_agent_turn_done_curious_unknown_noop(self):
         host = self._host()
         host.on_agent("session_started", {})

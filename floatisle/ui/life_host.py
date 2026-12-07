@@ -356,8 +356,10 @@ class LifeHost(QtCore.QObject):
         payload = payload or {}
         if not self.enabled():
             return
+        key = media_key(payload)
         evt = evt_media_track(self._track_key, payload, self._next_id(), self._now())
-        self._track_key = media_key(payload)   # 无论喂不喂，曲目身份都要推进
+        if key is not None:
+            self._track_key = key   # 暂停（无 title）不清曲目身份：恢复同曲不算切歌
         if evt is not None:
             self._feed_gate("media", GATE_MEDIA_S, evt)
 
