@@ -1,0 +1,130 @@
+# 飞书日历条（Feishu Calendar Strip）
+
+**目的**：收起态时钟视图常驻显示「下一场会议 · 倒计时」，会前 5 分钟岛鼓一下——把岛变成工作机上「不用打开飞书也知道下一件事」的环境伙伴。
+**读者**：未来实现这个功能的 AI 或开发者。
+**约束**：复用 `services/feishu.py` 已有的 OAuth 令牌体系与轮询骨架；不引入新的授权流程、不新增页面。
+**版本**：草案 v1（2026-12-07）
+**位置**：`docs/feishu-calendar/README.md`
+**优先级**：第三个做（在 `docs/agent-watch/` 之后）。默认关（`enabled: false`），工作机按需打开。
+
+---
+
+## 0. 现状与复用点（已核实）
+
+| 能力 | 复用点 | 位置 | 说明 |
+|------|--------|------|------|
+| OAuth 令牌 | `FeishuService` 的授权页回跳、`_adopt()`、`_ensure_token()`（access_token 2 h + refresh_token 30 天一次性，落 `data/feishu_token.json`） | `services/feishu.py` | **令牌体系完全复用**，日历不加第二套授权 |
+| 轮询骨架 | `_tick()` → `run_bg(_poll, on_done=...)` + `_busy` 防重入 + `_set_state` | `services/feishu.py` | 照这个模式写日历轮询 |
+| 状态上报 | `state_changed(state, note)` 信号 | `services/feishu.py` | 日历服务发自己的状态，设置页同一处展示 |
+| 收起态时钟视图 | `_paint_idle()` + `size_hint()` 默认分支（`w = 150 + (64 if self.weather else 0) + ...`） | `ui/compact.py` | 日历条与天气 chip 同列，同样按有无内容撑宽度 |
+| 会前提醒 | `Living.bump()` | `ui/living.py` | 直接调，不新做动画 |
+| 配置热生效 | `rearm()` 模式 | `services/feishu.py` | 设置改完重新起表 |
+
+**新增内容**：`services/feishu_calendar.py` 一个文件 + `FeishuService` 上一个小重构
+（`_ensure_token` 更名为公开的 `ensure_token`，内部两处调用同步改——跨服务借用令牌不该调私有方法）。
+
+## 1. ⚠️ 授权变更：加 scope 必须重新授权
+
+现有 `SCENES` 列表只有 IM 相关权限。日历需要追加**用户身份只读** scope，具体权限串
+**以飞书开放平台「权限管理」页实测为准**（本文不臆造，实现时先在控制台查到准确串再写进
+`SCENES`，命名风格与现有 `search:message` / `im:message:readonly` 同族）。
+
+关键事实：`refresh_token` 是按已授权 scope 签发的。**给 `SCENES` 加了新 scope 之后，老令牌
+（包括还没过期的 refresh_token）拿不到日历数据**——用户必须在设置页重新点一次「去授权」。
+处理方式：
+
+1. 日历服务首次拉取收到权限类错误（HTTP 403 / 飞书 code 非零且文案含权限字样）时，
+   `state_changed("need_auth", "日历需要重新授权")`，消息通道**不受影响**（老令牌还能刷新，
+   只是 scope 不含日历）；
+2. 设置页「飞书」组的说明文字补一句「改过日历开关后需重新授权一次」。
+
+## 2. 设计
+
+### 2.1 服务：`services/feishu_calendar.py`
+
+```python
+class FeishuCalendar(QtCore.QObject):
+    updated = QtCore.Signal(dict)          # 下一场会议（None 字段表示没有）
+    state_changed = QtCore.Signal(str, str)
+```
+
+- 构造时接收 `FeishuService` 引用（同 `Living` 接收 `WindowService` 的模式），令牌走
+  `feishu.ensure_token()`。
+- `QtCore.QTimer` 每 `interval_s`（默认 300 s，日历不需要 20 s 级轮询）跑一轮：
+  1. 列日历：用户身份 `GET {API}/calendar/v1/calendars`，取 `primary=true` 的主日历
+     （v1 只看主日历，不遍历订阅的共享日历）；
+  2. 拉事件窗 `[now, now + 24 h]`：`GET {API}/calendar/v1/calendars/{calendar_id}/events`
+     （分页参数照 messages/search 的 `page_token` 模式处理）；
+  3. 挑「现在还没结束的最早一场」作为下一场，发 `updated`。
+- API 路径与返回结构（`items[].start_time/end_time` 是 `{"date": ...}` 或
+  `{"datetime": ..., "timezone": ...}` 两种形态）**实现时以真实响应为准逐一核实**，
+  本文档只锁定交互与数据面，不锁定字段名——第一轮先用真账号探一次再写解析。
+- 只取 `summary`（标题）与开始/结束时间；**不取**参会人、描述、附件（隐私最小化，
+  与消息通道「只投正文摘要」的口径一致）。
+- 错误处理照 `_on_poll_error` 模式：权限错误 → `need_auth`；网络错误 → 状态栏报错、
+  不推时间水位、下一轮重试。
+
+### 2.2 界面：收起态时钟视图加一截
+
+- `CompactView` 加 `next_event: dict | None`；`size_hint()` 默认分支里
+  有会议时比照天气 chip 撑宽（预留 `+ (96 if self.next_event else 0)` 量级，实际以字体量宽为准）。
+- `_paint_idle()` 里在天气 chip 旁边画：「`14:30 评审` · `25 分`」（开始时间 + 倒计时，
+  倒计时每分钟随钟面刷新）；已开始的会议显示「进行中」直到结束时间。
+- **会前提醒**：进入 `ahead_min` 窗口且本事件未提醒过 → `Living.bump()` 一次 + 该事件标记已提醒
+  （内存标记即可，不落盘；重复提醒靠「每事件一个已提醒位」防）。
+- 事件过期（结束 10 min 后）从显示里消失，等下一轮拉取自然更新。
+
+### 2.3 状态机交互
+
+- `feishu.enabled=false` 或未授权 → 日历服务不启动（`start()` 里直接 `off`）。
+- 消息通道与日历通道**互不阻塞**：日历轮询失败不碰 `FeishuService._since` 水位，
+  各自独立的 `_busy` 与定时器。
+
+## 3. 配置键（必须同时改三处）
+
+```json
+"feishu": {
+  "calendar": {
+    "enabled": false,
+    "ahead_min": 5,
+    "interval_s": 300
+  }
+}
+```
+
+| 键 | 默认 | 含义 |
+|----|------|------|
+| `calendar.enabled` | `false` | 总开关；开且已授权才轮询 |
+| `calendar.ahead_min` | `5` | 会前几分钟鼓起提醒 |
+| `calendar.interval_s` | `300` | 拉取间隔，下限 60（配额友好） |
+
+新增键走深合并自动补默认，不需要升 `CONFIG_VERSION`。
+同步修改：`floatisle/core/config.py` 的 `DEFAULTS`、`config.example.json`、README 配置段。
+
+## 4. 明确不做（Non-goals）
+
+- 不做日历页、月视图、事件详情、创建 / 改期（岛只做「下一件事」一件事）。
+- 不读共享日历 / 订阅日历（v1 只看主日历；同事的日程不是你的日程）。
+- 不做全天事件的常驻显示（全天事件不是「倒计时」语义，跳过）。
+- 不取参会人 / 描述 / 附件。
+- 不为日历做第二条授权通道（复用 `FeishuService` 的令牌与回调服务器）。
+
+## 5. 测试与验收
+
+1. 质量门照跑。
+2. `tests/test_feishu_calendar.py`：事件列表 JSON（真实响应录样）→ 选「最早未结束」的规则、
+   跨 `datetime/date` 两种时间形态、全天事件跳过、已取消事件跳过；
+   `ahead_min` 窗口内提醒恰一次（注入时钟）；`enabled=false` 时不发任何请求（替身断言）。
+3. 手动验收：真账号建一场 10 分钟后的测试会议 → 时钟视图在一个拉取周期内出现条目；
+   到 `ahead_min` 岛鼓一次；会议开始显示「进行中」；结束后消失；
+   消息提醒通道在整个过程中不受影响；关开关后回到基线。
+
+## 6. 实现顺序
+
+1. `FeishuService.ensure_token` 更名（含内部调用点）。
+2. 用真账号 + 临时探针脚本（`scratch/`，用完删）实测日历 API 的 scope 串、路径与响应结构，
+   把结论回填本文 §2.1。
+3. `services/feishu_calendar.py`：轮询 + 选场 + `updated` 信号。
+4. `ui/compact.py`：`next_event` 字段、`size_hint`、`_paint_idle` 绘制、提醒标记。
+5. `app.py` 装配（放在 `ctx.feishu` 之后）、`shutdown()` 停表、设置页「飞书」组加三行。
+6. 配置三处同步 + `tests/test_feishu_calendar.py` + README / `docs/PROJECT.md`。
