@@ -182,7 +182,7 @@ D:\wisland-src\
 
 | 模块 | 职责 |
 | --- | --- |
-| `ui/theme.py` | `class G`（Segoe Fluent Icons 码位）、5 套配色 `PALETTES` + `THEME_NAMES`、字体 `ui_font` / `icon_font`、取色 API（`text` / `text2` / `text3` / `card` / `track` / `fill` / `accent` / `on_color` / `on_fg` / `qss_color` / `menu_qss`）、`KIND_COLORS` |
+| `ui/theme.py` | `class G`（Segoe Fluent Icons 码位）、8 套配色 `PALETTES` + 10 项 `THEME_NAMES`（含 auto/custom）、字体 `ui_font` / `icon_font`、取色 API（`text` / `text2` / `text3` / `card` / `track` / `fill` / `accent` / `on_color` / `on_fg` / `qss_color` / `menu_qss`）、`KIND_COLORS` |
 | `ui/widgets.py` | 全部自绘控件：`Hoverable IconButton PillButton Label Slider Tile Segmented Sparkline Card ScrollArea LineEdit TextEdit` + `hbox/vbox/rounded_pixmap/glyph_pixmap/fmt_bytes/fmt_time` |
 | `ui/island.py` | 主窗口：贴边与吸附、弹簧动画、`Backdrop` 组装、拖拽、命中测试、`paintEvent`、热键、页面栈、`locks` |
 | `ui/nav.py` | 展开态左侧导航栏（图标 + 徽标 + 长按拖动） |
