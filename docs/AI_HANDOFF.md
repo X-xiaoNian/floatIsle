@@ -68,7 +68,9 @@
 
 ## 5. 下一步唯一建议动作
 
-**G2.2 T0 已完成（2026-12-08，报告：`docs/tasks/G2.2-T0-inventory.md`）**。下一步：**确认报告 §5 缺口 D1/D2 的处置（D1 首版是否做紧急消息通道；D2 是否新增 `island.living.life.reduce_motion`），随后按任务书进入 T1 情绪到表现适配**。T1 落点已核实：只改 `ui/life_host.py` 的 `apply_decision`（读 `kernel.emotions` 副本 + Personality 调制候选/时长/幅度），PetFace/Living/内核不动；顺带统一 `app.on_notified` 的固定 `react("surprise")` 与 LifeHost flash 的双表情路径。
+**G2.2 进行中（分支 `feat/life-expression`）**：T0 盘点（`docs/tasks/G2.2-T0-inventory.md`）与 T1 情绪调制（`docs/tasks/G2.2-T1-emotion-map.md`）已完成，全套 **616/616**（`test_life_host` 78）。缺口已确认：D1 首版不做紧急通道；D2 新增 `island.living.life.reduce_motion`（T3 落地）。遮挡根因：activity 气泡与宠物脸同窗同内容区、`CompactView.mode()` 优先级互斥绘制（非窗口层级）；Life Leads 全部复用现有弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer。
+
+下一步唯一动作：**T2 自主行为调度**——好奇观察 / 伸懒腰·哈欠 / 稀有调皮的差异化节奏（规范 §5.2：好奇 30–90s+、伸懒腰/哈欠 2–5min+、调皮 3–8min+）；现有内核只有 `BEHAVIOR_IDLE_VARIATION` 一种自主行为且同类冷却 600s，差异化节奏需要先修订 `docs/架构/life-core.md` 再动内核；调度全部走 LifeHost 30s tick + 内核 due_behaviors，禁止高频 timer。
 
 G2.2 验收通过后，按原计划进入 G3：只读复核 `services/agent/` 与 `ui/pages/agent.py`，优先 Claude Code、DeepSeek Harness；G3 的目标和优先级不变。
 
