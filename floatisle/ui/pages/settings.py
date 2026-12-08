@@ -904,10 +904,11 @@ class SettingsPage(Page):
             cur = 1.0
         strength.set_value(cur, animate=False)
         lbl = Label(_pct(cur), 10.5, level=3)
-        strength.moved.connect(lbl.setText)
+        strength.moved.connect(lambda v: lbl.setText(_pct(v)))
         strength.released.connect(
-            lambda v: cfg.set("island.living.life.agent_strength",
-                              round(max(0.0, min(1.0, float(v))), 3)))
+            lambda v: (cfg.set("island.living.life.agent_strength",
+                               round(max(0.0, min(1.0, float(v))), 3)),
+                       lbl.setText(_pct(v))))
         sw = QtWidgets.QWidget()
         sw.setLayout(hbox(strength, lbl, spacing=6))
         row_agent_s = Row("影响强度", sw,

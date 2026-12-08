@@ -235,7 +235,9 @@ class Label(QtWidgets.QWidget, Themed):
         return QtCore.QSize(0, QtGui.QFontMetrics(self.font_).height() + 2)
 
     def setText(self, t: str):
-        t = t or ""
+        # str 兜底：信号直连传进 float 时存成数字会让 sizeHint 刷 TypeError
+        # （G4 滑杆 moved→setText 直连踩过），这里兜成可画文本。
+        t = str(t) if t else ""
         if t != self._text:
             self._text = t
             self.updateGeometry()
