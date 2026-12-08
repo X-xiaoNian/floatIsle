@@ -348,7 +348,7 @@ cd D:\wisland-src
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
 | `test_petface.py` | 7 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推 |
 | `test_life_model.py` | 24 | LifeCore 领域模型：边界裁剪、白名单拒绝、frozen 不可变、AST import 纯净 |
-| `test_life_kernel.py` | 41 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、10 小时限频、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应 |
+| `test_life_kernel.py` | 44 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应；G2.2 T2 按类自主节奏窗（首问排班、三档窗口首演、事件-询问共用冷却、10h 频率钉子、一次一决策） |
 | `test_life_host.py` | 78 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退） |
 
 **测试注意事项**：

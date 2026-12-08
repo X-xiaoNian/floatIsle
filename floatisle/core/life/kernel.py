@@ -85,13 +85,15 @@ SOURCE_BEHAVIORS = {
 }
 
 # 同类行为独立冷却（秒）：冷却内同类不再产出（情绪影响不受冷却影响）。
+# G2.2 T2：rest / idle_variation 的冷却下调到各自节奏窗口下限（它们没有高频
+# 事件来源，该冷却只约束自主路径），让按类窗口（见下）真正主导节奏。
 BEHAVIOR_COOLDOWN_S = {
     BEHAVIOR_ACKNOWLEDGE: 8.0,
     BEHAVIOR_CURIOUS: 30.0,
-    BEHAVIOR_REST: 300.0,
+    BEHAVIOR_REST: 120.0,
     BEHAVIOR_CELEBRATE: 20.0,
     BEHAVIOR_COMFORT: 60.0,
-    BEHAVIOR_IDLE_VARIATION: 600.0,
+    BEHAVIOR_IDLE_VARIATION: 180.0,
 }
 
 # 行为有效期（秒）：过期自动失效，不排队回放（规范 §5）。
@@ -105,10 +107,23 @@ BEHAVIOR_TTL_S = {
 }
 
 USER_PREEMPT_WINDOW_S = 10.0   # 用户互动后的压制窗：自主行为让路（规范 §5）
-AUTONOMOUS_MIN_GAP_S = 300.0   # 自主行为全局最小间隔基准
-AUTONOMOUS_JITTER = 0.2        # 间隔抖动 ±20%（rng 注入，可复现）
-AUTONOMOUS_MIN_GAP_FLOOR_S = 60.0   # 抖动后间隔下限，防抖到 0
 IDLE_PROBABILITY_BASE = 0.3    # 到点出自主行为的基准概率，再按人格放大
+
+# 自主行为按类分档节奏（G2.2 T2 修订，life-core.md §5 备案）：(下限, 上限) 秒。
+# 窗口是候选下限不是到点必播，出演还要过人格概率门；取代原「全局 300s±20%、
+# 下限 60s」一条间隔（全局常量已退役）。eyes 10–30s 的眼神变化由 PetFace
+# 自然动画管理，不经调度（规范 G2.2 §5.2）。
+AUTONOMOUS_WINDOWS_S = {
+    BEHAVIOR_CURIOUS: (30.0, 90.0),            # 好奇观察
+    BEHAVIOR_REST: (120.0, 300.0),             # 放松：伸懒腰 / 打哈欠
+    BEHAVIOR_IDLE_VARIATION: (180.0, 480.0),   # 稀有调皮 / 待机变化
+}
+# 概率人格系数：窗口到了出不出场看人格倾向（字段名，经 getattr 取值）
+AUTONOMOUS_TRAIT = {
+    BEHAVIOR_CURIOUS: "curiosity",
+    BEHAVIOR_REST: "calmness",
+    BEHAVIOR_IDLE_VARIATION: "playfulness",
+}
 
 
 def _relax(value: float, dt: float, tau: float) -> float:
@@ -133,7 +148,7 @@ class LifeCore:
         self._recent: OrderedDict[tuple, list] = OrderedDict()  # (src,kind) -> [at, n]
         self._last_fired: dict[str, float] = {}   # behavior_kind -> 上次产出的时钟
         self._last_user_at: float | None = None   # 最近一次用户事件的时钟（抢占基准）
-        self._next_autonomous_at: float | None = None  # 自主行为的下一个允许时刻
+        self._next_autonomous_at: dict[str, float] = {}  # 每类自主行为的下一个允许时刻
         self.ignored_errors = 0                   # 诊断计数；宿主决定要不要落盘
 
     # -------------------------------------------------- 时间演化（惰性）
@@ -195,11 +210,10 @@ class LifeCore:
         setattr(self._emotions, axis, max(-1.0, min(1.0, cur + delta)))
 
     # -------------------------------------------------- 行为决策（T3）
-    def _jittered_gap(self) -> float:
-        """下一次自主行为的允许间隔：基准 × (1 ± 抖动)，带下限。"""
-        gap = AUTONOMOUS_MIN_GAP_S * (1.0 + self._rng.uniform(-AUTONOMOUS_JITTER,
-                                                              AUTONOMOUS_JITTER))
-        return max(AUTONOMOUS_MIN_GAP_FLOOR_S, gap)
+    def _jittered_gap(self, bkind: str) -> float:
+        """该类自主行为的下一次允许间隔：在节奏窗口内均匀抽一个（rng 注入可复现）。"""
+        lo, hi = AUTONOMOUS_WINDOWS_S.get(bkind, (180.0, 480.0))
+        return self._rng.uniform(lo, hi)
 
     def _cooled_down(self, bkind: str) -> bool:
         last = self._last_fired.get(bkind)
@@ -215,7 +229,7 @@ class LifeCore:
                                created_at=self._now)
         self._last_fired[bkind] = self._now
         if priority >= PRIORITY_IDLE:
-            self._next_autonomous_at = self._now + self._jittered_gap()
+            self._next_autonomous_at[bkind] = self._now + self._jittered_gap(bkind)
         return dec
 
     def _decide(self, event: LifeEvent, bkind: str, priority: int) -> list:
@@ -230,17 +244,20 @@ class LifeCore:
         return [self._fire(bkind, priority, intensity, event.event_id)]
 
     def _autonomous(self, bkind: str, event: LifeEvent | None = None) -> list:
-        """自主待机行为的三道门：用户抢占 → 全局间隔（含抖动）→ 概率门。"""
+        """自主行为的三道门：用户抢占 → 该类节奏窗口 → 概率门（人格倾向）。"""
         now = self._now
         if self._last_user_at is not None \
                 and now - self._last_user_at < USER_PREEMPT_WINDOW_S:
             return []                                   # 用户刚互动过：自主让路
-        if self._next_autonomous_at is not None and now < self._next_autonomous_at:
-            return []                                   # 全局频率上限
-        p = min(IDLE_PROBABILITY_BASE * (0.5 + self._personality.playfulness), 1.0)
+        nxt = self._next_autonomous_at.get(bkind)
+        if nxt is not None and now < nxt:
+            return []                                   # 该类窗口未到
+        trait = getattr(self._personality,
+                        AUTONOMOUS_TRAIT.get(bkind, "playfulness"), 0.5)
+        p = min(IDLE_PROBABILITY_BASE * (0.5 + trait), 1.0)
         if p < 1.0 and self._rng.random() > p:
-            self._next_autonomous_at = now + self._jittered_gap()
-            return []                                   # 这次没掷中，顺延一个间隔
+            self._next_autonomous_at[bkind] = now + self._jittered_gap(bkind)
+            return []                                   # 这次没掷中，顺延一个窗口
         # p >= 1.0 时不掷骰子：宿主/测试注入确定概率时路径完全确定
         return [self._fire(bkind, PRIORITY_IDLE, 0.3,
                            event.event_id if event is not None else None)]
@@ -285,7 +302,7 @@ class LifeCore:
             "last_user_at": self._last_user_at,
             "recent": dict(self._recent),
             "last_fired": dict(self._last_fired),
-            "next_autonomous_at": self._next_autonomous_at,
+            "next_autonomous_at": dict(self._next_autonomous_at),
         }
 
     def _restore(self, pre: dict):
@@ -295,19 +312,32 @@ class LifeCore:
         self._last_user_at = pre["last_user_at"]
         self._recent = OrderedDict(pre["recent"])
         self._last_fired = dict(pre["last_fired"])
-        self._next_autonomous_at = pre["next_autonomous_at"]
+        self._next_autonomous_at = dict(pre["next_autonomous_at"])
 
     def due_behaviors(self, now: float | None = None) -> list:
         """宿主低频询问「现在该不该来一个自主行为」。纯查询；不调它就永不产出。
 
-        与 on_event 路径走同一套同类冷却——这条是复核修掉的漏：此前直接
-        调 _autonomous() 绕过了 BEHAVIOR_COOLDOWN_S，自主行为实际最快
-        240s 一次，与承诺的 600s 不符。
+        G2.2 T2 修订：按类分档节奏（好奇 30–90s / 放松 2–5min / 调皮 3–8min），
+        每类独立计时，一次询问最多产出一个决策，最欠账的类先出场；首次询问
+        只排班不出场（启动先自然待机，真机矩阵第 1 条）。与 on_event 路径走
+        同一套同类冷却——复核钉子保留：节奏窗与冷却两类门取与。
         """
         self._advance_to(float(now) if now is not None else float(self._clock()))
-        if not self._cooled_down(BEHAVIOR_IDLE_VARIATION):
+        due = []
+        for bkind in AUTONOMOUS_WINDOWS_S:
+            if not self._cooled_down(bkind):
+                continue
+            nxt = self._next_autonomous_at.get(bkind)
+            if nxt is None:
+                # 首次见到该类：只排一个窗口，本轮不出场
+                self._next_autonomous_at[bkind] = self._now + self._jittered_gap(bkind)
+                continue
+            if nxt <= self._now:
+                due.append((nxt, bkind))
+        if not due:
             return []
-        return self._autonomous(BEHAVIOR_IDLE_VARIATION)
+        due.sort()                                      # 最欠账的先来
+        return self._autonomous(due[0][1])
 
     def _seen(self, event_id: str) -> bool:
         """event_id 去重（LRU）。"""
@@ -334,7 +364,7 @@ class LifeCore:
         self._recent.clear()
         self._last_fired.clear()
         self._last_user_at = None
-        self._next_autonomous_at = None
+        self._next_autonomous_at.clear()
         self._rng = random.Random(self._seed)
         self._now = float(self._clock())
 

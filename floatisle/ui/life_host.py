@@ -264,6 +264,7 @@ _IDLE_UPBEAT = frozenset({"happy", "love", "star", "laugh", "excited",
 _IDLE_CALM = frozenset({"sleep", "bored", "squint", "content", "relieved",
                         "shy", "bashful"})
 _IDLE_TENSE = frozenset({"confused", "pout", "cry", "angry", "pleading", "dizzy"})
+_IDLE_IMPISH = frozenset({"playful", "smug", "wink"})   # 顽皮人格把待机往调皮推
 
 
 def mood_candidates(kind: str, snap: LifeSnapshot) -> list[tuple[str, float]]:
@@ -381,6 +382,8 @@ def expression_for(dec: BehaviorDecision, snap: LifeSnapshot | None, rng=None,
                         + 0.6 * max(0.0, float(snap.comfort))
                 if m in _IDLE_TENSE:
                     w += 0.9 * max(0.0, -float(snap.comfort))
+                if m in _IDLE_IMPISH:
+                    w += 0.9 * float(getattr(snap.personality, "playfulness", 0.5))
                 pairs.append((m, w))
             mood = _weighted_pick(pairs, r)
             if not mood:
@@ -608,7 +611,8 @@ class LifeHost(QtCore.QObject):
         self._note_errors()
 
     def _tick(self):
-        """30s 一问「该不该来个自主行为」。真决策节奏由内核自己的门控制。"""
+        """30s 一问「该不该来个自主行为」。真决策节奏由内核自己的门控制
+        （按类节奏窗 + 同类冷却 + 人格概率门 + 用户抢占，G2.2 T2）。"""
         if not self.enabled():
             return
         try:

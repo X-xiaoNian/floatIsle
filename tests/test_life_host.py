@@ -388,6 +388,18 @@ class EmotionExpressionTests(unittest.TestCase):
                                 current_mood="wink")[0] == "happy" for s in range(200))
         self.assertGreater(up, 120)                            # 正效价待机偏向开心系
 
+    def test_idle_pool_playfulness_boosts_impish(self):
+        """G2.2 T2：顽皮人格把待机轮换往调皮系（playful/smug/wink）推。"""
+        moods = ("playful", "sleep", "curious", "content")
+        up = sum(expression_for(_dec(BEHAVIOR_IDLE_VARIATION), _snap(play=1.0),
+                                random.Random(s), moods=moods,
+                                current_mood="")[0] == "playful" for s in range(200))
+        down = sum(expression_for(_dec(BEHAVIOR_IDLE_VARIATION), _snap(play=0.0),
+                                  random.Random(s), moods=moods,
+                                  current_mood="")[0] == "playful" for s in range(200))
+        self.assertGreater(up, down)
+        self.assertGreater(up, 60)                         # 顽皮拉满时过半偏调皮
+
     def test_apply_decision_with_snapshot_and_without(self):
         face = _FakeFace()
         apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face, snap=_snap(), rng=random.Random(3))
