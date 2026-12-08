@@ -17,8 +17,8 @@ from ...live import models as live_models
 from ...services.mailcheck import host_for
 from ...services.notify import MAIL_ALIASES, MAIL_PROVIDERS, mail_provider
 from ..anim import Spring, clamp
-from ..theme import (GRADIENT_PRESETS, G, THEME_NAMES, W, custom_palette_raw, preset_gradient,
-                     reset_custom_palette, save_custom_palette, theme, ui_font)
+from ..theme import (GRADIENT_PRESETS, G, THEME_NAMES, W, custom_palette_raw, icon_font,
+                     preset_gradient, reset_custom_palette, save_custom_palette, theme, ui_font)
 from ..widgets import (Card, Combo, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
                        Slider, Themed, hbox, painter, vbox)
 from .base import Page
@@ -411,20 +411,201 @@ class Swatch(QtWidgets.QWidget, Themed):
                    f"{self.color.name().upper()} · {self.color.alpha()}")
 
 
-class Row(QtWidgets.QWidget):
-    """一行设置：左侧标题（可带说明），右侧控件（统一宽度、右对齐）。"""
+def _own_rows(card: "Card") -> list:
+    """卡片里的全部行，含嵌套区（自定义渐变编辑区）内部的。
+
+    深度遍历而不是读 `card.layout()` 逐项取：后者只拿到直接挂的行（主题卡 4 行），
+    「渐变起点 / 起点透明度 / 从预设起步」这 6 行在 `_custom_body` 里捞不到，
+    搜「透明度」会命中 0 项还弹「没有匹配」（2026-12-08 实测）。
+    顺序按对象树深度优先，与视觉顺序一致。
+    """
+    return list(card.findChildren(Row))
+
+
+RAIL_W = 92       # 左栏分组索引宽度
+# 索引每项高度。页面 380 减去搜索行 32 与间距 8 只剩 340 可用，10 项 × 32 + 4 = 324
+# 才装得下；34 会溢出到 384，最后一项被切掉半行。
+RAIL_H = 32
+
+
+class GroupHead(QtWidgets.QWidget, Themed):
+    """分组标题：图标 + 组名 + 右侧计数。
+
+    不做吸顶：滚动容器是单个 QScrollArea，吸顶要额外挂事件过滤并在绘制时
+    translate，收益不抵复杂度。定位靠左栏索引高亮跟随，已经够用。
+    """
+
+    def __init__(self, glyph: str, title: str, parent=None):
+        super().__init__(parent)
+        self.glyph = glyph
+        self.title = title
+        self.count = ""
+        self.setFixedHeight(28)
+        self._hook_theme()
+
+    def set_count(self, n: int):
+        text = f"{n} 项" if n else ""
+        if text != self.count:
+            self.count = text
+            self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        p.setFont(icon_font(13))
+        p.setPen(theme.text(0.88))
+        p.drawText(QtCore.QRectF(r.x() + 1, r.y(), 18, r.height()),
+                   Qt.AlignmentFlag.AlignCenter, self.glyph)
+        p.setFont(ui_font(12, W.DemiBold))
+        p.setPen(theme.text(0.95))
+        p.drawText(QtCore.QRectF(r.x() + 25, r.y(), max(1, r.width() - 90), r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.title)
+        if self.count:
+            p.setFont(ui_font(10.5))
+            p.setPen(theme.text3())
+            p.drawText(r.adjusted(0, 0, -3, 0),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self.count)
+
+
+class GroupRail(QtWidgets.QWidget, Themed):
+    """左栏分组索引：一屏列全，点一下滚到那组；右侧滚动时高亮自动跟随。
+
+    存在的理由很直白：原来三个横向 tab 里，「服务」一页就 1967px（约 6 屏），
+    73 个设置项散在 3 个桶里，找「毛玻璃帧率」得先猜它在「高级」。索引把「猜」
+    换成「看」。
+    """
+
+    picked = QtCore.Signal(str)
+
+    def __init__(self, items, parent=None):
+        super().__init__(parent)
+        self.items = list(items)             # [(key, glyph, title)]
+        self.current = self.items[0][0] if self.items else ""
+        self._hover = -1
+        self.setFixedWidth(RAIL_W)
+        self.setFixedHeight(RAIL_H * max(1, len(self.items)) + 4)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self._hook_theme()
+
+    def set_current(self, key: str):
+        if key != self.current:
+            self.current = key
+            self.update()
+
+    def _index_at(self, y: float) -> int:
+        return int(y // RAIL_H) if 0 <= y < RAIL_H * len(self.items) else -1
+
+    def mouseMoveEvent(self, e):
+        i = self._index_at(e.position().y())
+        if i != self._hover:
+            self._hover = i
+            self.update()
+
+    def leaveEvent(self, e):
+        self._hover = -1
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        i = self._index_at(e.position().y())
+        if 0 <= i < len(self.items):
+            self.picked.emit(self.items[i][0])
+
+    def paintEvent(self, e):
+        p = painter(self)
+        for i, (key, glyph, title) in enumerate(self.items):
+            r = QtCore.QRectF(0, i * RAIL_H + 2, self.width() - 4, RAIL_H - 4)
+            on = key == self.current
+            if on or i == self._hover:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(theme.active_pill() if on else theme.hover())
+                p.drawRoundedRect(r, 10, 10)
+            if on:                       # 左侧短竖条：选中态不只靠底色深浅
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(theme.fill())
+                p.drawRoundedRect(QtCore.QRectF(r.x() + 1, r.y() + 10, 2.5, r.height() - 20), 1.25, 1.25)
+            p.setFont(icon_font(14))
+            p.setPen(theme.pill_text() if on else theme.text(0.62))
+            p.drawText(QtCore.QRectF(r.x() + 11, r.y(), 18, r.height()),
+                       Qt.AlignmentFlag.AlignCenter, glyph)
+            p.setFont(ui_font(12, W.Medium if on else W.Normal))
+            p.setPen(theme.pill_text() if on else theme.text(0.72))
+            p.drawText(QtCore.QRectF(r.x() + 34, r.y(), r.width() - 38, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+
+
+class Row(QtWidgets.QWidget, Themed):
+    """一行设置：左侧标题（可带说明），右侧控件（统一宽度、右对齐）。
+
+    说明压成一行省略号 + 悬停全文。早先 wrap 成两三行，73 项里有 52 项带说明，
+    光说明就吃掉近千像素（实测「服务」页 1967px）。完整文字没丢：鼠标停在说明
+    上就能看全，只是不再常驻占高度。
+
+    行高与留白是「读得下」的关键：标题 13 / 说明 10.5 之间留 3 px，行上下各 5 px
+    内边距，悬停时整行浮起一层淡底（`Spring` 跟手），一行一行滑过去有落点。
+    不加分隔线：卡片底色本来就淡，线一多反而像表格。
+    """
 
     def __init__(self, title: str, control: QtWidgets.QWidget, note="", parent=None):
         super().__init__(parent)
+        self.title_text = str(title or "")
+        self.note_text = note if isinstance(note, str) else ""
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self._hover = Spring(0, 520, 1.0, 0.02)
+        self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         box = QtWidgets.QWidget()
         box.setFixedWidth(CTRL_W)
         box.setLayout(hbox(None, control))
-        head = hbox(Label(title, 12.5, W.Medium) if title else None, None, box, spacing=10)
+        head = hbox(Label(title, 13, W.Medium) if title else None, None, box, spacing=10)
         if note:
-            sub = note if isinstance(note, QtWidgets.QWidget) else Label(note, 10.5, level=3, wrap=True)
-            self.setLayout(vbox(head, sub, spacing=1))
+            if isinstance(note, QtWidgets.QWidget):
+                sub = note                       # 动态状态标签（账户、当前服务…）要常显
+            else:
+                sub = Label(note, 10.5, level=3)         # 不 wrap：单行省略
+                sub.setToolTip(note)
+            self.setLayout(vbox(head, sub, spacing=3))
         else:
             self.setLayout(head)
+        lay = self.layout()
+        if lay is not None:
+            lay.setContentsMargins(6, 5, 6, 5)
+        self._hook_theme()
+
+    def _tick(self):
+        self._hover.step(0.016)
+        self.update()
+        if self._hover.rest:
+            self._timer.stop()
+
+    def enterEvent(self, e):
+        self._hover.to(1.0)
+        self._timer.start()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover.to(0.0)
+        self._timer.start()
+        super().leaveEvent(e)
+
+    def paintEvent(self, e):
+        a = self._hover.x
+        if a <= 0.02:
+            return
+        p = painter(self)
+        p.setPen(Qt.PenStyle.NoPen)
+        c = theme.hover()
+        c.setAlphaF(min(1.0, c.alphaF() * a))
+        p.setBrush(c)
+        p.drawRoundedRect(QtCore.QRectF(self.rect()), 10, 10)
+
+    @property
+    def match_text(self) -> str:
+        """搜索用的匹配串：标题 + 说明，小写。每行现算一次，别缓存 ——
+        说明里常带动态读数（当前账户、当前服务），缓存会搜到旧内容。"""
+        return f"{self.title_text} {self.note_text}".lower()
 
 
 def _autostart_api():
@@ -435,8 +616,29 @@ def _autostart_api():
         return None, None
 
 
+# 分组：(key, glyph, 标题)。一条目一屏，左栏就是目录。
+#
+# 切分的判据是「一件事」而不是「一个包」：早先把翻译、天气、邮箱、飞书、Agent、
+# 插件全塞进「服务」，实测那一页 1967px（约 6 屏），找「毛玻璃帧率」得先猜它在
+# 「高级」。现在收邮件的只去「邮箱」，改翻译的只去「翻译」。
+# 10 项 × 32px = 324px，仍然装得进 380 高的岛。
+GROUPS = [
+    ("look", G.EYE, "外观"),
+    ("feel", G.SLIDERS, "交互"),
+    ("living", G.PULSE, "活岛"),
+    ("trans", G.TRANSLATE, "翻译"),
+    ("service", G.BOLT, "服务"),
+    ("mail", G.MAIL, "邮箱"),
+    ("feishu", G.SEND, "飞书"),
+    ("msg", G.BELL, "消息"),
+    ("tools", G.SNIP, "工具"),
+    ("sys", G.GEAR, "系统"),
+]
+GROUP_TITLE = {k: t for k, _g, t in GROUPS}
+
+
 class SettingsPage(Page):
-    key, glyph, title, height = "cfg", G.GEAR, "设置", 360
+    key, glyph, title, height = "cfg", G.GEAR, "设置", 380
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -445,19 +647,150 @@ class SettingsPage(Page):
         self._flash = QtCore.QTimer(self, singleShot=True, interval=2600,
                                     timeout=lambda: self.state.setText(""))
 
-        self.tabs = Segmented(["外观", "服务", "高级"])
-        self.tabs.setFixedWidth(210)
-        self.stack = QtWidgets.QStackedWidget()
-        self.stack.addWidget(self._appearance())
-        self.stack.addWidget(self._services())
-        self.stack.addWidget(self._advanced())
-        self.tabs.changed.connect(lambda i: self.stack.setCurrentIndex(i))
+        self._cards = {}                  # group_key → [Card]，按构建顺序
+        self._wraps = {}                  # group_key → 整组容器
+        self._heads = {}                  # group_key → GroupHead
+        self._current = GROUPS[0][0]
+        self._query = ""
+        # 搜索期间被我们改过可见性的行：退出搜索要逐条回滚，不能一律 True
+        self._flipped_off = set()         # 我们藏起来的
+        self._flipped_on = set()          # 我们翻出来的
+        for rows in (self._appearance(), self._living(), self._services(), self._advanced()):
+            for gkey, card in rows:
+                self._cards.setdefault(gkey, []).append(card)
 
         open_cfg = IconButton(G.OPEN, 28, 12, "打开 config.json")
         open_cfg.clicked.connect(self._open_file)
-        self.setLayout(vbox(hbox(self.tabs, None, self.state, open_cfg, spacing=8),
-                            (self.stack, 1), spacing=8))
+
+        self.search = LineEdit("搜索设置项")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.show_hits)
+        self.search.focus_wanted.connect(self.want_focus)
+
+        self.rail = GroupRail(GROUPS)
+        self.rail.picked.connect(self.show_group)
+
+        self.scroller = self._assemble()
+        self._sync_counts()
+
+        self._empty = Label("没有匹配的设置项", 11.5, level=3,
+                            align=Qt.AlignmentFlag.AlignCenter)
+        self._empty.setVisible(False)
+
+        # 左栏是定高的窄条，塞进一个顶部对齐的容器里，否则 hbox 会把它竖直居中，
+        # 一屏 7 项就吊在中间看着像漂着。
+        rail_box = QtWidgets.QWidget()
+        rail_box.setFixedWidth(RAIL_W)
+        rail_box.setLayout(vbox(self.rail, None, spacing=0))
+
+        top = hbox(self.search, None, self.state, open_cfg, spacing=8)
+        body = hbox(rail_box, (self.scroller, 1), spacing=10)
+        self.setLayout(vbox(top, body, (self._empty, 0), spacing=8))
         self._building = False
+        self.show_group(GROUPS[0][0])
+
+    # ------------------------------------------------------- 分区 / 搜索
+    def show_group(self, key: str):
+        """只显示一组。整页铺开有 3400 px（约 10 屏），一屏一组才是「好找」。"""
+        if self._query:                      # 从搜索态点左栏 = 退出搜索
+            self.search.blockSignals(True)
+            self.search.setText("")
+            self.search.blockSignals(False)
+        self._end_search()
+        self._current = key
+        for gkey, wrap in self._wraps.items():
+            wrap.setVisible(gkey == key)
+        for head in self._heads.values():
+            head.setVisible(False)          # 分区态左栏已高亮，组头是重复的信息
+        self._empty.setVisible(False)
+        self.scroller.verticalScrollBar().setValue(0)
+        self.rail.set_current(key)
+        self._sync_counts()
+
+    def _end_search(self):
+        """把搜索改动过的可见性逐条撤回。
+
+        只回滚「自己动过的那几条」，别一律 setVisible(True)：活岛那几行本来就被
+        父开关藏着（`sync_children`），一律翻出来会露一堆无效项。
+        """
+        self._end_search_keep()
+        self._query = ""
+
+    def _rows_of(self, card: "Card") -> list:
+        """这张卡里参与「搜索 / 计数」的行。
+
+        自定义渐变编辑区在非 custom 主题下整块藏着（`_sync_custom_box`），里面的
+        「渐变起点 / 起点透明度」这时一个都看不见，所以不算可搜——否则搜「透明度」
+        会给出一张主题卡，而卡里压根没有可见的命中行。
+        """
+        box = getattr(self, "_custom_box_widget", None)
+        out = []
+        for r in _own_rows(card):
+            if box is not None and box.isHidden() and box.isAncestorOf(r):
+                continue
+            out.append(r)
+        return out
+
+    def show_hits(self, text: str):
+        """搜索态：跨组铺平，命中一行就保留整张卡。
+
+        卡片粒度而不是行粒度：一张卡里的项是配套用的（飞书那张要有 App ID、
+        App Secret 和「去授权」才配得完），只留命中的那一行等于把配置拆残。
+        """
+        q = str(text or "").strip().lower()
+        if not q:
+            self.show_group(self._current)
+            return
+        self._end_search_keep()
+        self._query = q
+        hit = 0
+        for cards in self._cards.values():
+            for card in cards:
+                rows = self._rows_of(card)
+                alive = any(q in r.match_text for r in rows)
+                for r in rows:
+                    if alive:
+                        if r.isHidden():
+                            self._flipped_on.add(r)
+                            r.setVisible(True)
+                    elif not r.isHidden():
+                        self._flipped_off.add(r)
+                        r.setVisible(False)
+                card.setVisible(alive)
+                if alive:
+                    hit += len(rows)
+        for key, cards in self._cards.items():
+            wrap = self._wraps.get(key)
+            if wrap is None:
+                continue
+            alive = any(not c.isHidden() for c in cards)
+            wrap.setVisible(alive)
+            head = self._heads.get(key)
+            if head is not None:
+                head.setVisible(alive)   # 搜索结果跨组铺平，没有组头就分不清哪张是哪家的
+        self.scroller.verticalScrollBar().setValue(0)
+        self._empty.setVisible(hit == 0)
+        self._sync_counts()
+        for key, wrap in self._wraps.items():
+            if not wrap.isHidden():
+                self.rail.set_current(key)
+                break
+
+    def _end_search_keep(self):
+        """撤回上一次搜索改过的可见性，但保留 _query 交由调用方覆写。
+
+        卡片一律恢复可见：卡本身没有「该藏着」的语义，隐藏它的只有搜索。
+        """
+        for r in self._flipped_off:
+            r.setVisible(True)
+        for r in self._flipped_on:
+            r.setVisible(False)
+        self._flipped_off.clear()
+        self._flipped_on.clear()
+        for cards in self._cards.values():
+            for card in cards:
+                if card.isHidden():
+                    card.setVisible(True)
 
     # ---------------------------------------------------------------- 工具
     def _open_file(self):
@@ -466,25 +799,77 @@ class SettingsPage(Page):
         except OSError as e:
             self.state.setText(str(e))
 
-    def _scroll(self, *cards) -> ScrollArea:
+    def _assemble(self) -> ScrollArea:
+        """把卡片按 GROUPS 顺序切成组，每组一个容器（组头 + 若干卡）。
+
+        一屏只显示一组，所以这里不做「长列表 + 锚点跳转」那套：直接按组显隐，
+        切换时滚动位置本来就是 0，不需要额外的定位逻辑。
+        """
         sc = ScrollArea()
         inner = QtWidgets.QVBoxLayout(sc.inner)
         inner.setContentsMargins(0, 0, 6, 0)
-        inner.setSpacing(8)
-        for c in cards:
-            inner.addWidget(c)
-        inner.addStretch(1)
+        inner.setSpacing(14)
+        for key, glyph, gtitle in GROUPS:
+            cards = self._cards.get(key) or []
+            if not cards:
+                continue
+            head = GroupHead(glyph, gtitle)
+            self._heads[key] = head
+            wrap = QtWidgets.QWidget()
+            lay = QtWidgets.QVBoxLayout(wrap)
+            lay.setContentsMargins(0, 2, 0, 0)
+            lay.setSpacing(12)
+            lay.addWidget(head)
+            for card in cards:
+                lay.addWidget(card)
+            lay.addStretch(1)
+            wrap.setProperty("group_key", key)
+            self._wraps[key] = wrap
+            inner.addWidget(wrap)
         return sc
 
-    def _card(self, heading: str, *rows) -> Card:
-        card = Card(radius=14)
+    def _sync_counts(self):
+        """组头右边的「N 项」按当前是否命中算。
+
+        数的范围与搜索一致（`_rows_of`）：自定义渐变编辑区收起时那 6 行不算，
+        否则「外观」会显示 10 项，而屏幕上只看得见 4 项。
+        不能用 `isHidden()` 数：父容器藏起来时子控件的 `isHidden()` 仍是 False。
+        """
+        q = self._query
+        for key, head in self._heads.items():
+            n = 0
+            for card in self._cards.get(key) or []:
+                for r in self._rows_of(card):
+                    if not q or q in r.match_text:
+                        n += 1
+            head.set_count(n)
+
+    def _card(self, group: str, heading: str, *rows) -> Card:
+        card = Card(radius=16)
+        card.setProperty("group_key", group)
         lay = QtWidgets.QVBoxLayout(card)
-        lay.setContentsMargins(14, 10, 14, 12)
-        lay.setSpacing(9)
-        lay.addWidget(Label(heading, 11, W.DemiBold, level=2))
+        lay.setContentsMargins(8, 9, 8, 11)
+        lay.setSpacing(2)
+        if heading:
+            head = QtWidgets.QWidget()
+            head.setLayout(hbox(Label(heading, 11.5, W.DemiBold, level=2), None,
+                                spacing=0, margins=(6, 0, 6, 0)))
+            lay.addWidget(head)
+            lay.addSpacing(2)
         for r in rows:
-            if r is not None:
+            if r is None:
+                continue
+            if isinstance(r, Label):
+                # 裸说明文字跟 Row 的标题对齐（Row 自己还有 6 px 内边距），
+                # 否则卡片底注会比上面的标题左移 6 px，看着像没对齐。
+                box = QtWidgets.QWidget()
+                box.setLayout(hbox(r, None, spacing=0, margins=(6, 2, 6, 2)))
+                lay.addWidget(box)
+            else:
                 lay.addWidget(r)
+        # 嵌套卡片（自定义渐变编辑区）里的行也要认领这组，否则「N 项」和搜索都漏
+        for r in card.findChildren(Row):
+            r.setProperty("group_key", group)
         return card
 
     def _applied(self, text: str):
@@ -806,10 +1191,11 @@ class SettingsPage(Page):
             self.island.update()
         self._applied("渐变 → 内置默认")
 
-    def _appearance(self) -> QtWidgets.QWidget:
+    def _appearance(self) -> list:
         themes = [(SHORT_THEME.get(k, k), k) for k, _ in THEME_NAMES]
 
         t = self._card(
+            "look",
             "主题",
             Row("配色", self._combo("island.theme", themes, self._set_theme),
                 "跟随 = 按身后画面亮度自动换深浅；选「自定义」可在下方调渐变"),
@@ -829,6 +1215,7 @@ class SettingsPage(Page):
                 "时钟与形象交替；改完需重启生效"))
 
         b = self._card(
+            "feel",
             "行为",
             Row("位置固定", self._choice(
                 "island.position",
@@ -846,7 +1233,7 @@ class SettingsPage(Page):
             Row("收起时留细边", self._switch("island.edge_strip",
                                       lambda v: self.island and self.island.set_edge_strip(v)),
                 "在屏幕边缘留 4 像素的窄条，方便找回"))
-        return self._scroll(t, b, self._living())
+        return [("look", t), ("feel", b)]
 
     # ------------------------------------------------------------ 活岛
     def _living(self) -> QtWidgets.QWidget:
@@ -932,10 +1319,10 @@ class SettingsPage(Page):
             row_agent_s.setVisible(life and bool(cfg.get("island.living.life.agent_influence")))
 
         sync_children()
-        return self._card("活岛效果", *rows)
+        return [("living", self._card("living", "活岛效果", *rows))]
 
     # ---------------------------------------------------------------- 服务
-    def _services(self) -> QtWidgets.QWidget:
+    def _services(self) -> list:
         from ...services.translate import provider as current_provider
 
         def label_of(key: str) -> str:
@@ -1013,7 +1400,8 @@ class SettingsPage(Page):
             show_provider_page(which)
 
         tr = self._card(
-            "翻译",
+            "trans",
+            None,
             Row("翻译方向", dir_w, "文本翻译与实时字幕共用；源语言选「自动检测」时按文本判断"),
             Row("识别模型", self._combo("live.asr.model", model_opts, sync_model,
                                         normalize=lambda v: live_models.resolve(v).id), self._model_note),
@@ -1027,6 +1415,7 @@ class SettingsPage(Page):
         sync_model(live_models.selected().id)
 
         w = self._card(
+            "service",
             "天气",
             Row("城市", self._text("weather.city", "上海",
                                  apply=lambda v: self.ctx.weather.refresh())),
@@ -1069,6 +1458,7 @@ class SettingsPage(Page):
         accounts_head = Label("账户（可同时配多个，QQ / 163 / Gmail 并存）", 12.5, W.Medium)
 
         mail = self._card(
+            "mail",
             "邮件",
             Row("启用", self._switch("mail.enabled", apply=sync_mail),
                 "关掉后不再连任何服务器"),
@@ -1113,6 +1503,7 @@ class SettingsPage(Page):
                 self.island._kick()
 
         feishu = self._card(
+            "feishu",
             "飞书",
             Row("启用", self._switch("feishu.enabled", apply=apply_feishu),
                 "不装飞书客户端也能收消息；走开放平台的搜索接口，需要授权一次"),
@@ -1142,6 +1533,7 @@ class SettingsPage(Page):
                 aw.reload()
 
         agent_card = self._card(
+            "service",
             "Agent",
             Row("守望", self._switch("agent.watch_enabled", apply=apply_watch),
                 "会话说完一轮或读取失败时用气泡提醒；收起态显示的运行中数量也来自它"),
@@ -1156,7 +1548,8 @@ class SettingsPage(Page):
                          "目录不存在就忽略）", 10.5, level=3, wrap=True)
             infos = pm.list_all() if pm is not None else []
             if not infos:
-                return self._card("插件", Label("没有发现任何插件", 10.5, level=3), note)
+                return self._card("service", "插件", Label("没有发现任何插件", 10.5, level=3),
+                                  note)
             rows = []
             for info in infos:
                 sw = Switch(bool(info["enabled"]))
@@ -1168,9 +1561,10 @@ class SettingsPage(Page):
                 sw.toggled.connect(on_toggled)
                 desc = info["description"] or ("内置插件" if info["builtin"] else "自写插件")
                 rows.append(Row(f"{info['title']}（{info['name']}）", sw, desc))
-            return self._card("插件", *rows, note)
+            return self._card("service", "插件", *rows, note)
 
-        return self._scroll(tr, w, mail, feishu, agent_card, plugin_card())
+        return [("trans", tr), ("service", w), ("mail", mail), ("feishu", feishu),
+                ("service", agent_card), ("service", plugin_card())]
 
     def _test(self):
         self._flash.stop()
@@ -1186,13 +1580,14 @@ class SettingsPage(Page):
         run_bg(self.ctx.translate.balance, on_done=done, on_error=fail)
 
     # ---------------------------------------------------------------- 高级
-    def _advanced(self) -> QtWidgets.QWidget:
+    def _advanced(self) -> list:
         def rehotkey(_=None):
             if self.island is not None:
                 self.island.register_hotkeys()
                 self._applied("热键已重新注册")
 
         hk = self._card(
+            "sys",
             "热键",
             Row("展开 / 收起", self._text("hotkeys.toggle", "Ctrl+Alt+I", apply=rehotkey)),
             Row("翻译剪贴板", self._text("hotkeys.translate", "Ctrl+Alt+J", apply=rehotkey)),
@@ -1201,12 +1596,15 @@ class SettingsPage(Page):
             Label("写法如 Ctrl+Alt+I；留空则不注册", 10.5, level=3))
 
         n = self._card(
+            "feel",
             "手感",
             Row("悬停展开延迟", self._num("island.hover_expand_ms", 0, 2000), "毫秒"),
             Row("收起延迟", self._num("island.collapse_delay_ms", 0, 3000), "毫秒"),
-            Row("毛玻璃帧率", self._num("island.blur_fps", 2, 60, apply=lambda v: self.island and self.island._kick()),
-                "默认 12；越高越顺滑，也越费电"),
-            Row("剪贴板保留条数", self._num("clipboard.max", 1, 200)))
+            # 「默认 12」是写死的：真默认值在 core/config.py 的 DEFAULTS 里，
+            # 两处漂过一次（默认改成 12，说明还写着 30），这里改成不夸数值。
+            Row("毛玻璃帧率", self._num("island.blur_fps", 2, 60,
+                                   apply=lambda v: self.island and self.island._kick()),
+                "越高越顺滑，也越费电"))
 
         def set_privacy(on: bool):
             try:
@@ -1223,6 +1621,7 @@ class SettingsPage(Page):
                 pass
 
         nz = self._card(
+            "msg",
             "消息",
             Row("隐私模式", self._switch("notify.privacy", apply=set_privacy),
                 "开启后不再记录、也不再显示消息正文，只留谁发的；已存的正文会在切换时清除"),
@@ -1233,6 +1632,7 @@ class SettingsPage(Page):
                   "（设置 → 消息通知）；关掉时只能看到谁发的。微信不接入。", 10.5, level=3, wrap=True))
 
         sn = self._card(
+            "tools",
             "截图",
             Row("保存目录", self._text("snip.save_dir", "留空 = data/snips")),
             Row("同时贴图上限", self._num("snip.max_pins", 1, 10), "超出关最旧的"),
@@ -1240,11 +1640,18 @@ class SettingsPage(Page):
             Row("截完释放内存", self._switch("snip.trim_after_close"), "把工作集还给系统"),
             Label("截图快捷键在上面的「热键」里改", 10.5, level=3))
 
+        cb = self._card(
+            "tools",
+            "剪贴板",
+            Row("保留条数", self._num("clipboard.max", 1, 200), "超出丢最旧的"),
+            Label("历史落在 data/clipboard.json；正文不会上传", 10.5, level=3))
+
         enabled_fn, set_fn = _autostart_api()
         auto = self._autostart_switch(enabled_fn, set_fn) if set_fn else Label("不可用", 12, level=3)
         reload_btn = PillButton("重新加载配置", G.REFRESH, height=28)
         reload_btn.clicked.connect(self._reload)
         other = self._card(
+            "sys",
             "其他",
             Row("开机自启", auto, "写入 HKCU\\…\\Run，立即生效"),
             Row("", reload_btn),
@@ -1258,13 +1665,15 @@ class SettingsPage(Page):
         open_log = PillButton("打开日志目录", G.OPEN, height=26)
         open_log.clicked.connect(self._open_crash_dir)
         dbg = self._card(
+            "sys",
             "崩溃记录",
             Row("", hbox(mk, open_log, spacing=6)),
             self._crash_note,
             Label("每次启动单独一个日志。闪退后看最新那个：末尾时间就是掉线时刻；"
                   "「####」开头的段是 Python 异常栈；"
                   "「Windows fatal exception」是原生崩溃的全线程栈。", 10.5, level=3, wrap=True))
-        return self._scroll(hk, n, nz, sn, other, dbg)
+        return [("msg", nz), ("tools", sn), ("tools", cb), ("feel", n), ("sys", hk),
+                ("sys", other), ("sys", dbg)]
 
     # ---------------------------------------------------------------- 崩溃记录
     def _sync_crash_note(self):
