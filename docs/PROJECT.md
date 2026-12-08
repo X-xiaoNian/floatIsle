@@ -211,7 +211,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `clip` | 剪贴板 | 400 | `ui/pages/tools.py`（同文件另有 `TranslatePage`）；页内分「剪贴板 / 截图」两类，截图网格在 `ui/pages/shots.py` 的 `ShotGallery` |
 | `trans` | 翻译 | 330 | 同上 |
 | `agent` | Agent | 620 | `ui/pages/agent.py` |
-| `cfg` | 设置 | 360 | `ui/pages/settings.py` |
+| `cfg` | 设置 | 380 | `ui/pages/settings.py` |
 
 新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key` / `glyph` / `title` / `height`）+ 加进 `app.py:256` 的列表。导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 过滤后自动生成，不需要手动改图标组。
 
@@ -220,7 +220,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
 | `ui/island.py` | 1841 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
-| `ui/widgets.py` | 803 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
+| `ui/widgets.py` | 904 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit` / `ScrollArea`…），跟随主题；`ScrollArea` 的滚轮走 `Spring`（一格 90 px，k=540 / ratio=0.84 / eps=2.0，约 150 ms 到 95%） |
 | `ui/compact.py` | 1438 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情、Life Leads 气泡与表情时刻陪演、靠近换脸 6s 节流与 poke 点击回应） |
 | `ui/rest.py` | 158 | 休息教练：`GetLastInputInfo` 计工作时长，超阈值用气泡 + 表情提醒（`island.living.rest.*`） |
 | `ui/life_host.py` | 815 | 生命感适配层（G2–G5）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、G2.2 T1 情绪调制、G4 `AgentRhythm` 节奏摘要与 `agent_influence` / `agent_strength` 开关、G5 poke 槽、`LifeHost` 宿主（持 LifeCore、接信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
@@ -229,7 +229,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
 | `ui/icons.py` | 145 | 图标取用：图片 / SVG / 程序与快捷方式的系统图标，带缓存；`load_icon()` 统一处理「网络图片 → 本地文件 → 站点图标 → 程序图标」 |
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
-| `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
+| `ui/pages/settings.py` | 1740 | 设置页：左栏十组索引（`GroupRail`，`RAIL_H=32` 一屏列全）+ 顶部跨组搜索（`show_hits` 按卡粒度命中）+ 单组显示（`show_group`）；`Row` 统一右对齐（`CTRL_W=240`）；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 性能页（已接进导航）+ 未注册的 `TasksPage` |
 | `ui/pages/agent.py` | 1589 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达）；G3 起按钮按 manifest 的 `can_open` 门控（Cursor 不可开） |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
@@ -473,7 +473,7 @@ cd D:\wisland-src
 | 提示「浮屿已在运行」但看不到窗口 | `data/floatisle.lock` 残留（进程被硬杀）；删掉重开 |
 | 开机不自启 | 设置页开关是否灰；`HKCU\...\Run\floatisle` 的值是否等于 `_autostart_cmd()` 的输出（会话日志里有记录） |
 | 设置项改了没反应 | 该行是否标注「需重启」；改的是不是死配置（见第 9 节） |
-| 截图 `F1` 没反应 | 热键是否被别的程序占用；设置页「高级 → 热键 → 截图」是否为空 |
-| 翻译报错 | 设置页「服务」组：provider 是否选对、Key 是否填了、有道是否建成「API」类型应用（否则报 205） |
+| 截图 `F1` 没反应 | 热键是否被别的程序占用；设置页「系统 → 热键 → 截图」是否为空 |
+| 翻译报错 | 设置页「翻译」组：provider 是否选对、Key 是否填了、有道是否建成「API」类型应用（否则报 205） |
 | 打包失败 | `check_payload()` 抛 `Local build path in <文件>`——说明有构建机绝对路径被带进 payload，通常是新增的第三方包里写死了路径 |
 | 文档里的行号对不上 | 代码改过。本文的行号只保证在**当次发版**时正确，`grep 函数名` 比信行号可靠 |

@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**87 个 .py、约 33 025 行**。
+规模基线（统计方法见 8.2）：**87 个 .py、约 33 793 行**。
 
-按包：`ui/` 15 535（25 = 顶层 16 + `pages/` 9） · `services/` 9 666（23 = 顶层 18 + `agent/` 5，agent 子包 1 608） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 041（10 = 顶层 7 + `life/` 3） · 根 `app.py` + `__init__.py` 1 027（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 16 262（25 = 顶层 16 + `pages/` 9） · `services/` 9 703（23 = 顶层 18 + `agent/` 5，agent 子包 1 608） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 043（10 = 顶层 7 + `life/` 3） · 根 `app.py` + `__init__.py` 1 027（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                31 个 unittest 文件，678 个用例
+├─ tests\                31 个 unittest 文件，709 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -111,12 +111,12 @@ D:\wisland-src\
 | `ui/pages/home.py` | 1895 | 主页 + 消息页（含 Life Leads 消息牵引的直显降级渲染） |
 | `ui/island.py` | 1862 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
 | `ui/pages/agent.py` | 1591 | Agent 页：会话仪表盘（KPI 概览 / 搜索与 Provider 筛选 / 会话列表 / 详情面板，页内自建 `AgentService`） |
-| `ui/pages/settings.py` | 1283 | 设置页（外观 / 服务 / 高级三组，`Row` 统一右对齐，含活岛效果与生命感开关） |
+| `ui/pages/settings.py` | 1740 | 设置页（左栏十组索引 + 跨组搜索，`Row` 统一右对齐，含活岛效果与生命感开关） |
 | `ui/pages/tools.py` | 1239 | 剪贴板页 + 翻译页（含实时字幕视图） |
 | `services/system.py` | 1239 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
 | `ui/compact.py` | 1394 | 收起态三视图（时钟 / 形象 / 音乐）+ `PetFace` 表情 + 活动气泡与 Life Leads |
 | `snip/overlay.py` | 829 | 截图覆盖层与标注 |
-| `ui/widgets.py` | 803 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit`…） |
+| `ui/widgets.py` | 904 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit` / `ScrollArea`…） |
 | `ui/pages/info.py` | 908 | 股票页 + 天气页（含候选地点列表） |
 | `app.py` | 1018 | 装配、菜单、热键、自启、崩溃提示、G2 生命感接线 |
 
@@ -176,7 +176,7 @@ D:\wisland-src\
 | `clip` | `ui/pages/tools.py:144` `ClipboardPage` | 剪贴板 | 400 |
 | `trans` | `ui/pages/tools.py:568` `TranslatePage` | 翻译 | 330 |
 | `agent` | `ui/pages/agent.py:1219` `AgentPage` | Agent | 620 |
-| `cfg` | `ui/pages/settings.py:201` `SettingsPage` | 设置 | 360 |
+| `cfg` | `ui/pages/settings.py` `SettingsPage` | 设置 | 380 |
 
 **死页面**（定义完整但不在 `pages` 列表里，写新页面时别照着抄）：`ui/pages/system.py:281` `TasksPage`（`tasks` / 窗口 / 300）。
 
