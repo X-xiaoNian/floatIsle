@@ -124,7 +124,7 @@ class BaseTests(_Base):
 
 # ---------------------------------------------------------------- Provider 筛选
 class FilterTests(_Base):
-    """筛选维度按视觉稿改成 Provider（全部 / Claude Code / DeepSeek Harness）。
+    """筛选维度按视觉稿改成 Provider（全部 / Claude Code / DeepSeek Harness / Cursor）。
 
     状态不再占筛选位，改成每张卡片上的徽标 —— 五种状态在一屏里一眼可见，
     比先切筛选再看更省一次点击。
@@ -154,6 +154,14 @@ class FilterTests(_Base):
     def test_dsh_only(self):
         self.page._on_filter(2)
         self.assertEqual(sorted(self._ids()), ["b", "e"])
+
+    def test_cursor_chip_exists_and_filters(self):
+        self.page._on_filter(3)              # 第四枚胶囊 = Cursor
+        self.assertEqual(self.page._visible(), [])
+        self.render([_session("g", status=STATUS_IDLE, provider="cursor",
+                              title="Greeting conversation")])
+        self.page._on_filter(3)
+        self.assertEqual([s.id for s in self.page._visible()], ["g"])
 
     def test_same_index_is_noop(self):
         """点当前已选中的分段不该重排、不该丢选中项。"""
@@ -471,7 +479,8 @@ class EmptyStateTests(_Base):
 
     def test_nothing_installed(self):
         self.render([], installed=False)
-        self.assertEqual(self.page.lst.empty, "没有检测到 Claude Code 或 DeepSeek Harness")
+        self.assertEqual(self.page.lst.empty,
+                         "没有检测到 Claude Code / DeepSeek Harness / Cursor")
 
     def test_no_sessions_yet(self):
         self.render([])

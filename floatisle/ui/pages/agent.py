@@ -49,12 +49,14 @@ Qt = QtCore.Qt
 QRectF = QtCore.QRectF
 
 # Provider 筛选。索引与 _PROVIDERS 一一对应，第二项是 provider_id（空 = 全部）。
-# 胶囊是各自独立的圆角块（不像 Segmented 那样均分），所以全名放得下：
-# 「全部」+「Claude Code」+「DeepSeek Harness」实测 250 px，右侧排序还剩 340 的余量。
+# 胶囊是各自独立的圆角块（不像 Segmented 那样均分），全名放得下：
+# 「全部 / Claude Code / DeepSeek Harness」实测 250 px，加「Cursor」后约 340 px，
+# 右侧排序按钮仍有余量；新 Provider 进了 manifest 也要来这里加胶囊。
 _PROVIDERS: tuple[tuple[str, str], ...] = (
     ("全部", ""),
     ("Claude Code", "claude"),
     ("DeepSeek Harness", "dsh"),
+    ("Cursor", "cursor"),
 )
 
 _SORTS = ("最近活动", "名称")
@@ -1486,7 +1488,7 @@ class AgentPage(Page):
         if result is not None:
             errors = result.errors()
             if result.all_uninstalled():
-                return "没有检测到 Claude Code 或 DeepSeek Harness"
+                return "没有检测到 Claude Code / DeepSeek Harness / Cursor"
             if errors and len(errors) >= max(1, result.expected):
                 return "读取失败"
             if not errors and result.installed_any() and not result.sessions():
