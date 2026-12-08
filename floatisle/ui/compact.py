@@ -798,19 +798,21 @@ class CompactView:
     def peek_pet(self, dur: float = 2.5):
         """表情时刻（生命感）：正在显示时钟 / 播放条时临时借形象视图让表情被看见，
         演完自动回原视图（实时字幕同款思路：mode() 每帧检查，不加定时器）。
-        本来就在形象视图 = 表情本来就看得见，什么都不做。"""
-        if self.view == "pet":
-            return
-        self._peek_prev = self.view if self.view in self.views else "clock"
+        本来就在形象视图也要记下时刻（G4 反馈修正 2026-12-08）：直显气泡会
+        把 pet 视图盖成 activity，脸必须靠 _peek_until 才能在气泡图标位陪演；
+        借没借看 _peek_prev——没借到期就不动视图，不拉走用户自己的选择。"""
+        if self.view != "pet":
+            self._peek_prev = self.view if self.view in self.views else "clock"
+            self.set_view("pet")
         self._peek_until = time.monotonic() + max(0.8, dur)
-        self.set_view("pet")
 
     def _peek_tick(self):
-        """表情时刻到期回原视图；中途被滚轮转走就不拉回（尊重用户选择）。"""
+        """表情时刻到期回原视图；没借过（_peek_prev 空，用户本来就在
+        形象视图）到期只清时刻、不动视图；中途被滚轮转走就不拉回（尊重用户选择）。"""
         if self._peek_until and time.monotonic() >= self._peek_until:
             self._peek_until = 0.0
-            if self.view == "pet":
-                self.set_view(self._peek_prev or "clock")
+            if self._peek_prev and self.view == "pet":
+                self.set_view(self._peek_prev)
             self._peek_prev = ""
 
     def cycle_view(self, d: int):

@@ -992,10 +992,17 @@ class CompactViewPeekTests(unittest.TestCase):
         cv.mode()                                  # mode() 每帧触发归还
         self.assertEqual((cv.view, cv._peek_until), ("music", 0.0))
 
-    def test_already_pet_view_is_noop(self):
+    def test_pet_view_marks_moment_without_borrow(self):
+        # G4 反馈修正：本来就在形象视图也记下时刻——直显气泡会盖住 pet 视图，
+        # 脸要靠 _peek_until 在气泡图标位陪演；但没借就不拉走用户自己的视图。
         cv = self._cv("pet")
         cv.peek_pet(2.5)
-        self.assertEqual((cv.view, cv._peek_until), ("pet", 0.0))  # 本来就看得见，不借
+        self.assertEqual(cv.view, "pet")                       # 不切视图
+        self.assertEqual(cv._peek_prev, "")                    # 没借：到期不动视图
+        self.assertGreater(cv._peek_until, 0.0)                # 时刻记下了
+        cv._peek_until -= 10.0
+        cv.mode()
+        self.assertEqual((cv.view, cv._peek_until), ("pet", 0.0))   # 只清时刻
 
     def test_wheel_away_mid_peek_not_yanked_back(self):
         cv = self._cv("clock")
@@ -1027,6 +1034,22 @@ class CompactViewPeekTests(unittest.TestCase):
         cv._peek_until -= 10.0                    # 表情演完
         cv.mode()
         self.assertFalse(cv.busy())               # 回到静态气泡
+
+    def test_face_accompanies_bubble_in_pet_view(self):
+        # 用户停在形象视图时 peek_pet 只记时刻不借视图（G4 反馈修正）：
+        # 气泡照样弹，脸照样陪演，到期视图仍是用户选的 pet。
+        cv = self._cv("pet")
+        cv.show_activity({"title": "标题", "sub": "副标题", "glyph": "!"}, 6.0)
+        cv._view_t -= 10.0
+        cv.activity["start"] -= 10.0
+        self.assertFalse(cv.busy())
+        cv.peek_pet(2.5)
+        self.assertEqual(cv.mode(), "activity")   # 气泡照常显示
+        self.assertTrue(cv.busy())                # 脸在演：要帧
+        cv._peek_until -= 10.0
+        cv.mode()
+        self.assertEqual(cv.view, "pet")          # 用户视图没被拉走
+        self.assertFalse(cv.busy())
 
 
 class RealPipelineTests(unittest.TestCase):
