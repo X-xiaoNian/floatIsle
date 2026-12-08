@@ -13,6 +13,7 @@
 活桌面会让 backdrop 采样不停 _kick，掩盖停表判定（见 scratch/anim_baseline.py）。
 """
 import os
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,7 +23,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtGui, QtWidgets  # noqa: E402
 
 from floatisle.core.config import cfg  # noqa: E402
-from floatisle.ui.island import Island  # noqa: E402
+from floatisle.ui.island import AMBIENT_MS, Island  # noqa: E402
 from floatisle.ui.living import KIND_FULLSCREEN, Living  # noqa: E402
 from floatisle.ui.pages.base import Page  # noqa: E402
 
@@ -132,6 +133,67 @@ class IslandScheduleTests(unittest.TestCase):
         self.assertTrue(self.frames_until(lambda: not isl.timer.isActive()),
                         "细边静止后主 timer 应停表（收起态常态动画不适用于细边）")
         self.assertEqual(self.pet_updates - before, 0, "细边不画表情，不该推进弹簧")
+
+    # ---------- 脏标记跳帧（G6 §6.3-①）：纯常态节流、硬动画照画 ----------
+
+    def _count_updates(self):
+        """类级替换 Island.update，返回 (恢复用原方法, 计数列表)。"""
+        orig = Island.update
+        calls = []
+
+        def counted(w, *a, **kw):
+            calls.append(1)
+            return orig(w, *a, **kw)
+        return orig, calls, counted
+
+    def test_ambient_clock_idle_skips_frames(self):
+        """收起时钟静置（纯常态）：快速连推一帧不画，越过 AMBIENT_MS 心跳才落一帧。"""
+        isl = self.island
+        self.anchor()
+        isl.compact.set_view("clock")
+        self.assertTrue(self.frames_until(lambda: isl._ambient_only()),
+                        "收起时钟 + 全弹簧静止应进入纯常态档")
+        isl._tick()                             # 档位在该 tick 末尾的间隔块里落定
+        self.assertEqual(isl.timer.interval(), AMBIENT_MS, "纯常态 tick 档位应是 AMBIENT_MS")
+        _, calls, counted = self._count_updates()
+        with patch.object(Island, "update", counted):
+            for _ in range(15):                     # 快速连推（间隔 ≪100ms）：预算未到
+                isl._tick()
+            self.assertEqual(calls, [], "静置快速连推不该请求重绘")
+            time.sleep(0.12)                        # 越过 100ms 心跳窗口
+            isl._tick()
+            self.assertEqual(len(calls), 1, "心跳窗口一过应恰好落一帧")
+
+    def test_busy_view_paints_every_tick(self):
+        """音乐视图 busy() 恒真（硬档）：每个 tick 都照画——准绳「动画请求非零就照画」。"""
+        isl = self.island
+        self.anchor()
+        isl.compact.set_view("music")
+        for _ in range(3):
+            isl._tick()
+        self.assertFalse(isl._ambient_only())
+        _, calls, counted = self._count_updates()
+        with patch.object(Island, "update", counted):
+            for _ in range(10):
+                isl._tick()
+        self.assertEqual(len(calls), 10, "busy 视图必须每 tick 照画")
+        self.assertEqual(isl.timer.interval(), 16, "busy 视图 tick 档位回到 16ms")
+
+    def test_expanded_idle_skips_frames(self):
+        """展开静置：岛层完全静止（圆角呼吸只在收起态），同样按 AMBIENT_MS 心跳节流。"""
+        isl = self.island
+        self.anchor()
+        isl.expand()
+        self.assertTrue(self.frames_until(lambda: not isl.timer.isActive()),
+                        "展开动画收敛后主 timer 应停表")
+        _, calls, counted = self._count_updates()
+        with patch.object(Island, "update", counted):
+            for _ in range(15):
+                isl._tick()
+            self.assertEqual(calls, [], "展开静置快速连推不该请求重绘")
+            time.sleep(0.12)
+            isl._tick()
+        self.assertEqual(len(calls), 1, "心跳窗口一过应恰好落一帧")
 
 
 if __name__ == "__main__":

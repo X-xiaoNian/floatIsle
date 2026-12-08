@@ -43,6 +43,9 @@ BREAK = 64.0                     # 液桥拉断距离
 JOIN = 30.0                      # 靠近到这个距离时液桥伸出
 EDGE_MARGIN = 6
 STRIP_LENGTH, STRIP_DEPTH = 96.0, 4.0
+AMBIENT_MS = 100                 # 纯常态重绘间隔（§6.3-① 脏标记跳帧）：收起时钟静置时画面里
+                                 # 只剩圆角呼吸 0.27Hz / 边缘流光 0.09Hz / Agent 脉搏 0.54Hz，
+                                 # 变化率都 ≤1.1Hz，10fps 与 38Hz 观感无差；动画一动立刻回 16ms
 DROP_SLACK = 40.0                # 拖放感应带：胶囊外这一圈都算落点、都会出吞噬表情
 DROP_BAND_A = 1                  # 感应带的 alpha，1 就能被分层窗口命中（肉眼看不见）
 DROP_BAND_REACH = 48.0           # 感应带提前量：光标进到离本体这么近就先铺，拖得到才吞得下
@@ -304,6 +307,7 @@ class Island(QtWidgets.QWidget):
         self._bd_shown = None
         self._bd_prev = None
         self._bd_fade_t0 = 0.0
+        self._last_paint = 0.0                    # 脏标记跳帧：上一帧真正落笔的时刻
         self._shell_msg = 0
         self._dirty = QtCore.QRect()
 
@@ -691,6 +695,43 @@ class Island(QtWidgets.QWidget):
             return True                  # 收起态：常态动画（圆角呼吸 + 边缘流光）持续运行
         return False
 
+    def _ambient_only(self) -> bool:
+        """纯常态动画：收起 + 时钟视图 + 全部弹簧静止 + 活岛安静 + 无气泡/字幕/结果。
+
+        此刻画面里只剩圆角呼吸（0.27Hz）/ 边缘流光（0.09Hz）/ Agent 脉搏（0.54Hz）/
+        时钟进位（1/分钟）这类慢效果，重绘不必跟满 38Hz（§6.3-①）。音乐/形象视图、
+        气泡字幕期间 busy() 为真，不在此列。玻璃交叉淡化不算硬动画（那是身后画面
+        变了，不是岛自己在动），同样按常态档节流。"""
+        return (self.mode == "anchored" and not self.expanded and not self.drips
+                and (self.living is None or not self.living.moving())
+                and not self.compact.busy()
+                and all(s.rest for s in (self.sw, self.sh, self.fx, self.fy, self.along,
+                                         self.gap, self.neck_s, self.content_a,
+                                         self.compact_a, self.poke)))
+
+    def _frame_due(self) -> bool:
+        """本 tick 要不要真的重绘（脏标记跳帧）。准绳：动画请求非零就照画——
+
+        硬动画（吸附外的拖/吸、任一弹簧、水滴、活岛形变、气泡/字幕/结果）全部照画
+        不误；真正静下来后（含玻璃交叉淡化——那是身后画面变了，不是岛自己在动）
+        按 AMBIENT_MS 节流，窗口一过必画一帧（心跳兜底，任何漏标的变化最多迟
+        AMBIENT_MS 现身）。跳的是 update() 请求，tick 本身照跑。"""
+        if (self.mode != "anchored" or self.drips
+                or (self.living is not None and self.living.moving())
+                or self.compact.busy()):
+            self._last_paint = time.perf_counter()
+            return True
+        for s in (self.sw, self.sh, self.fx, self.fy, self.along, self.gap,
+                  self.neck_s, self.content_a, self.compact_a, self.poke):
+            if not s.rest:
+                self._last_paint = time.perf_counter()
+                return True
+        now = time.perf_counter()
+        if now - self._last_paint >= AMBIENT_MS / 1000.0:
+            self._last_paint = now
+            return True
+        return False
+
     def _tick(self):
         now = time.perf_counter()
         dt = min(1 / 30, max(1 / 240, now - self._last))
@@ -814,6 +855,10 @@ class Island(QtWidgets.QWidget):
         if not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
             self.timer.setInterval(16)
+        elif self._ambient_only():
+            # 纯常态：tick 也降到 100ms（重绘由 _frame_due 同步节流）；动画一动，busy/弹簧
+            # 判定立刻把档位拉回 16/33ms
+            self.timer.setInterval(AMBIENT_MS)
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
             # 只有常态动画：表情 / 音乐律动 / 提醒时 60fps，空闲（只有圆角呼吸）时 30fps
             self.timer.setInterval(16 if self.compact.busy() else 33)
@@ -1061,7 +1106,8 @@ class Island(QtWidgets.QWidget):
 
         # ---- 毛玻璃采样（后台线程）：覆盖当前形状 + 目标形状，一次截图够整段展开动画用 ----
         self._request_backdrop()
-        self.update(dirty)
+        if self._frame_due():                 # 脏标记跳帧：相同帧不再请求重绘
+            self.update(dirty)
 
     def _content_rect(self, tw, th, lbody: QtCore.QRectF | None = None) -> QtCore.QRect:
         """内容区：贴着吸附边、沿边居中（窗口坐标）。"""
@@ -1132,6 +1178,7 @@ class Island(QtWidgets.QWidget):
         if self._bd_shown is not None and self._bd_shown[0] is not self.backdrop.state[0]:
             self._bd_prev = self._bd_shown            # 旧背景淡出、新背景淡入
             self._bd_fade_t0 = time.perf_counter()
+            self._last_paint = 0.0                    # 新背景到达：不等心跳，下一 tick 立刻开画
         self._kick()
 
     # ================================================================ 绘制
