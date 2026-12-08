@@ -222,5 +222,116 @@ class PetPokeTests(unittest.TestCase):
         self.assertNotEqual(face.mood, "default")
 
 
+class GatedRepaintTests(unittest.TestCase):
+    """G6.0 §6.6：主页形象按画面指纹跳帧——静止的脸不许再 60fps 白画。
+
+    实测动因：展开主页静置 14.09% 单核，而设置页只有 ~0.8%——一个基本
+    不动的脸在无条件重绘。判定收敛在 PetFace（snapshot + activity_level），
+    PetWidget 只负责执行（跳重绘 + 计时器三档）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    @staticmethod
+    def _quiet(face: PetFace):
+        """关掉眨眼 / 瞬态 / 困倦，让脸能真正静止下来。"""
+        face.blink_at = time.monotonic() + 3600.0
+        face.surprise_until = 0.0
+        face.flash_mood, face.flash_until = "", 0.0
+        face.last_attention = time.monotonic()      # fresh：tired 目标恒 0
+
+    def test_snapshot_stable_when_settled(self):
+        face = PetFace()
+        look = QtCore.QPointF(120.0, 20.0)          # 跟随模式（< 420*s），不在近旁
+        self._quiet(face)
+        prev = face.snapshot()
+        for _ in range(8000):
+            face.update(look, False, 1.0)
+            cur = face.snapshot()
+            if cur == prev and face.activity_level() == "idle":
+                break
+            prev = cur
+        self.assertEqual(face.activity_level(), "idle", "弹簧收敛后应判定静止")
+        # rest 有容差：判 idle 后还可能有最后一帧 ≤eps 的 snap 补画，等它落定
+        face.update(look, False, 1.0)
+        s1 = face.snapshot()
+        face.update(look, False, 1.0)
+        self.assertEqual(face.snapshot(), s1, "静止的脸指纹必须逐位稳定")
+
+    def test_levels_follow_motion_and_time(self):
+        face = PetFace()
+        self._quiet(face)
+        face._wander = True                          # 东张西望 + 只有视线弹簧在动
+        face.ex.x = face.ex.target + 0.5
+        self.assertEqual(face.activity_level(), "soft")
+        face.rh.x = face.rh.target + 0.5             # 眼睑也动了：逐帧
+        self.assertEqual(face.activity_level(), "hard")
+        face.rh.x = face.rh.target
+        face._wander = False
+        face.ex.x = face.ex.target
+        face.mood = face._m = "laugh"
+        self.assertEqual(face.activity_level(), "hard", "弹跳表情必须逐帧")
+        face._m = "love"
+        self.assertEqual(face.activity_level(), "hard", "爱心脉冲必须逐帧")
+        face._m = "default"
+        face.blink_at = time.monotonic()             # 眨眼窗此刻开着
+        self.assertEqual(face.activity_level(), "hard")
+        face.blink_at = time.monotonic() + 3600.0
+        face.flash("happy", 5.0)
+        self.assertEqual(face.activity_level(), "hard", "瞬态表情必须逐帧")
+        face.flash_mood, face.flash_until = "", 0.0
+        self.assertEqual(face.activity_level(), "idle")
+        self.assertEqual(face.activity_level(True), "hard", "视线目标变了必须逐帧")
+
+    def test_petwidget_skips_paint_when_static(self):
+        from floatisle.ui.pages.home import PetWidget
+        w = PetWidget()
+        w.resize(120, 120)
+        w.show()
+        self.addCleanup(w.hide)
+        self.addCleanup(w._t.stop)
+        self._quiet(w.face)
+        paints = []
+        orig_update = w.update
+
+        def _rec(*a, **kw):
+            paints.append(1)
+            return orig_update(*a, **kw)
+
+        w.update = _rec
+        # 光标钉在跟随模式的位置（< 420*s，不在近旁）：收敛后不再重绘。
+        # 判据用「快照连续两拍稳定 + 心跳档」，level==idle 时可能还差最后一帧 snap
+        with patch("floatisle.ui.pages.home.QtGui.QCursor.pos",
+                   return_value=QtCore.QPoint(400, 100)):
+            prev = w.face.snapshot()
+            for _ in range(8000):
+                w._on_frame()
+                cur = w.face.snapshot()
+                if cur == prev and w._t.interval() == 100:
+                    break
+                prev = cur
+        self.assertEqual(w._t.interval(), 100, "静止后计时器应是心跳档")
+        n_static = len(paints)
+        self.assertGreater(n_static, 0, "收敛过程中至少画过一次")
+        with patch("floatisle.ui.pages.home.QtGui.QCursor.pos",
+                   return_value=QtCore.QPoint(400, 100)):
+            for _ in range(10):
+                w._on_frame()
+        self.assertEqual(len(paints), n_static, "静止后不该再重绘")
+        # 光标一动：立刻重绘；跳得远（>420*s）进东张西望 → 漂移档 50ms
+        with patch("floatisle.ui.pages.home.QtGui.QCursor.pos",
+                   return_value=QtCore.QPoint(3000, 100)):
+            w._on_frame()
+        self.assertEqual(len(paints), n_static + 1)
+        self.assertEqual(w._t.interval(), 50)
+
+
 if __name__ == "__main__":
     unittest.main()

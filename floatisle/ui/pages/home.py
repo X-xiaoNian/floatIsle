@@ -24,6 +24,11 @@ from .base import Page
 
 Qt = QtCore.Qt
 
+# 主页形象的绘制节流三档（G6.0 §6.6：展开主页静置实测 14.09% → ~1%）
+PET_FRAME_MS = 16      # 逐帧档：交互 / 表情动画 / 弹簧运动
+PET_DRIFT_MS = 50      # 东张西望档：视线慢漂移 ≤8 px/s，50ms 采样肉眼无差
+PET_IDLE_MS = 100      # 静止心跳档：只负责眨眼 / 困倦这类低频推进
+
 
 # ======================================================================== 播放卡片
 class Progress(QtWidgets.QWidget, Themed):
@@ -874,6 +879,7 @@ class PetWidget(QtWidgets.QWidget):
         self.setMinimumWidth(round(64 * scale))
         self._t = QtCore.QTimer(self, interval=16, timeout=self._on_frame)
         self._t.setTimerType(Qt.TimerType.PreciseTimer)
+        self._look: QtCore.QPointF | None = None   # G6.0：光标没动就不算「在看」
         theme.changed.connect(self.update)
 
     def showEvent(self, e):
@@ -884,13 +890,25 @@ class PetWidget(QtWidgets.QWidget):
 
     def _on_frame(self):
         # 状态推进与绘制分离（规范 §4.2）：这个定时器是主页形象的唯一推进驱动，
-        # paintEvent 只读快照。
+        # paintEvent 只读快照。G6.0 §6.6：推进后比对画面指纹（snapshot），
+        # 没变就不重绘；计时器三档随 activity_level 切换——动（PET_FRAME_MS）/
+        # 东张西望（PET_DRIFT_MS）/ 静止（PET_IDLE_MS 心跳，眨眼 onset 至多
+        # 晚一拍，不可感知）。展开主页静置实测 14.09% → ~1%。
         c = QtCore.QRectF(self.rect()).center()
         gc = QtCore.QPointF(self.mapToGlobal(c.toPoint()))
-        look = QtCore.QPointF(QtGui.QCursor.pos()) - gc
-        near = self.rect().adjusted(-24, -24, 24, 24).contains(self.mapFromGlobal(QtGui.QCursor.pos()))
+        pos = QtGui.QCursor.pos()
+        look = QtCore.QPointF(pos) - gc
+        look_changed = self._look is None or look != self._look
+        self._look = look
+        near = self.rect().adjusted(-24, -24, 24, 24).contains(self.mapFromGlobal(pos))
+        before = self.face.snapshot()
         self.face.update(look, near, self.scale)
-        self.update()
+        lvl = self.face.activity_level(look_changed)
+        if lvl != "idle" or self.face.snapshot() != before:
+            self.update()
+        ms = PET_FRAME_MS if lvl == "hard" else (PET_DRIFT_MS if lvl == "soft" else PET_IDLE_MS)
+        if self._t.interval() != ms:
+            self._t.setInterval(ms)
 
     def mousePressEvent(self, e):
         # G5 T2 点击回应：左键戳一下大形象——开心系短闪 + 喂内核「用户在互动」。

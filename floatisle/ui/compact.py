@@ -71,6 +71,10 @@ class PetFace:
     }
     # 原有表情与两组新增表情共同参与随机轮换。
     MOODS = [*BASE_MOODS, *MOOD_SETS["daily"], *MOOD_SETS["interactive"]]
+    # paint 里直接读钟做动画的表情（弹跳 / 爱心脉冲 / 泪滴摆动 / 咀嚼系嘴型）
+    # ——这些表情在场时画面逐帧都不同，绘制节流必须保持逐帧档（G6.0 §6.6）。
+    ANIMATED_MOODS = frozenset(("laugh", "devour", "chew", "stretch", "yawn",
+                                "love", "cry", "moved"))
 
     def __init__(self):
         from .anim import Spring
@@ -85,6 +89,7 @@ class PetFace:
         self.mood = "default"
         self._last_mood = ""
         self._near = False
+        self._wander = False            # 是否处于东张西望漂移（G6.0 绘制分档用）
         self._last_pick = 0.0            # 上次靠近换表情的时刻（NEAR_MOOD_GAP_S 节流）
         self.blink_at = time.monotonic() + 2.5
         self.last_attention = time.monotonic()
@@ -169,8 +174,9 @@ class PetFace:
         elif self.flash_mood:
             self.flash_mood = ""
             self.flash_until = 0.0
-        # 视线
-        if not near and abs(look.x()) > 420 * s:
+        # 视线（记住是否处于东张西望漂移，供 activity_level 分档）
+        self._wander = not near and abs(look.x()) > 420 * s
+        if self._wander:
             tx = math.sin(now * 0.55) * 0.8 + math.sin(now * 1.7) * 0.15
             ty = math.sin(now * 0.37) * 0.35
         else:
@@ -219,7 +225,7 @@ class PetFace:
         for sp in (self.ex, self.ey, self.lh, self.rh, self.tired, self.wide, self.morph, self.blush):
             sp.step(dt)
         # 眨眼（特殊表情时不眨）
-        dur = 0.16 + 0.18 * self.tired.x
+        dur = self._blink_dur()
         if now >= self.blink_at + dur:
             gap = 2.4 + (math.sin(now * 12.9898) * 0.5 + 0.5) * 3.2
             self.blink_at = now + gap * (1.6 if self.tired.x > 0.3 else 1.0)
@@ -229,6 +235,41 @@ class PetFace:
         # 写表现快照，paint 只读这两个值
         self._m = m
         self.blink = b
+
+    # ---------- 绘制节流（G6.0 §6.6） ----------
+    def _blink_dur(self) -> float:
+        return 0.16 + 0.18 * self.tired.x
+
+    def snapshot(self) -> tuple:
+        """paint 全部读数的指纹（八组弹簧位置、眨眼系数、表情、按压形变）。
+        静止时 Spring.step 把 x 精确吸附到 target，指纹逐位稳定；动一下就变
+        ——主页形象据此跳过「画面没变」的重绘（floatisle/ui/pages/home.py
+        PetWidget._on_frame，展开主页静置实测 14.09% → ~1%）。"""
+        return (self.ex.x, self.ey.x, self.lh.x, self.rh.x, self.tired.x,
+                self.wide.x, self.morph.x, self.blush.x, self.blink, self._m,
+                self.spread, self.tilt)
+
+    def activity_level(self, look_changed: bool = False) -> str:
+        """画面还动不动（只服务绘制节流，不影响状态推进）：
+        hard=逐帧；soft=东张西望慢漂移；idle=静止心跳。
+        paint 直接读钟的动画项全部收敛在 ANIMATED_MOODS，这些表情在场时
+        必须逐帧；眨眼窗、瞬态表情、惊讶同理。"""
+        now = time.monotonic()
+        if (self.flash_mood and now < self.flash_until) or now < self.surprise_until:
+            return "hard"
+        if self.blink_at <= now < self.blink_at + self._blink_dur():
+            return "hard"
+        if self._m in self.ANIMATED_MOODS:
+            return "hard"
+        moving = [sp for sp in (self.ex, self.ey, self.lh, self.rh, self.tired,
+                                self.wide, self.morph, self.blush) if not sp.rest]
+        if moving:
+            # 东张西望只有视线弹簧在追慢漂移目标，50ms 采样与逐帧肉眼无差
+            if self._wander and all(sp is self.ex or sp is self.ey or sp is self.tired
+                                    for sp in moving):
+                return "soft"
+            return "hard"
+        return "hard" if look_changed else "idle"
 
     # ---------- 绘制 ----------
     @staticmethod

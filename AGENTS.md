@@ -292,6 +292,7 @@ D:\wisland-src\
 | `KEEP` / `HEARTBEAT_S` / `ALIVE_S` / `QT_QUIET_CAP` | `core/crash.py:26-29` | 40 / 60.0 / 5.0 / 400 | 崩溃日志保留数 / 心跳 / alive 刷新 / Qt 消息洪泛上限 |
 | `EXP_W` / `PAD` / `NAV_H` | `ui/island.py:35-37` | 640 / 12 / 36 | 展开态宽度 / 内边距 / 导航栏高 |
 | `AMBIENT_MS` | `ui/island.py:46` | 100 | 纯常态重绘心跳（G6 跳帧）：收起时钟静置 / 展开静置按它节流 `update()`，硬动画照画 16ms；改小费电、改大呼吸光带变顿 |
+| `PET_FRAME_MS` / `PET_DRIFT_MS` / `PET_IDLE_MS` | `ui/pages/home.py:28-30` | 16 / 50 / 100 | 主页形象绘制三档（G6 §6.6）：动 / 东张西望漂移 / 静止心跳；配套 `PetFace.snapshot()` 指纹与 `activity_level()` 分档 |
 | `FILLET` / `BREAK` / `JOIN` | `ui/island.py:38-40` | 13.0 / 64.0 / 30.0 | 液态外形：内圆角 / 断开距离 / 聚并距离 |
 | `EDGE_MARGIN` | `ui/island.py:41` | 6 | 贴边留白 |
 | `H_IDLE` / `H_MEDIA` / `H_ACT` / `H_SUB` / `W_TEXT` | `ui/compact.py:18-23` | 34 / 36 / 40 / 60 / 640 | 收起态四种高度 / 文本展开宽度 |
