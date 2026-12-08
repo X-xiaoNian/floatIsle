@@ -18,16 +18,19 @@ from PySide6 import QtWidgets
 from floatisle.core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                        BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
                                        BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST,
-                                       BehaviorDecision, SOURCE_AGENT,
+                                       BehaviorDecision, EmotionState, LifeSnapshot,
+                                       Personality, SOURCE_AGENT,
                                        SOURCE_ENVIRONMENT, SOURCE_MEDIA,
                                        SOURCE_SYSTEM, SOURCE_USER)
-from floatisle.ui.life_host import (BEHAVIOR_FACES, KIND_ABSORB_OK, KIND_AGENT_ERROR,
+from floatisle.ui.life_host import (BEHAVIOR_FACES, IDLE_FACE_S, KIND_ABSORB_OK,
+                                    KIND_AGENT_ERROR,
                                     KIND_AGENT_TURN, KIND_CONTEXT, KIND_MAIL,
                                     KIND_MEDIA_TRACK, KIND_NEAR, KIND_NOTIFY,
                                     KIND_STOCK_ALERT, RecentGate, apply_decision,
                                     evt_absorb_ok, evt_agent, evt_context, evt_mail,
                                     evt_media_track, evt_near, evt_notify,
-                                    evt_stock_alert, media_key, pick_idle_mood)
+                                    evt_stock_alert, expression_for, media_key,
+                                    modulated_duration, mood_candidates, pick_idle_mood)
 
 NOW = 1000.0
 
@@ -279,6 +282,122 @@ class ApplyDecisionTests(unittest.TestCase):
             self.assertEqual(warn.call_count, 3)
 
 
+def _snap(v=0.0, a=0.0, c=0.0, soc=0.5, cur=0.5, calm=0.5, play=0.5) -> LifeSnapshot:
+    """情绪快照构造器：默认全中性（人格 0.5）。"""
+    return LifeSnapshot.from_state(EmotionState(v, a, c),
+                                   Personality(sociability=soc, curiosity=cur,
+                                               calmness=calm, playfulness=play), 0.0)
+
+
+def _mood_tally(kind: str, snap: LifeSnapshot, rounds: int = 200) -> dict:
+    """固定种子序列穷举：统计候选表情出现次数（分布断言用）。"""
+    tally: dict = {}
+    for seed in range(rounds):
+        mood, _dur = expression_for(_dec(kind), snap, random.Random(seed))
+        tally[mood] = tally.get(mood, 0) + 1
+    return tally
+
+
+class EmotionExpressionTests(unittest.TestCase):
+    """G2.2 T1：情绪调制——同一行为在不同情绪背景下有不同但合理的表达。
+
+    全部走 expression_for / mood_candidates / modulated_duration 纯函数，
+    固定种子穷举 ⇒ 结果逐运行可复现（规范 T1 验收第 2 条）。
+    """
+
+    def test_neutral_majority_base_mood(self):
+        """中性快照下基准表情仍占主导（情绪是变奏，不是换剧本）。"""
+        tally = _mood_tally(BEHAVIOR_ACKNOWLEDGE, _snap())
+        self.assertGreater(tally.get("wink", 0), 120)          # 200 局中 ≥60%
+
+    def test_valence_shifts_acknowledge(self):
+        """愉悦背景推向开心系，不悦背景才会出现嘟嘴。"""
+        up = _mood_tally(BEHAVIOR_ACKNOWLEDGE, _snap(v=0.9))
+        down = _mood_tally(BEHAVIOR_ACKNOWLEDGE, _snap(v=-0.9))
+        pos_up = up.get("happy", 0) + up.get("love", 0) + up.get("star", 0)
+        pos_down = down.get("happy", 0) + down.get("love", 0) + down.get("star", 0)
+        self.assertGreater(pos_up, pos_down)
+        self.assertEqual(down.get("pout", 0) > 0, True)        # 负效价才见嘟嘴
+        self.assertEqual(up.get("pout", 0), 0)                 # 正效价权重为 0，不该出现
+
+    def test_low_comfort_biases_shy(self):
+        """紧张（低舒适）时回应里混入谨慎的害羞。"""
+        tally = _mood_tally(BEHAVIOR_ACKNOWLEDGE, _snap(c=-0.9))
+        self.assertGreater(tally.get("shy", 0), 15)
+
+    def test_curiosity_boosts_curious_weight(self):
+        weights_hi = dict(mood_candidates(BEHAVIOR_CURIOUS, _snap(cur=1.0)))
+        weights_lo = dict(mood_candidates(BEHAVIOR_CURIOUS, _snap(cur=0.0)))
+        self.assertGreater(weights_hi["curious"], weights_lo["curious"])
+
+    def test_playfulness_boosts_playful_weight(self):
+        hi = dict(mood_candidates(BEHAVIOR_CELEBRATE, _snap(play=1.0)))["playful"]
+        lo = dict(mood_candidates(BEHAVIOR_CELEBRATE, _snap(play=0.0)))["playful"]
+        self.assertGreater(hi, lo)
+
+    def test_rest_low_arousal_sleepy(self):
+        """低唤醒的休息倾向 → 打哈欠 / 睡 / 伸懒腰占绝对主导。"""
+        tally = _mood_tally(BEHAVIOR_REST, _snap(a=-0.9))
+        sleepy = tally.get("yawn", 0) + tally.get("sleep", 0) + tally.get("stretch", 0)
+        self.assertGreater(sleepy, 170)                        # 200 局中 ≥85%
+
+    def test_duration_neutral_equals_base(self):
+        for kind, (_m, base) in BEHAVIOR_FACES.items():
+            self.assertEqual(modulated_duration(kind, _snap(), 0.5), base)
+
+    def test_duration_arousal_and_calmness(self):
+        base = BEHAVIOR_FACES[BEHAVIOR_ACKNOWLEDGE][1]
+        self.assertLess(modulated_duration(BEHAVIOR_ACKNOWLEDGE, _snap(a=0.9)), base)
+        rest_base = BEHAVIOR_FACES[BEHAVIOR_REST][1]
+        long = modulated_duration(BEHAVIOR_REST, _snap(a=-0.9, calm=1.0), 1.0)
+        self.assertGreater(long, rest_base)
+
+    def test_duration_clamped_all_kinds(self):
+        """边界输入（±1 / 人格 0 与 1 / 强度 0 与 1）不越 [0.6, 3.2] 界。"""
+        for kind in BEHAVIOR_FACES:
+            for calm in (0.0, 1.0):
+                for inten in (0.0, 1.0):
+                    for a in (-1.0, 1.0):
+                        d = modulated_duration(kind, _snap(a=a, calm=calm), inten)
+                        self.assertGreaterEqual(d, 0.6, f"{kind}/{a}/{calm}/{inten}")
+                        self.assertLessEqual(d, 3.2, f"{kind}/{a}/{calm}/{inten}")
+
+    def test_deterministic_same_seed_same_pick(self):
+        for kind in BEHAVIOR_FACES:
+            for snap in (_snap(v=0.8), _snap(a=-0.8), _snap(c=-0.8)):
+                first = expression_for(_dec(kind), snap, random.Random(7))
+                second = expression_for(_dec(kind), snap, random.Random(7))
+                self.assertEqual(first, second, kind)
+
+    def test_snap_none_falls_back_to_g2_mapping(self):
+        for kind, (mood, dur) in BEHAVIOR_FACES.items():
+            self.assertEqual(expression_for(_dec(kind), None), (mood, dur))
+        self.assertEqual(expression_for(_dec(BEHAVIOR_IDLE_VARIATION), None),
+                         ("", IDLE_FACE_S))                    # 待机由调用方 pick_idle_mood 兜底
+
+    def test_idle_variation_uses_moods_and_avoids_current(self):
+        moods = ("happy", "wink", "sleep")
+        for seed in range(50):
+            mood, _d = expression_for(_dec(BEHAVIOR_IDLE_VARIATION), _snap(v=0.9),
+                                      random.Random(seed), moods=moods,
+                                      current_mood="wink")
+            self.assertIn(mood, ("happy", "sleep"))
+            self.assertNotEqual(mood, "wink")                  # 避开当前表情
+        up = sum(expression_for(_dec(BEHAVIOR_IDLE_VARIATION), _snap(v=0.9),
+                                random.Random(s), moods=moods,
+                                current_mood="wink")[0] == "happy" for s in range(200))
+        self.assertGreater(up, 120)                            # 正效价待机偏向开心系
+
+    def test_apply_decision_with_snapshot_and_without(self):
+        face = _FakeFace()
+        apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), face, snap=_snap(), rng=random.Random(3))
+        self.assertEqual(len(face.flashed), 1)
+        self.assertIn(face.flashed[0][0], ACK_POOL)
+        legacy = _FakeFace()
+        apply_decision(_dec(BEHAVIOR_ACKNOWLEDGE), legacy)     # 无快照 = G2 固定映射
+        self.assertEqual(legacy.flashed, [("wink", 1.2)])
+
+
 class PetFaceWhitelistTests(unittest.TestCase):
     """映射表里的表情必须全在真 PetFace 的 flash() 白名单内（离屏校验）。"""
 
@@ -291,6 +410,22 @@ class PetFaceWhitelistTests(unittest.TestCase):
         allowed = set(PetFace.MOODS) | set(FLASH_MOODS) | set(REST_MOODS)
         for kind, (mood, _dur) in BEHAVIOR_FACES.items():
             self.assertIn(mood, allowed, f"{kind} 映射到白名单外表情 {mood!r}")
+
+    def test_all_emotion_candidates_are_flashable(self):
+        """G2.2 T1：情绪候选池在任何情绪角落挑出的表情都必须能被 flash() 接受。"""
+        from floatisle.ui.compact import FLASH_MOODS, REST_MOODS, PetFace
+        allowed = set(PetFace.MOODS) | set(FLASH_MOODS) | set(REST_MOODS)
+        kinds = [BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CURIOUS, BEHAVIOR_CELEBRATE,
+                 BEHAVIOR_COMFORT, BEHAVIOR_REST]
+        for kind in kinds:
+            for v in (-1.0, -0.3, 0.0, 0.3, 1.0):
+                for a in (-1.0, 0.0, 1.0):
+                    for c in (-1.0, 0.0, 1.0):
+                        snap = _snap(v=v, a=a, c=c)
+                        for mood, w in mood_candidates(kind, snap):
+                            self.assertGreaterEqual(w, 0.0, f"{kind}/{mood} 权重为负")
+                            self.assertIn(mood, allowed,
+                                          f"{kind} 候选 {mood!r} 在白名单外")
 
     def test_real_petface_accepts_every_mapping(self):
         from floatisle.ui.compact import PetFace
@@ -375,6 +510,22 @@ def _fake_ctx(island=None):
                            island=island)
 
 
+# G2.2 T1：宿主路径的表情按内核情绪快照加权抽选（expression_for），不再是
+# BEHAVIOR_FACES 一对一——宿主路径断言「表情 ∈ 该行为候选池、时长在夹紧区间」；
+# 精确 (mood, dur) 断言只属于无快照的 apply_decision 直调路径（ApplyDecisionTests）。
+ACK_POOL = frozenset({"wink", "happy", "love", "star", "shy", "relieved", "pout"})
+CURIOUS_POOL = frozenset({"curious", "star", "confused", "playful", "squint", "shy"})
+
+
+def _pool_flash(case, face, pool, times=1):
+    """宿主路径断言：次数、每个表情都在候选池里、时长被夹在 [0.6, 3.2] 秒。"""
+    case.assertEqual(len(face.flashed), times)
+    for mood, dur in face.flashed:
+        case.assertIn(mood, pool)
+        case.assertGreaterEqual(dur, 0.6)
+        case.assertLessEqual(dur, 3.2)
+
+
 class LifeHostTests(unittest.TestCase):
     """外壳行为：开关门、合并窗、双形象演出、接线摘线、诊断限频。"""
 
@@ -392,6 +543,8 @@ class LifeHostTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def _host(self, **kw):
+        # 固定种子：表情抽选随机源与内核同种子 ⇒ 断言逐运行可复现
+        kw.setdefault("seed", 2026)
         return LifeHost(living=self.living, face=self.face, home_face=self.home,
                         clock=self.clk, **kw)
 
@@ -419,8 +572,8 @@ class LifeHostTests(unittest.TestCase):
     def test_notify_flashes_both_faces_no_bump(self):
         host = self._host()
         host.on_notify({"app": "微信", "kind": "im"})
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])
-        self.assertEqual(self.home.flashed, [("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL)
+        _pool_flash(self, self.home, ACK_POOL)
         self.assertEqual(self.living.bumps, 0)
 
     def test_notify_gate_swallows_burst(self):
@@ -438,12 +591,12 @@ class LifeHostTests(unittest.TestCase):
     def test_mail_via_mailcheck_flashes(self):
         host = self._host()
         host.on_mail({"count": 2, "user": "a@x.com"})
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL)
 
     def test_stock_alert_flashes(self):
         host = self._host()
         host.on_stock_alert({"code": "sh000001", "name": "上证", "pct": 3.5})
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL)
 
     def test_media_track_change_and_gate(self):
         host = self._host()
@@ -472,7 +625,7 @@ class LifeHostTests(unittest.TestCase):
         host.on_agent("session_started", {})
         self.assertEqual(self.face.flashed, [])
         host.on_agent("turn_done", {"provider": "claude"})
-        self.assertEqual(self.face.flashed, [("curious", 1.6)])
+        _pool_flash(self, self.face, CURIOUS_POOL)
 
     def test_absorb_failure_skipped_success_acknowledges(self):
         host = self._host()
@@ -480,8 +633,8 @@ class LifeHostTests(unittest.TestCase):
         self.assertEqual((self.face.flashed, self.living.bumps), ([], 0))
         self.clk.advance(1)
         host.on_absorb("clip", True)
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])   # user 来源 → acknowledge
-        self.assertEqual(self.home.flashed, [("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL)                 # user 来源 → acknowledge
+        _pool_flash(self, self.home, ACK_POOL)
         self.assertEqual(self.living.bumps, 0)                 # celebrate 才鼓，acknowledge 不鼓
 
     def test_near_gate(self):
@@ -506,7 +659,12 @@ class LifeHostTests(unittest.TestCase):
         host.on_stock_alert(None)
         host.on_media(None)
         host.on_agent("turn_done", None)
-        self.assertEqual(self.face.flashed, [("wink", 1.2), ("curious", 1.6)])
+        self.assertEqual(len(self.face.flashed), 2)
+        self.assertIn(self.face.flashed[0][0], ACK_POOL)       # notify → acknowledge 候选池
+        self.assertIn(self.face.flashed[1][0], CURIOUS_POOL)   # agent turn_done → curious 候选池
+        for _mood, dur in self.face.flashed:
+            self.assertGreaterEqual(dur, 0.6)
+            self.assertLessEqual(dur, 3.2)
 
     def test_strip_blocks_face_until_revealed(self):
         """集成（规范 §9）：细边时表情不演，出细边后下一次照常（无排队回放）。"""
@@ -517,7 +675,7 @@ class LifeHostTests(unittest.TestCase):
         self.clk.advance(GATE_NOTIFY_S + 1)
         self.living._strip = False
         host.on_notify({"app": "b", "kind": "im"})
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL)
 
     # ---------------- 表情时刻（收起态借形象视图） ----------------
     def test_flash_peeks_compact_when_playing_view(self):
@@ -533,7 +691,7 @@ class LifeHostTests(unittest.TestCase):
         island.expanded = True
         host = self._host(island=island)
         host.on_notify({"app": "a", "kind": "im"})
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])   # 表情照演
+        _pool_flash(self, self.face, ACK_POOL)                 # 表情照演
         self.assertEqual(island.compact.peeks, [])             # 展开态不借视图
 
     # ---------------- G2.1：语义合并键 ----------------
@@ -579,7 +737,7 @@ class LifeHostTests(unittest.TestCase):
         host = self._host()
         host.on_notify({"app": "a", "kind": "im"})
         self.assertGreater(host._core.emotions.valence, 0.0)
-        self.assertEqual(self.face.flashed, [("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL)
         self._set_enabled(False)
         host.reload()
         self.assertAlmostEqual(host._core.emotions.valence, 0.0)   # 内核复位
@@ -589,7 +747,7 @@ class LifeHostTests(unittest.TestCase):
         host.reload()
         self.assertTrue(host._timer.isActive())
         host.on_notify({"app": "a", "kind": "im"})                  # 新窗新内核：立刻再演
-        self.assertEqual(self.face.flashed, [("wink", 1.2), ("wink", 1.2)])
+        _pool_flash(self, self.face, ACK_POOL, times=2)
 
     # ---------------- 自主行为与诊断 ----------------
     def test_tick_dispatches_due_behaviors(self):
@@ -697,7 +855,7 @@ class RealPipelineTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         pet = PetFace()
-        host = LifeHost(face=pet, clock=_Clock())
+        host = LifeHost(face=pet, clock=_Clock(), seed=2026)
         host.on_notify({"app": "微信", "kind": "im"})
-        self.assertEqual(pet.flash_mood, "wink")           # 事件 → 内核 → 真表情
+        self.assertIn(pet.flash_mood, ACK_POOL)            # 事件 → 内核 → 真表情（候选池内）
         self.assertGreater(pet.flash_until, 0.0)
