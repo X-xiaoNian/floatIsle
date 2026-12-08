@@ -37,6 +37,7 @@
 | `docs/tasks/G2.2-life-expression.md` | G2.2 实际开发人员 | T0–T5 可执行任务、源码盘点要求、消息牵引动效、测试矩阵与阶段退出条件 |
 | `docs/架构/overview.md` | 负责总体架构与跨模块设计的人 | 六项核心原则、模块边界、事件契约、生命与 Agent 解耦、动画生命周期、故障隔离、性能与验收要求 |
 | `docs/架构/performance-animation.md` | 负责动画调度、性能优化与相关回归测试的人 | 当前动画实现基线、活动生命周期、PetFace 更新 / 绘制边界、Living 活动判定、定时器与轮询、性能测量和验收矩阵 |
+| `docs/架构/expression-matrix.md` | G5 交互与视觉开发者 | 表情优先级与过渡规则、行为 × 情绪候选矩阵、调度冷却、颜色与主题边界（D3/D4 拍板备案） |
 
 写作约定：
 
@@ -220,9 +221,9 @@ app.py ──► ui/ ──► services/ ──► core/
 | --- | ---: | --- |
 | `ui/island.py` | 1841 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
 | `ui/widgets.py` | 803 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit`…），跟随主题 |
-| `ui/compact.py` | 1194 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情） |
+| `ui/compact.py` | 1438 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情、Life Leads 气泡与表情时刻陪演、靠近换脸 6s 节流与 poke 点击回应） |
 | `ui/rest.py` | 158 | 休息教练：`GetLastInputInfo` 计工作时长，超阈值用气泡 + 表情提醒（`island.living.rest.*`） |
-| `ui/life_host.py` | 451 | 生命感适配层（G2）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、`LifeHost` 宿主（持 LifeCore、接七路信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
+| `ui/life_host.py` | 815 | 生命感适配层（G2–G5）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、G2.2 T1 情绪调制、G4 `AgentRhythm` 节奏摘要与 `agent_influence` / `agent_strength` 开关、G5 poke 槽、`LifeHost` 宿主（持 LifeCore、接信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
 | `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
 | `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
@@ -346,10 +347,10 @@ cd D:\wisland-src
 | `test_plugins.py` | 9 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删 |
 | `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
-| `test_petface.py` | 7 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推 |
+| `test_petface.py` | 11 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |
 | `test_life_model.py` | 24 | LifeCore 领域模型：边界裁剪、白名单拒绝、frozen 不可变、AST import 纯净 |
 | `test_life_kernel.py` | 44 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应；G2.2 T2 按类自主节奏窗（首问排班、三档窗口首演、事件-询问共用冷却、10h 频率钉子、一次一决策） |
-| `test_life_host.py` | 79 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退）、T2 顽皮加权 |
+| `test_life_host.py` | 106 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退）、T2 顽皮加权 |
 | `test_life_leads.py` | 17 | G2.2 T3 Life Leads：察觉期借视图不弹气泡、直显路径零变化、合并计数不重播察觉（普通气泡覆盖不合并、音量条永不合并）、leads 气泡全程要帧与静态气泡入场后释放、过期补帧 singleShot 的 arm/替换/触发、`leads_available()` 判定链、三种气泡离屏绘制冒烟 |
 
 **测试注意事项**：

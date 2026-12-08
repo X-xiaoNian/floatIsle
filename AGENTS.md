@@ -296,6 +296,9 @@ D:\wisland-src\
 | `H_IDLE` / `H_MEDIA` / `H_ACT` / `H_SUB` / `W_TEXT` | `ui/compact.py:18-23` | 34 / 36 / 40 / 60 / 640 | 收起态四种高度 / 文本展开宽度 |
 | `SUB_HOLD_S` | `ui/compact.py:22` | 7.0 | 字幕结束后多久回原视图 |
 | `LEADS_NOTICE_S` / `LEADS_NOTICE_MEDIA_S` / `LEADS_REVEAL_S` / `ACTIVITY_ANIM_S` | `ui/compact.py` | 0.20 / 0.50 / 0.30 / 0.8 | Life Leads 察觉期（轻视图 / 播放条来源） / 拉出滑入 / 静态气泡入场帧预算（G2.2 T3） |
+| `NEAR_MOOD_GAP_S` | `ui/compact.py` | 6.0 | 靠近换表情最短间隔（G5 T2：鼠标晃动不变脸戏法） |
+| `GATE_POKE_S` / `AGENT_EVENT_TTL_S` | `ui/life_host.py` | 15.0 / 30.0 | 戳一下合并窗（G5 T2 连点防刷屏）/ Agent 事件过期（G4 R4） |
+| `AGENT_RHYTHM_WINDOW_S` / `AGENT_RHYTHM_MIN_TURNS` | `ui/life_host.py` | 1200.0 / 3 | G4 R3：「持续工作」一波的窗口（20 分钟）/ 达标轮数 |
 | `ICON_W` / `GAP` / `LONG_PRESS_MS` | `ui/nav.py:21-23` | 34.0 / 16.0 / 380 | 导航图标宽 / 间距 / 长按拖动阈值 |
 | `DOWN` / `HALFTONE` | `ui/glass.py:18` / `:39` | 12 / 4 | 模糊降采样级别 / 半调采样步长 |
 | `CTRL_W` | `ui/pages/settings.py:109` | 240 | 设置页右侧控件统一宽度 |
