@@ -415,7 +415,7 @@ def _own_rows(card: "Card") -> list:
     """卡片里的全部行，含嵌套区（自定义渐变编辑区）内部的。
 
     深度遍历而不是读 `card.layout()` 逐项取：后者只拿到直接挂的行（主题卡 4 行），
-    「渐变起点 / 起点透明度 / 从预设起步」这 6 行在 `_custom_body` 里捞不到，
+    「渐变起点 / 起点透明度 / 从预设起步」这些行在 `_custom_body` 里捞不到，
     搜「透明度」会命中 0 项还弹「没有匹配」（2026-12-08 实测）。
     顺序按对象树深度优先，与视觉顺序一致。
     """
@@ -831,7 +831,7 @@ class SettingsPage(Page):
     def _sync_counts(self):
         """组头右边的「N 项」按当前是否命中算。
 
-        数的范围与搜索一致（`_rows_of`）：自定义渐变编辑区收起时那 6 行不算，
+        数的范围与搜索一致（`_rows_of`）：自定义渐变编辑区收起时嵌套区那几行不算，
         否则「外观」会显示 10 项，而屏幕上只看得见 4 项。
         不能用 `isHidden()` 数：父容器藏起来时子控件的 `isHidden()` 仍是 False。
         """
@@ -1022,6 +1022,11 @@ class SettingsPage(Page):
         self._sw1.clicked.connect(lambda: self._pick_custom_color("tint"))
         self._sw2.clicked.connect(lambda: self._pick_custom_color("tint2"))
 
+        # 呼吸灯光：底边光带的颜色，默认跟渐变起点（G6.0 §6.5 用户需求）
+        self._swglow = Swatch("呼吸灯光", height=30)
+        self._swglow.setFixedWidth(CTRL_W)
+        self._swglow.clicked.connect(self._pick_glow_color)
+
         self._bar = GradientBar(height=34)
 
         self._a1 = Slider(G.EYE, height=28)
@@ -1050,6 +1055,7 @@ class SettingsPage(Page):
             Row("起点透明度", self._a1),
             Row("渐变终点", self._sw2, "右下方向过渡到它"),
             Row("终点透明度", self._a2),
+            Row("呼吸灯光", self._swglow, "收起时底边呼吸光带的颜色；不设置就跟渐变起点"),
             Row("从预设起步", presets),
             Row("恢复默认", reset, "清掉所有自定义值，回到内置默认渐变"),
             self._bar,
@@ -1082,6 +1088,7 @@ class SettingsPage(Page):
         self._sw1.set_color(c1)
         self._sw2.set_color(c2)
         self._bar.set_colors(c1, c2)
+        self._swglow.set_color(theme.glow())
         self._a1.label = f"{c1.alpha()}"
         self._a2.label = f"{c2.alpha()}"
         self._a1.set_value(c1.alpha() / 255.0, animate=False)
@@ -1126,6 +1133,33 @@ class SettingsPage(Page):
         self._write_gradient(key, [c.red(), c.green(), c.blue(), c.alpha()])
         self._applied(f"{'渐变起点' if key == 'tint' else '渐变终点'} → "
                       f"{c.name().upper()} · {c.alpha()}")
+
+    def _pick_glow_color(self):
+        """呼吸灯光取色器：只挑颜色不带透明度（呼吸时 alpha 由光带自己算）。"""
+        from .home import topmost
+
+        dlg = QtWidgets.QColorDialog(theme.glow(), None)
+        dlg.setOption(QtWidgets.QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        dlg.setWindowTitle("呼吸灯光")
+        topmost(dlg)
+        isl = self.island
+        if isl:
+            isl.locks.add("dlg")
+        try:
+            ok = dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            picked = dlg.currentColor()
+        finally:
+            dlg.deleteLater()
+            if isl:
+                isl.locks.discard("dlg")
+        if not ok or not picked.isValid():
+            return
+        c = QtGui.QColor(picked)
+        save_custom_palette({"glow": [c.red(), c.green(), c.blue()]})
+        self._custom_box_update()
+        if self.island:
+            self.island.update()
+        self._applied(f"呼吸灯光 → {c.name().upper()}")
 
     def _apply_custom_alpha(self):
         """滑杆拖动中：只改内存里的色板并重绘，不写盘。

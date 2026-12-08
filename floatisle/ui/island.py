@@ -1259,10 +1259,14 @@ class Island(QtWidgets.QWidget):
     def _paint_rest(self, p: QtGui.QPainter, path: QtGui.QPainterPath, bb: QtCore.QRectF):
         # 5) 常态动画：底边渐变呼吸——远侧边缘一道柔和光带，亮度以 ~5.2s 周期缓慢起伏。
         #    （2026-12-08 用户裁定替换旧「边缘流光」：游走高光太弱，浅色主题下完全不可见）
+        #    颜色跟主题走（theme.glow）：深色板白光，浅色板用自带饱和色——白光在浅色
+        #    玻璃上白上叠白看不见，饱和色才读得出来；自定义档可在设置页改。
         t = time.perf_counter() - self._t0
         if not self.expanded:
             glow = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(t * 1.2))       # 呼吸系数 0.45~1.0
-            a0 = int((150 if not theme.dark else 110) * glow)
+            gc = theme.glow()
+            gr, gg, gb = gc.red(), gc.green(), gc.blue()
+            a0 = int((90 if not theme.dark else 110) * glow)
             p.save()
             p.setClipPath(path)               # 光带只落在胶囊内部
             if self.edge in ("top", "bottom"):
@@ -1275,8 +1279,8 @@ class Island(QtWidgets.QWidget):
                 band = max(14.0, bb.width() * 0.45)
                 g = QtGui.QLinearGradient(x_far, 0,
                                           x_far - band if self.edge == "left" else x_far + band, 0)
-            g.setColorAt(0.0, QtGui.QColor(255, 255, 255, a0))
-            g.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
+            g.setColorAt(0.0, QtGui.QColor(gr, gg, gb, a0))
+            g.setColorAt(1.0, QtGui.QColor(gr, gg, gb, 0))
             p.fillRect(self.rect(), QtGui.QBrush(g))
             p.restore()
         # 6) 收起状态内容（按压形变参数由 _tick 算好写进 compact，这里只读）
