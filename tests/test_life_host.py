@@ -126,6 +126,85 @@ class AgentTests(unittest.TestCase):
         e = evt_agent("turn_done", {"provider": "claude", "tokens": "12k"}, "a5", NOW)
         self.assertEqual(_dict_of(e), (("provider", "claude"),))   # tokens 不进 context
 
+    # ---------------- G4 R4：匿名会话标识 + 30s 过期 ----------------
+    def test_session_hash_and_ttl(self):
+        e = evt_agent("turn_done", {"provider": "cursor", "session": "ab12cd34",
+                                    "title": "不该进来的标题"}, "a6", NOW)
+        self.assertIn(("session", "ab12cd34"), _dict_of(e))
+        self.assertNotIn("title", dict(_dict_of(e)))               # 标题不进情绪系统
+        self.assertEqual(e.expires_at, NOW + 30.0)
+
+    def test_error_without_session_still_has_ttl(self):
+        e = evt_agent("error", {"provider": "dsh"}, "a7", NOW)
+        self.assertEqual(_dict_of(e), (("provider", "dsh"),))      # 无 session 就不带
+        self.assertEqual(e.expires_at, NOW + 30.0)
+
+    def test_ttl_only_carries_when_positive(self):
+        # expires_at=None 路径不受影响：其它事件源不因为这次签名扩展而改变
+        e = evt_notify({"app": "微信", "kind": "im"}, "a8", NOW)
+        self.assertIsNone(e.expires_at)
+
+
+class AgentRhythmTests(unittest.TestCase):
+    """G4 R3：轮次 → 「持续工作」摘要的聚合口径（拍板 2026-12-08）。"""
+
+    def setUp(self):
+        from floatisle.ui.life_host import AgentRhythm
+        self.r = AgentRhythm()
+
+    def _turn(self, provider="cursor", t=None):
+        return self.r.observe("turn_done", provider, 1000.0 + t if t is not None
+                              else 1000.0)
+
+    def test_below_threshold_no_summary(self):
+        self.assertIsNone(self._turn(t=0))
+        self.assertIsNone(self._turn(t=60))
+
+    def test_third_turn_reports_once_per_burst(self):
+        self.assertIsNone(self._turn(t=0))
+        self.assertIsNone(self._turn(t=60))
+        self.assertEqual(self._turn(t=120), ("cursor", 3, 2.0))
+        self.assertIsNone(self._turn(t=180))                 # 波延续：不重报
+        self.assertIsNone(self._turn(t=240))
+
+    def test_providers_accounted_separately(self):
+        self.assertIsNone(self._turn("claude", t=0))
+        self.assertIsNone(self._turn("cursor", t=10))
+        self.assertIsNone(self._turn("claude", t=20))
+        self.assertIsNone(self._turn("cursor", t=30))
+        self.assertEqual(self._turn("claude", t=40), ("claude", 3, 40 / 60.0))
+        self.assertEqual(self._turn("cursor", t=50), ("cursor", 3, 40 / 60.0))
+
+    def test_full_window_aging_rearms(self):
+        for t in (0, 60, 120):
+            self._turn(t=t)
+        # 20 分钟无产出：整窗老化，新的一波重新攒
+        self.assertIsNone(self._turn(t=1300))
+        self.assertIsNone(self._turn(t=1360))
+        self.assertEqual(self._turn(t=1420), ("cursor", 3, 2.0))
+
+    def test_partial_aging_does_not_double_report(self):
+        for t in (0, 10, 20, 30):
+            self._turn(t=t)                                  # 第 3 轮已报过
+        # 最老一条老化出去后仍是同一波延续：不重报
+        self.assertIsNone(self._turn(t=1210))
+
+    def test_error_and_empty_provider_ignored(self):
+        self.assertIsNone(self.r.observe("error", "cursor", 1000.0))
+        self.assertIsNone(self.r.observe("turn_done", "", 1000.0))
+        self.assertIsNone(self.r.observe("turn_done", "cursor", 1000.0))
+        self.assertIsNone(self.r.observe("turn_done", "cursor", 1000.0))
+        # error 不进账：再多的 error 也补不齐阈值，第 3 轮真轮次才报
+        self.assertIsNone(self.r.observe("error", "cursor", 1000.0))
+        self.assertEqual(self.r.observe("turn_done", "cursor", 1060.0),
+                         ("cursor", 3, 1.0))
+
+    def test_reset_clears_accounts(self):
+        self._turn(t=0)
+        self._turn(t=60)
+        self.r.reset()
+        self.assertIsNone(self._turn(t=120))                 # 只剩 1 轮，不够阈值
+
 
 class UserEventTests(unittest.TestCase):
     def test_absorb_success_high_confidence(self):
@@ -779,6 +858,40 @@ class LifeHostTests(unittest.TestCase):
             host.on_agent("turn_done", {"provider": "dsh"})      # 不同提供方：放行
             host.on_agent("error", {"provider": "claude"})       # 同提供方不同事实：放行
             self.assertEqual(feed.call_count, 3)
+
+    # ---------------- G4：节奏摘要（R3）与独立开关（R5） ----------------
+    def test_agent_influence_defaults_on(self):
+        # fixture 的 life 节点没有 agent_influence 键：旧配置默认开
+        self.assertTrue(self._host().agent_influence())
+
+    def test_agent_rhythm_summary_fed_on_third_turn(self):
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            for _ in range(3):
+                host.on_agent("turn_done", {"provider": "cursor"})
+            kinds = [c.args[0].kind for c in feed.call_args_list]
+            self.assertEqual(kinds.count("agent.turn_done"), 1)   # 同窗吞掉两条
+            self.assertEqual(kinds.count("agent.activity"), 1)    # 一波至多一条
+            evt = next(c.args[0] for c in feed.call_args_list
+                       if c.args[0].kind == "agent.activity")
+            self.assertEqual(dict(evt.context or ())["turns"], "3")
+            self.assertEqual(evt.intensity, 0.7)                  # 持续工作 ≠ 孤立一轮
+
+    def test_agent_influence_off_blocks_and_resets(self):
+        host = self._host()
+        life = cfg.data["island"]["living"]["life"]
+        with patch.object(host, "_feed") as feed:
+            host.on_agent("turn_done", {"provider": "cursor"})
+            host.on_agent("turn_done", {"provider": "cursor"})
+            life["agent_influence"] = False
+            host.on_agent("turn_done", {"provider": "cursor"})    # 开关关：不喂 + 清账
+            self.assertEqual(feed.call_count, 1)
+            # 重开后旧账已清：从零攒不够阈值，不出摘要
+            life["agent_influence"] = True
+            host.on_agent("turn_done", {"provider": "cursor"})
+            host.on_agent("turn_done", {"provider": "cursor"})
+            kinds = [c.args[0].kind for c in feed.call_args_list]
+            self.assertNotIn("agent.activity", kinds)
 
     def test_absorb_gate_key_is_kind_and_empty_entity_falls_back(self):
         host = self._host()

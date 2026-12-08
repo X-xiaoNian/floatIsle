@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import time
 
 from PySide6 import QtCore
@@ -37,13 +38,21 @@ INTERVAL_MIN_S = 30.0
 RUNNING_WINDOW_DEFAULT_S = 120.0
 
 
+def _anon(sid: str) -> str:
+    """会话 id → 8 位十六进制摘要（G4 R4 匿名化）：内核与情绪系统接触不到
+    会话内容，但能区分「同一会话又完成一轮」和「换了会话」。"""
+    return hashlib.sha1(str(sid).encode("utf-8", "replace")).hexdigest()[:8]
+
+
 def _payload(s: AgentSession) -> dict:
-    """气泡要的一小把字段。token 只报 native 源（estimated 是累加近似，不上气泡）。"""
+    """气泡要的一小把字段。token 只报 native 源（estimated 是累加近似，不上气泡）；
+    session 是匿名哈希，不是原始 id（G4 拍板：必要时匿名化）。"""
     tokens = None
     usage = s.usage
     if usage is not None and usage.source == "native" and usage.total_tokens is not None:
         tokens = fmt_tokens(usage.total_tokens)
-    return {"title": s.title or "会话", "provider": s.provider_id, "tokens": tokens}
+    return {"title": s.title or "会话", "provider": s.provider_id, "tokens": tokens,
+            "session": _anon(s.id)}
 
 
 def diff_rounds(prev: dict[str, AgentSession], cur: list[AgentSession],

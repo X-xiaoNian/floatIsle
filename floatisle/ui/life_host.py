@@ -48,6 +48,7 @@ KIND_STOCK_ALERT = "stock.alert"        # 股票涨跌 / 阈值告警
 KIND_MEDIA_TRACK = "media.track_changed"  # 切歌（同曲重复不算）
 KIND_AGENT_TURN = "agent.turn_done"     # Agent 会话说完一轮
 KIND_AGENT_ERROR = "agent.error"        # Agent 会话 / Provider 出错
+KIND_AGENT_ACTIVITY = "agent.activity"  # G4 R3：持续工作摘要（低频、有语义）
 KIND_ABSORB_OK = "absorb.success"       # 吞噬成功
 KIND_NEAR = "interaction.near"          # 光标靠近形象
 KIND_CONTEXT = "context.changed"        # 前台应用分类变化（只作上下文）
@@ -62,6 +63,11 @@ GATE_NEAR_S = 60.0      # 靠近：60s 内反复凑近不重复报（类别级�
 GATE_CONTEXT_S = 10.0   # 前台切换：alt-tab 抖动去重（类别级）
 GATE_AGENT_S = 10.0     # Agent：同一提供方同一事实连发只喂一条（agent:类型:提供方）
 GATE_ABSORB_S = 8.0     # 吞噬：同类内容连续吸入只认第一次（absorb:类型）
+
+# G4（2026-12-08 拍板：节奏摘要 / 匿名哈希+30s 过期 / 独立开关）：
+AGENT_EVENT_TTL_S = 30.0        # R4：Agent 事实事件 30s 过期（即时消费，纯合规兜底）
+AGENT_RHYTHM_WINDOW_S = 1200.0  # R3 节奏窗口：20 分钟内完成的轮次算同一「波」工作
+AGENT_RHYTHM_MIN_TURNS = 3      # 一波里完成 ≥3 轮才算「持续工作」，产出摘要
 
 TICK_S = 30.0      # 自主行为询问周期（内核内部还有 600s 级别的频率门）
 NOTE_GAP_S = 60.0  # 内核丢弃事件的落盘提示最多每分钟一条
@@ -100,10 +106,11 @@ def _pairs(*items: tuple[str, object] | None) -> tuple[tuple[str, str], ...] | N
 
 def _evt(event_id: str, source: str, kind: str, now: float,
          intensity: float | None = None, confidence: float | None = None,
-         context=None) -> LifeEvent:
+         context=None, expires_at: float | None = None) -> LifeEvent:
     """统一构造：now 即发生时刻（适配层实时转换，不做时钟换算）。"""
     return LifeEvent(event_id=event_id, source=source, kind=kind, occurred_at=now,
-                     intensity=intensity, confidence=confidence, context=context)
+                     intensity=intensity, confidence=confidence, context=context,
+                     expires_at=expires_at)
 
 
 def evt_notify(payload: dict, event_id: str, now: float) -> LifeEvent:
@@ -161,7 +168,8 @@ def evt_agent(kind: str, payload: dict, event_id: str, now: float) -> LifeEvent 
     """Agent 守望事件（watch.event 的 kind payload）。未知 kind 返回 None。
 
     Agent 事实默认低权重、低可信（规范 §6）——强度与可信度都留空，让内核
-    按保守口径处理，不因为会话跑完就表现兴奋。
+    按保守口径处理，不因为会话跑完就表现兴奋。G4 R4：会话标识以匿名哈希进
+    context（情绪系统接触不到会话内容与标题），事件 30s 过期兜底。
     """
     if kind == "turn_done":
         agent_kind = KIND_AGENT_TURN
@@ -170,7 +178,9 @@ def evt_agent(kind: str, payload: dict, event_id: str, now: float) -> LifeEvent 
     else:
         return None
     return _evt(event_id, SOURCE_AGENT, agent_kind, now,
-                context=_pairs(_pair("provider", payload.get("provider"))))
+                context=_pairs(_pair("provider", payload.get("provider")),
+                               _pair("session", payload.get("session"))),
+                expires_at=now + AGENT_EVENT_TTL_S)
 
 
 def evt_absorb_ok(event_id: str, now: float) -> LifeEvent:
@@ -205,6 +215,41 @@ class RecentGate:
             return False
         self._last[key] = now
         return True
+
+
+class AgentRhythm:
+    """G4 R3：把 Agent 轮次聚合成低频「持续工作」摘要（拍板 2026-12-08）。
+
+    只在主线程用（LifeHost 的槽里）。按提供方分账，窗口内的轮次构成一「波」
+    工作：波内第 N 轮（N = AGENT_RHYTHM_MIN_TURNS）首次达标时产出一次摘要，
+    波还在延续就不重复报；整窗轮次全部老化出窗（约 20 分钟无产出）后重新
+    攒够才再报——天然「一波至多一条」，不需要再叠合并窗。
+
+    error 不进账：出错不是节奏，告警语义已经由 error 事件本身承载。
+    """
+
+    def __init__(self):
+        self._turns: dict[str, list[float]] = {}
+
+    def reset(self):
+        self._turns.clear()
+
+    def observe(self, kind: str, provider: str,
+                now: float) -> tuple[str, int, float] | None:
+        """一个守望事件进账。达到阈值的那一轮返回
+        (provider, 窗口内轮数, 波跨度分钟)，其余返回 None。"""
+        if kind != "turn_done" or not provider:
+            return None
+        turns = self._turns.setdefault(provider, [])
+        cutoff = now - AGENT_RHYTHM_WINDOW_S
+        while turns and turns[0] < cutoff:
+            turns.pop(0)                    # 老化先于入账：这一轮之前的状态
+        if len(turns) + 1 < AGENT_RHYTHM_MIN_TURNS:
+            turns.append(now)
+            return None
+        turns.append(now)
+        return None if len(turns) > AGENT_RHYTHM_MIN_TURNS \
+            else (provider, len(turns), (turns[-1] - turns[0]) / 60.0)
 
 
 # ------------------------------------------------ 行为 → 表现（规范 §7；G2.2 T1 起情绪调制）
@@ -485,6 +530,7 @@ class LifeHost(QtCore.QObject):
                               else A1_PERSONALITY)
         self._rng = random.Random(seed)      # 表情抽选随机源（与内核同种子 ⇒ 全链可复现）
         self._gate = RecentGate()
+        self._rhythm = AgentRhythm()
         self._seq = 0
         self._track_key: tuple[str, str] | None = None   # 上一首在播曲目
         self._timer = QtCore.QTimer(self)
@@ -500,6 +546,13 @@ class LifeHost(QtCore.QObject):
         life = node.get("life") if isinstance(node, dict) else None
         return bool(life.get("enabled", False)) if isinstance(life, dict) else False
 
+    def agent_influence(self) -> bool:
+        """G4 R5 独立开关：Agent 事实喂不喂内核。键缺失（旧配置）默认开。"""
+        node = cfg.get("island.living")
+        life = node.get("life") if isinstance(node, dict) else None
+        val = life.get("agent_influence", True) if isinstance(life, dict) else True
+        return bool(val)
+
     def reload(self):
         """设置页改完开关调：开就确保在跑；关就停表并清全部旧账——内核复位
         （情绪 / 冷却 / 自主计时归零）、合并窗与曲目身份丢弃（规范 §8「关闭
@@ -511,6 +564,7 @@ class LifeHost(QtCore.QObject):
         self._timer.stop()
         self._core.reset()
         self._gate = RecentGate()
+        self._rhythm.reset()
         self._track_key = None
         self._errors_seen = self._core.ignored_errors   # 同步诊断基线，防旧账误报
 
@@ -591,9 +645,26 @@ class LifeHost(QtCore.QObject):
         payload = payload or {}
         if not self.enabled():
             return
+        if not self.agent_influence():
+            # G4 R5：只关 Agent 影响——清空节奏账（重开是干净的一波），守望
+            # 气泡与收起态计数在 app/watch 层，不经过这里，照常工作。
+            self._rhythm.reset()
+            return
         self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}"),
                         GATE_AGENT_S,
                         evt_agent(kind, payload, self._next_id(), self._now()))
+        # G4 R3：轮次节奏聚合。摘要不是逐条轮次的放大重播——一波至多一条，
+        # 强度反映「持续工作」这一事实本身（孤立的 turn_done 仍保持保守默认）。
+        summary = self._rhythm.observe(kind, str(payload.get("provider") or "").strip(),
+                                       self._now())
+        if summary is not None:
+            prov, turns_n, span_min = summary
+            self._feed(_evt(self._next_id(), SOURCE_AGENT, KIND_AGENT_ACTIVITY,
+                            self._now(), intensity=0.7, confidence=0.6,
+                            context=_pairs(_pair("provider", prov),
+                                           _pair("turns", str(turns_n)),
+                                           _pair("span_min", f"{span_min:.0f}")),
+                            expires_at=self._now() + AGENT_EVENT_TTL_S))
 
     def on_absorb(self, _kind: str, ok: bool):
         if not self.enabled() or not ok:

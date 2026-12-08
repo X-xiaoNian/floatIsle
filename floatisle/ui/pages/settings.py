@@ -881,6 +881,8 @@ class SettingsPage(Page):
                 "连续工作 50 分钟后用气泡和小形象表情提醒起来走走（离开 5 分钟自动重新计时）"),
             Row("生命感", self._switch("island.living.life.enabled", apply),
                 "通知、邮件、切歌、Agent 完成等事件喂给本地内核，偶尔眨眼、好奇、打哈欠（默认关）"),
+            Row("Agent 事件影响", self._switch("island.living.life.agent_influence", apply),
+                "Agent 说完一轮 / 出错等事实是否喂给生命内核（要生命感开着才生效）；关掉后守望气泡与收起态计数照常"),
             Row("减少动态", self._switch("island.living.life.reduce_motion", apply),
                 "消息到达直接显示，不播「先察觉再拉出」的牵引动画（表情与自主行为不受影响）"),
             Row("调试角标", self._switch("island.living.debug", apply),
