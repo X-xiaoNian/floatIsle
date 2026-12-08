@@ -851,7 +851,8 @@ class SettingsPage(Page):
     # ------------------------------------------------------------ 活岛
     def _living(self) -> QtWidgets.QWidget:
         """活岛效果。关掉总开关会立刻停掉前台分类轮询并把形变/染色归零，
-        不是只把界面藏起来（规范 §6）。"""
+        不是只把界面藏起来（规范 §6）。子开关随父开关显隐（2026-12-08 反馈）：
+        「启用」是其余全部行的父，「生命感」是 Agent 影响 / 减少动态的父。"""
         from ..living import apply_living_cfg
 
         def apply(v: bool):
@@ -866,27 +867,40 @@ class SettingsPage(Page):
                 host.reload()
             if self.island:
                 self.island.update()
+            sync_children()
 
-        return self._card(
-            "活岛效果",
-            Row("启用", self._switch("island.living.enabled", apply),
-                "关掉后前台分类、形变、染色、可吞噬全部停止，占用回到原来的基线"),
-            Row("形态记忆", self._switch("island.living.morph", apply),
-                "IDE / 终端前台时略变细长并显示运行中的 Agent 数量；全屏时压成细边"),
-            Row("活视觉", self._switch("island.living.visual", apply),
-                "播放音乐时用专辑封面主色给毛玻璃染色（只影响底色，文字仍按主题取色）"),
-            Row("可吞噬", self._switch("island.living.absorb", apply),
-                "拖进来的文字 / 图片 / 快捷方式会被「吃掉」并转成对应动作"),
-            Row("休息提醒", self._switch("island.living.rest.enabled", apply),
-                "连续工作 50 分钟后用气泡和小形象表情提醒起来走走（离开 5 分钟自动重新计时）"),
-            Row("生命感", self._switch("island.living.life.enabled", apply),
-                "通知、邮件、切歌、Agent 完成等事件喂给本地内核，偶尔眨眼、好奇、打哈欠（默认关）"),
-            Row("Agent 事件影响", self._switch("island.living.life.agent_influence", apply),
-                "Agent 说完一轮 / 出错等事实是否喂给生命内核（要生命感开着才生效）；关掉后守望气泡与收起态计数照常"),
-            Row("减少动态", self._switch("island.living.life.reduce_motion", apply),
-                "消息到达直接显示，不播「先察觉再拉出」的牵引动画（表情与自主行为不受影响）"),
-            Row("调试角标", self._switch("island.living.debug", apply),
-                "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察"))
+        row_enable = Row("启用", self._switch("island.living.enabled", apply),
+                         "关掉后前台分类、形变、染色、可吞噬全部停止，占用回到原来的基线")
+        row_morph = Row("形态记忆", self._switch("island.living.morph", apply),
+                        "IDE / 终端前台时略变细长并显示运行中的 Agent 数量；全屏时压成细边")
+        row_visual = Row("活视觉", self._switch("island.living.visual", apply),
+                         "播放音乐时用专辑封面主色给毛玻璃染色（只影响底色，文字仍按主题取色）")
+        row_absorb = Row("可吞噬", self._switch("island.living.absorb", apply),
+                         "拖进来的文字 / 图片 / 快捷方式会被「吃掉」并转成对应动作")
+        row_rest = Row("休息提醒", self._switch("island.living.rest.enabled", apply),
+                       "连续工作 50 分钟后用气泡和小形象表情提醒起来走走（离开 5 分钟自动重新计时）")
+        row_life = Row("生命感", self._switch("island.living.life.enabled", apply),
+                       "通知、邮件、切歌、Agent 完成等事件喂给本地内核，偶尔眨眼、好奇、打哈欠（默认关）")
+        row_agent = Row("Agent 事件影响", self._switch("island.living.life.agent_influence", apply),
+                        "Agent 说完一轮 / 出错等事实是否喂给生命内核（要生命感开着才生效）；关掉后守望气泡与收起态计数照常")
+        row_motion = Row("减少动态", self._switch("island.living.life.reduce_motion", apply),
+                         "消息到达直接显示，不播「先察觉再拉出」的牵引动画（表情与自主行为不受影响）")
+        row_debug = Row("调试角标", self._switch("island.living.debug", apply),
+                        "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察")
+        rows = (row_enable, row_morph, row_visual, row_absorb, row_rest,
+                row_life, row_agent, row_motion, row_debug)
+
+        def sync_children():
+            base = bool(cfg.get("island.living.enabled"))
+            life = base and bool(cfg.get("island.living.life.enabled"))
+            for w in (row_morph, row_visual, row_absorb, row_rest, row_life,
+                      row_debug):
+                w.setVisible(base)
+            row_agent.setVisible(life)
+            row_motion.setVisible(life)
+
+        sync_children()
+        return self._card("活岛效果", *rows)
 
     # ---------------------------------------------------------------- 服务
     def _services(self) -> QtWidgets.QWidget:

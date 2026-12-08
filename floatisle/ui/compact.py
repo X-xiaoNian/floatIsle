@@ -864,6 +864,8 @@ class CompactView:
         if act and now < act["until"]:
             if act.get("leads") or act.get("type") in ("volume", "brightness"):
                 return True
+            if self._peek_until > now:
+                return True                # 表情陪气泡（G4 反馈修正）：脸在演，要帧
             return (now < act.get("start", 0.0) + ACTIVITY_ANIM_S
                     or now - self._view_t < 1.4)
         return self.mode() in ("media", "pet", "subtitle", "result") or now - self._view_t < 1.4
@@ -1329,27 +1331,37 @@ class CompactView:
             text_a = a * (0.35 + 0.65 * slide)
         else:
             color = act.get("color")
-            # 左侧图标圆
-            d = 26
-            cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
-            if color is not None:
-                c = QtGui.QColor(color)
-                c.setAlphaF(a)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(c)
-                p.drawEllipse(cr)
-                p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+            # G4 反馈修正（2026-12-08）：表情时刻撞上直显气泡时，脸站到图标位
+            # 陪着气泡演。原本借视图的 peek 在气泡期间被 mode() 压制成 activity，
+            # 表情根本看不见（决策 TTL 4s < 气泡 6s，气泡结束表情已过期）。
+            # 脸的站位与 leads 一致，两种气泡的陪伴观感统一；音量/亮度条
+            # 布局敏感，不参与。
+            if (t not in ("volume", "brightness")
+                    and self._peek_until > time.monotonic()):
+                self.pet.paint(p, r.x() + 27, cy, 1.1, a)
+                x = r.x() + 54
             else:
-                p.setPen(theme.text(a))
-            img = act.get("icon")
-            if isinstance(img, QtGui.QPixmap):
-                p.setOpacity(a)
-                p.drawPixmap(cr.toRect(), img)
-                p.setOpacity(1)
-            else:
-                p.setFont(icon_font(13 if color is not None else 16))
-                p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
-            x = cr.right() + 10
+                # 左侧图标圆
+                d = 26
+                cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
+                if color is not None:
+                    c = QtGui.QColor(color)
+                    c.setAlphaF(a)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(c)
+                    p.drawEllipse(cr)
+                    p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+                else:
+                    p.setPen(theme.text(a))
+                img = act.get("icon")
+                if isinstance(img, QtGui.QPixmap):
+                    p.setOpacity(a)
+                    p.drawPixmap(cr.toRect(), img)
+                    p.setOpacity(1)
+                else:
+                    p.setFont(icon_font(13 if color is not None else 16))
+                    p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
+                x = cr.right() + 10
         if t in ("volume", "brightness"):
             v = clamp(act.get("value", 0.0), 0, 1)
             bw = r.right() - 52 - x

@@ -1013,6 +1013,21 @@ class CompactViewPeekTests(unittest.TestCase):
         self.assertEqual(cv.view, "pet")
         self.assertGreaterEqual(cv._peek_until - before, 0.79)   # 最短借 0.8s
 
+    def test_face_accompanies_plain_bubble_during_peek(self):
+        # G4 反馈修正：直显气泡期间表情时刻照样看得见——脸画在气泡图标位
+        # （mode() 仍是 activity，气泡不被打断；busy() 因脸在演而要帧）
+        cv = self._cv("clock")
+        cv.show_activity({"title": "标题", "sub": "副标题", "glyph": "!"}, 6.0)
+        cv._view_t -= 10.0                        # 拨过入场动画预算
+        cv.activity["start"] -= 10.0
+        self.assertFalse(cv.busy())               # 静态气泡稳定期不要帧
+        cv.peek_pet(2.5)                          # 表情时刻撞上气泡
+        self.assertEqual(cv.mode(), "activity")   # 气泡照常显示
+        self.assertTrue(cv.busy())                # 脸在演：要帧
+        cv._peek_until -= 10.0                    # 表情演完
+        cv.mode()
+        self.assertFalse(cv.busy())               # 回到静态气泡
+
 
 class RealPipelineTests(unittest.TestCase):
     """集成（规范 §9）：内核输出可被真 PetFace Adapter 消费（离屏全链路）。"""
