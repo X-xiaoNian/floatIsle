@@ -342,7 +342,7 @@ cd D:\wisland-src
 | `test_msg_row_click.py` | 8 | 消息列表行的按下 / 点击 / 右键菜单命中（单行约束、跨行释放不误触、行外事件交还岛） |
 | `test_pages_extra.py` | 8 | 剪贴板搜索过滤、翻译历史筛选与回填、消息按来源筛选、截图画廊按时间排序 |
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
-| `test_agent_watch.py` | 12 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移 |
+| `test_agent_watch.py` | 14 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移；G4 复审：HMAC 匿名（同 id 稳定 / 16 位 / 密钥落盘复用） |
 | `test_feishu_calendar.py` | 14 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
 | `test_plugins.py` | 9 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删 |
 | `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
@@ -350,7 +350,7 @@ cd D:\wisland-src
 | `test_petface.py` | 11 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |
 | `test_life_model.py` | 24 | LifeCore 领域模型：边界裁剪、白名单拒绝、frozen 不可变、AST import 纯净 |
 | `test_life_kernel.py` | 44 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应；G2.2 T2 按类自主节奏窗（首问排班、三档窗口首演、事件-询问共用冷却、10h 频率钉子、一次一决策） |
-| `test_life_host.py` | 106 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退）、T2 顽皮加权 |
+| `test_life_host.py` | 109 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退）、T2 顽皮加权 |
 | `test_life_leads.py` | 17 | G2.2 T3 Life Leads：察觉期借视图不弹气泡、直显路径零变化、合并计数不重播察觉（普通气泡覆盖不合并、音量条永不合并）、leads 气泡全程要帧与静态气泡入场后释放、过期补帧 singleShot 的 arm/替换/触发、`leads_available()` 判定链、三种气泡离屏绘制冒烟 |
 
 **测试注意事项**：

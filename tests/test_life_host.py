@@ -163,9 +163,9 @@ class AgentRhythmTests(unittest.TestCase):
         from floatisle.ui.life_host import AgentRhythm
         self.r = AgentRhythm()
 
-    def _turn(self, provider="cursor", t=None):
+    def _turn(self, provider="cursor", t=None, session=""):
         return self.r.observe("turn_done", provider, 1000.0 + t if t is not None
-                              else 1000.0)
+                              else 1000.0, session=session)
 
     def test_below_threshold_no_summary(self):
         self.assertIsNone(self._turn(t=0))
@@ -185,6 +185,19 @@ class AgentRhythmTests(unittest.TestCase):
         self.assertIsNone(self._turn("cursor", t=30))
         self.assertEqual(self._turn("claude", t=40), ("claude", 3, 40 / 60.0))
         self.assertEqual(self._turn("cursor", t=50), ("cursor", 3, 40 / 60.0))
+
+    def test_sessions_accounted_separately(self):
+        # G4 复审（2026-12-08）：Claude 三个不同会话各完成一轮 ≠ 持续工作，
+        # 同一会话连续三轮才算——分账键是「提供方 + 会话」
+        self.assertIsNone(self._turn(t=0, session="s1"))
+        self.assertIsNone(self._turn(t=10, session="s2"))
+        self.assertIsNone(self._turn(t=20, session="s3"))
+        self.assertIsNone(self._turn(t=30, session="s1"))
+        self.assertIsNone(self._turn(t=40, session="s2"))      # s2 第 2 轮
+        self.assertEqual(self._turn(t=50, session="s1"), ("cursor", 3, 50 / 60.0))
+        self.assertIsNone(self._turn(t=60, session="s3"))      # s3 才第 2 轮：不报
+        self.assertEqual(self._turn(t=70, session="s2"),
+                         ("cursor", 3, 60 / 60.0))             # s2 自己攒出独立一波
 
     def test_full_window_aging_rearms(self):
         for t in (0, 60, 120):
@@ -892,6 +905,27 @@ class LifeHostTests(unittest.TestCase):
             host.on_agent("turn_done", {"provider": "dsh"})      # 不同提供方：放行
             host.on_agent("error", {"provider": "claude"})       # 同提供方不同事实：放行
             self.assertEqual(feed.call_count, 3)
+
+    def test_agent_gate_key_includes_session(self):
+        # G4 复审（2026-12-08）：同一会话 10s 内的重复是噪声，不同会话各自是
+        # 事实（G2.1 语义键原则延伸到会话粒度）
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            host.on_agent("turn_done", {"provider": "claude", "session": "a"})
+            host.on_agent("turn_done", {"provider": "claude", "session": "a"})  # 同会话：吞
+            host.on_agent("turn_done", {"provider": "claude", "session": "b"})  # 不同会话：放行
+            self.assertEqual(feed.call_count, 2)
+
+    def test_agent_summary_context_carries_session(self):
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            for _ in range(3):
+                host.on_agent("turn_done", {"provider": "cursor", "session": "ab12"})
+            evt = next(c.args[0] for c in feed.call_args_list
+                       if c.args[0].kind == "agent.activity")
+            ctx = dict(evt.context or ())
+            self.assertEqual(ctx["session"], "ab12")
+            self.assertEqual(ctx["turns"], "3")
 
     # ---------------- G4：节奏摘要（R3）与独立开关（R5） ----------------
     def test_agent_influence_defaults_on(self):

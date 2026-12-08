@@ -23,7 +23,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import secrets
 import time
+from pathlib import Path
 
 from PySide6 import QtCore
 
@@ -37,11 +40,36 @@ INTERVAL_DEFAULT_S = 60.0
 INTERVAL_MIN_S = 30.0
 RUNNING_WINDOW_DEFAULT_S = 120.0
 
+# 匿名化密钥落 data/（不进仓库）：重启复用同一把，同一会话的哈希才跨启动稳定
+_KEY_PATH = Path(__file__).resolve().parents[3] / "data" / "agent_anon.key"
+
+
+def _load_key() -> bytes:
+    """本机匿名化密钥（HMAC 的 key）：首次自动生成 32 字节随机数落盘，之后
+    一直复用。读写失败退内存随机密钥——只影响当次进程的跨重启一致性，
+    不影响匿名强度（G4 复审 2026-12-08：带本机密钥的 HMAC）。"""
+    try:
+        if _KEY_PATH.exists():
+            key = _KEY_PATH.read_bytes().strip()
+            if key:
+                return key
+        key = secrets.token_hex(32).encode("ascii")
+        _KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _KEY_PATH.write_bytes(key)
+        return key
+    except Exception:                    # noqa: BLE001 — 匿名化不能拖垮守望
+        return secrets.token_hex(32).encode("ascii")
+
+
+_KEY = _load_key()
+
 
 def _anon(sid: str) -> str:
-    """会话 id → 8 位十六进制摘要（G4 R4 匿名化）：内核与情绪系统接触不到
-    会话内容，但能区分「同一会话又完成一轮」和「换了会话」。"""
-    return hashlib.sha1(str(sid).encode("utf-8", "replace")).hexdigest()[:8]
+    """会话 id → HMAC-SHA256 前 16 位十六进制（64-bit 摘要空间）：带本机
+    密钥，知道会话 id 也无法离线撞出对应关系；内核与情绪系统接触不到会话
+    内容，但能区分「同一会话又完成一轮」和「换了会话」（G4 R4 匿名化）。"""
+    return hmac.new(_KEY, str(sid).encode("utf-8", "replace"),
+                    hashlib.sha256).hexdigest()[:16]
 
 
 def _payload(s: AgentSession) -> dict:

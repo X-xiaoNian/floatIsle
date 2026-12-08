@@ -19,7 +19,8 @@ from floatisle.services.agent.model import (
     AgentSession, AgentUsage)
 from floatisle.services.agent.providers import ScanResult
 from floatisle.services.agent.service import RoundResult
-from floatisle.services.agent.watch import AgentWatch, diff_rounds, running_count
+from floatisle.services.agent.watch import AgentWatch, _anon, _load_key, \
+    diff_rounds, running_count
 
 NOW = 1_800_000_000_000        # 毫秒，比下面所有手写时间戳都晚
 
@@ -101,6 +102,30 @@ class CountTests(unittest.TestCase):
     def test_window_edge_inclusive(self):
         s = [sess("c1", "claude", STATUS_IDLE, updated=NOW - 120_000, last_kind="user")]
         self.assertEqual(running_count(s, 120.0, now_ms=NOW), 1)      # 恰好 120s：算
+
+
+class AnonTests(unittest.TestCase):
+    """G4 复审（2026-12-08）：匿名 = 本机密钥 HMAC-SHA256 前 16 位（64-bit）。"""
+
+    def test_stable_and_discriminating(self):
+        self.assertEqual(_anon("sess-1"), _anon("sess-1"))            # 同 id 稳定
+        self.assertNotEqual(_anon("sess-1"), _anon("sess-2"))         # 不同 id 可分
+        self.assertEqual(len(_anon("sess-1")), 16)                    # 64-bit 空间
+        self.assertTrue(all(c in "0123456789abcdef" for c in _anon("x")))
+
+    def test_key_file_roundtrip(self):
+        # 密钥落盘 → 下次复用同一把（哈希跨重启稳定）；缺目录自动建
+        import tempfile
+        from pathlib import Path
+        import floatisle.services.agent.watch as watch
+        with tempfile.TemporaryDirectory() as td:
+            kp = Path(td) / "sub" / "agent_anon.key"
+            with patch.object(watch, "_KEY_PATH", kp):
+                k1 = watch._load_key()
+                self.assertTrue(kp.exists())
+                self.assertEqual(k1, watch._load_key())               # 复用
+            with patch.object(watch, "_KEY_PATH", Path(td) / "b.key"):
+                self.assertNotEqual(watch._load_key(), k1)            # 不同文件各生成
 
 
 class WatchTests(unittest.TestCase):

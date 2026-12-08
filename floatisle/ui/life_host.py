@@ -248,16 +248,22 @@ class AgentRhythm:
     def reset(self):
         self._turns.clear()
 
-    def observe(self, kind: str, provider: str,
-                now: float) -> tuple[str, int, float] | None:
-        """一个守望事件进账。达到阈值的那一轮返回
-        (provider, 窗口内轮数, 波跨度分钟)，其余返回 None。"""
+    def observe(self, kind: str, provider: str, now: float,
+                session: str = "") -> tuple[str, int, float] | None:
+        """一个守望事件进账，按「提供方 + 会话」分账（G4 复审 2026-12-08：
+        Claude 的三个不同会话各完成一轮 ≠ 持续工作，同一会话连续三轮才算）。
+        达到阈值的那一轮返回 (provider, 窗口内轮数, 波跨度分钟)。"""
         if kind != "turn_done" or not provider:
             return None
-        turns = self._turns.setdefault(provider, [])
+        key = (provider, session or "")
+        turns = self._turns.setdefault(key, [])
         cutoff = now - AGENT_RHYTHM_WINDOW_S
         while turns and turns[0] < cutoff:
             turns.pop(0)                    # 老化先于入账：这一轮之前的状态
+        if len(self._turns) > 64:           # 防陈账膨胀：顺手清掉已老化的空账
+            stale = [k for k, v in self._turns.items() if not v and k != key]
+            for k in stale:
+                del self._turns[k]
         if len(turns) + 1 < AGENT_RHYTHM_MIN_TURNS:
             turns.append(now)
             return None
@@ -679,20 +685,24 @@ class LifeHost(QtCore.QObject):
         if strength <= 0.0:
             self._rhythm.reset()            # 强度归零同安静：不攒无意义的账
             return
-        self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}"),
+        session = str(payload.get("session") or "").strip()
+        # 合并键带会话（G2.1 语义键原则：同一会话 10s 内的重复是噪声，不同
+        # 会话各自是事实）；节奏账同样按会话分（见 AgentRhythm.observe）。
+        self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}:{session or '?'}"),
                         GATE_AGENT_S,
                         evt_agent(kind, payload, self._next_id(), self._now(),
                                   strength=strength))
         # G4 R3：轮次节奏聚合。摘要不是逐条轮次的放大重播——一波至多一条，
         # 强度反映「持续工作」这一事实本身（孤立的 turn_done 仍保持保守默认）。
         summary = self._rhythm.observe(kind, str(payload.get("provider") or "").strip(),
-                                       self._now())
+                                       self._now(), session=session)
         if summary is not None:
             prov, turns_n, span_min = summary
             self._feed(_evt(self._next_id(), SOURCE_AGENT, KIND_AGENT_ACTIVITY,
                             self._now(), intensity=round(0.7 * strength, 3),
                             confidence=0.6,
                             context=_pairs(_pair("provider", prov),
+                                           _pair("session", session),
                                            _pair("turns", str(turns_n)),
                                            _pair("span_min", f"{span_min:.0f}")),
                             expires_at=self._now() + AGENT_EVENT_TTL_S))
