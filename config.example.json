@@ -230,7 +230,8 @@
   "agent": {
     "enabled": [
       "claude",
-      "dsh"
+      "dsh",
+      "cursor"
     ],
     "refresh_s": 60,
     "max_sessions": 60,

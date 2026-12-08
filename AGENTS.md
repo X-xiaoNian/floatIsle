@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                31 个 unittest 文件，669 个用例
+├─ tests\                31 个 unittest 文件，677 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -312,7 +312,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**669 个用例全过**（`test_agent_page` 76 / `test_agent_providers` 84 / `test_life_host` 84 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
+当前基线：**677 个用例全过**（`test_agent_page` 76 / `test_agent_providers` 92 / `test_life_host` 84 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
 
 测试五条纪律：
 
