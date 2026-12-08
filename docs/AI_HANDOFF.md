@@ -70,7 +70,7 @@
 
 **G2.2 进行中（分支 `feat/life-expression`）**：T0 盘点（`docs/tasks/G2.2-T0-inventory.md`）与 T1 情绪调制（`docs/tasks/G2.2-T1-emotion-map.md`）已完成，全套 **616/616**（`test_life_host` 78）。缺口已确认：D1 首版不做紧急通道；D2 新增 `island.living.life.reduce_motion`（T3 落地）。遮挡根因：activity 气泡与宠物脸同窗同内容区、`CompactView.mode()` 优先级互斥绘制（非窗口层级）；Life Leads 全部复用现有弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer。
 
-下一步唯一动作：**T3 消息协同与「把消息拉出来」的过渡**——按 T0 报告的落点改 `compact.mode()`（activity 阶段感知）/ `_paint_activity`（脸同框 + title/sub 从脸滑出）/ `app.on_notified` 时序（NOTICE ≈0.18s 先让脸被看见再 `show_activity`），`activity` dict 加阶段/计数/身份字段，落地 D2 的 `island.living.life.reduce_motion`（配置三处同步）；MERGED 合并只在呈现层（不动 `_emit` 入库/counts/历史语义）；present 阶段帧率收紧（D3）。
+下一步唯一动作：**T4 表情/互动增补与 A1 人格整合 → T5 全面验收**——T4：A1 倾向在 LifeHost 构造处传参覆盖（Personality(sociability=0.75, curiosity=0.80, calmness=0.45, playfulness=0.70)，不改内核默认），盘点现有白名单补缺口表情；T5：全套质量门 + 真机 12 场景矩阵（重点：单条消息「生命先反应→拉出」肉眼验收、多条合并、减少动效/生命关闭直显、五套主题/DPI）+ 性能对比 G2.1 基线（方案见 T0 报告 §6），真机观感由用户确认后合并 main。
 
 G2.2 验收通过后，按原计划进入 G3：只读复核 `services/agent/` 与 `ui/pages/agent.py`，优先 Claude Code、DeepSeek Harness；G3 的目标和优先级不变。
 

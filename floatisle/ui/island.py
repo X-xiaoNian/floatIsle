@@ -252,6 +252,7 @@ class Island(QtWidgets.QWidget):
 
         self.backdrop = Backdrop()
         self.compact = CompactView()
+        self.compact.kick = self._kick   # Life Leads：气泡过期补一帧（compact 注入回调）
         self.pages = pages
         self.page_by_key = {pg.key: pg for pg in pages}
 
@@ -563,9 +564,17 @@ class Island(QtWidgets.QWidget):
             self.sh.to(h, 440, 0.62)
             self._kick()
 
-    def activity(self, act: dict, duration: float = 2.4):
-        self.compact.show_activity(act, duration)
+    def activity(self, act: dict, duration: float = 2.4, leads: bool = False):
+        self.compact.show_activity(act, duration, leads=leads)
         self._kick()
+
+    def leads_available(self) -> bool:
+        """Life Leads 是否可用（app.on_notified 决定消息要不要走察觉期）：
+        收起态、可见、没在拖动，生命感开着且未开减少动效。其余场景一律直显。"""
+        if self.expanded or self.edge_strip or self.mode == "drag" or not self.isVisible():
+            return False
+        life = cfg.get("island.living.life") or {}
+        return bool(life.get("enabled")) and not bool(life.get("reduce_motion"))
 
     def _set_content_opacity(self, a: float):
         """不再使用 QGraphicsOpacityEffect：在透明分层窗口里，带效果的子控件会单独重绘，

@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                30 个 unittest 文件，620 个用例
+├─ tests\                31 个 unittest 文件，637 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -288,6 +288,7 @@ D:\wisland-src\
 | `EDGE_MARGIN` | `ui/island.py:41` | 6 | 贴边留白 |
 | `H_IDLE` / `H_MEDIA` / `H_ACT` / `H_SUB` / `W_TEXT` | `ui/compact.py:18-23` | 34 / 36 / 40 / 60 / 640 | 收起态四种高度 / 文本展开宽度 |
 | `SUB_HOLD_S` | `ui/compact.py:22` | 7.0 | 字幕结束后多久回原视图 |
+| `LEADS_NOTICE_S` / `LEADS_REVEAL_S` / `ACTIVITY_ANIM_S` | `ui/compact.py` | 0.20 / 0.30 / 0.8 | Life Leads 察觉期 / 拉出滑入 / 静态气泡入场帧预算（G2.2 T3） |
 | `ICON_W` / `GAP` / `LONG_PRESS_MS` | `ui/nav.py:21-23` | 34.0 / 16.0 / 380 | 导航图标宽 / 间距 / 长按拖动阈值 |
 | `DOWN` / `HALFTONE` | `ui/glass.py:18` / `:39` | 12 / 4 | 模糊降采样级别 / 半调采样步长 |
 | `CTRL_W` | `ui/pages/settings.py:109` | 240 | 设置页右侧控件统一宽度 |
@@ -309,7 +310,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**620 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_life_host` 79 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
+当前基线：**637 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_life_host` 79 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 17 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
 
 测试五条纪律：
 

@@ -516,7 +516,8 @@ def main():
         if island.living is not None:
             island.living.bump()
         island.activity({"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
-                         "title": n.get("name", kind), "sub": sub}, 4.0)
+                         "title": n.get("name", kind), "sub": sub}, 4.0,
+                        leads=island.leads_available())   # Life Leads：生命先反应再拉出消息
         if P["msg"].active:
             P["msg"].refresh()
 
