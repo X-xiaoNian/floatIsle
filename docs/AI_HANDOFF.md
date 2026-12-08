@@ -57,7 +57,7 @@
 ### 后续阶段
 - G1 LifeCore 核心内核 —— **通过（2026-12-07）**：T1–T6 + 复核修正已合并 main（merge commit `3f5e573`）；`core/life/` 两模块 64 例纯单测，全套 **537/537**（36s，Windows 11 本机 `.venv`）；八项复核发现全部处置（1 项 important：`due_behaviors` 补齐同类冷却）。内核不接 UI、不动现有功能，无需真机回归。
 - G2 生命输入与表现适配 —— **通过（2026-12-08）**：T1–T6 已合并 main（merge commit `126d57c`）；`ui/life_host.py` 适配层 59 例 + 内核 41 例，全套 **597/597**（36s，本机 `.venv`）；真机回归（生命感开：切歌眨眼 / 表情时刻借视图、关：彻底安静）由用户 2026-12-08 确认。实施中按使用规则修订了 life-core.md §6（系统来源拆「提醒 / 生命周期」，内核两行映射跟上）；差异备案见 ROADMAP G2 实施结果。功能默认关（`island.living.life.enabled`）。**G2.1 收尾已完成**（`54c62fb`，2026-12-08）：RecentGate 语义合并键（按应用/账号/代码/提供方分键）、表现适配器异常独立限频诊断、开关关闭即复位（重开干净新生）；全套 **602/602**（`test_life_host` 64）。
-- G2.2 元气可爱型生命表现与消息协同 —— **设计已确认，待 T0 只读盘点（2026-12-08）**：A1 元气可爱型、中等主动互动频率；重点是 EmotionState 驱动表现、低频自主行为，以及普通消息采用「生命先反应→牵引/伸展→把消息卡片拉出」的协同过渡。紧急/宠物不可见/用户忙碌/生命关闭时直显或回退原消息提示。详见两份 G2.2 文档。
+- G2.2 元气可爱型生命表现与消息协同 —— **T0 只读盘点已完成（2026-12-08），待确认设计缺口后实施**：报告 `docs/tasks/G2.2-T0-inventory.md`。关键结论：消息遮挡表情的根因是 activity 气泡与宠物脸**同窗同内容区、`CompactView.mode()` 优先级互斥绘制**（非窗口层级）；Life Leads 可完全复用现有尺寸弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer；消息业务与 RecentGate 分工清晰无互吞。缺口 D1（重要消息无判据字段）、D2（无减少动效配置）、D3（present 阶段 60fps 常驻可收紧）、D4（AGENTS.md 行号漂移）待处置后进 T1。A1 人格四字段已在内核存在（默认 0.5，建议 LifeHost 传参覆盖）。
 - G3 Agent Hub / Provider 插件化深化：**原计划保留，排在 G2.2 验收之后**；Claude Code 与 DeepSeek Harness 仍为优先 Provider，插件生命周期契约尚待设计与实现。
 - G4 生命 × Agent 协作：未开始。
 - G5 视觉与交互成熟：未开始。
@@ -68,12 +68,7 @@
 
 ## 5. 下一步唯一建议动作
 
-**先执行 G2.2 T0：只读盘点现有生命表现与消息提示链路**。T0 未完成前不改生产代码：
-
-1. 复核 LifeCore / LifeHost / PetFace / Living / Island 的现有接口与调度。
-2. 追踪消息事件、当前 toast/提示卡片、遮挡根因、点击/关闭/已读/历史语义和隐私脱敏。
-3. 评估「生命先反应，再把消息拉出来」的最小实现落点、窗口层级、几何、DPI、命中测试与降级路径。
-4. 输出文件/函数级证据、能力矩阵、风险和最小修改方案，按 G2.2 任务书进入 T1–T5。
+**G2.2 T0 已完成（2026-12-08，报告：`docs/tasks/G2.2-T0-inventory.md`）**。下一步：**确认报告 §5 缺口 D1/D2 的处置（D1 首版是否做紧急消息通道；D2 是否新增 `island.living.life.reduce_motion`），随后按任务书进入 T1 情绪到表现适配**。T1 落点已核实：只改 `ui/life_host.py` 的 `apply_decision`（读 `kernel.emotions` 副本 + Personality 调制候选/时长/幅度），PetFace/Living/内核不动；顺带统一 `app.on_notified` 的固定 `react("surprise")` 与 LifeHost flash 的双表情路径。
 
 G2.2 验收通过后，按原计划进入 G3：只读复核 `services/agent/` 与 `ui/pages/agent.py`，优先 Claude Code、DeepSeek Harness；G3 的目标和优先级不变。
 
