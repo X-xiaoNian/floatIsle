@@ -45,6 +45,10 @@ FLASH_MOODS = ("devour", "chew", "spit")
 # 同样不进 MOODS 随机池，只由 ui/rest.py 在提醒时触发。
 REST_MOODS = ("stretch", "yawn")
 
+# G5 T2（2026-12-08 拍板）：靠近换表情的最短间隔——鼠标在岛上晃动不再
+# 每次进入都变脸（变脸戏法）；靠近喂内核的 60s 合并窗（GATE_NEAR_S）不受影响。
+NEAR_MOOD_GAP_S = 6.0
+
 # 飞书日历条（docs/feishu-calendar/README.md）在时钟视图里占的宽度：
 # 「HH:MM 标题 · 倒计时」一段，标题超长省略。（W_ 前缀=宽度；H_* 在本文件是高度）
 W_CAL = 160
@@ -81,12 +85,14 @@ class PetFace:
         self.mood = "default"
         self._last_mood = ""
         self._near = False
+        self._last_pick = 0.0            # 上次靠近换表情的时刻（NEAR_MOOD_GAP_S 节流）
         self.blink_at = time.monotonic() + 2.5
         self.last_attention = time.monotonic()
         self.surprise_until = 0.0
         self.flash_mood = ""            # 瞬态表情（吞噬 / 吐出），由活岛触发
         self.flash_until = 0.0
         self.on_near = None             # 鼠标刚靠近时的回调（生命感 LifeHost 挂它喂内核）
+        self.on_poke = None             # 被戳一下的回调（G5 T2 点击回应，LifeHost 挂它喂内核）
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
@@ -100,6 +106,18 @@ class PetFace:
         if kind == "surprise":
             self.surprise_until = time.monotonic() + 1.4
             self.wide.v += 9.0
+
+    def poke(self):
+        """被戳一下（G5 T2 点击回应）：开心系随机短闪（happy/love/star 都在
+        白名单内），到时自动回原表情；on_poke 回调喂内核「用户在互动」。
+        回调坏了只记诊断，不拖垮绘制路径（与 on_near 同款隔离）。"""
+        import random
+        self.flash(random.choice(("happy", "love", "star")), 1.2)
+        if self.on_poke is not None:
+            try:
+                self.on_poke()
+            except Exception:              # noqa: BLE001 — 回调坏不能拖垮绘制
+                crash.warn("PetFace on_poke 回调异常")
 
     def flash(self, mood: str, duration: float = 1.2):
         """瞬态表情：吞噬 / 吐出 / 困惑 / 伸懒腰用。到时自动回到原来的表情，不改变周围模式。"""
@@ -130,7 +148,9 @@ class PetFace:
         dt = min(0.05, max(0.001, now - self._t))
         self._t = now
         if near and not self._near:
-            self._pick()                       # 鼠标刚靠近：随机换表情
+            if now - self._last_pick >= NEAR_MOOD_GAP_S:
+                self._pick()                   # 鼠标刚靠近：随机换表情（有最短间隔）
+                self._last_pick = now
             if self.on_near is not None:       # 生命感：靠近也是用户在场的证据
                 try:
                     self.on_near()

@@ -26,9 +26,10 @@ from floatisle.ui.life_host import (BEHAVIOR_FACES, IDLE_FACE_S, KIND_ABSORB_OK,
                                     KIND_AGENT_ERROR,
                                     KIND_AGENT_TURN, KIND_CONTEXT, KIND_MAIL,
                                     KIND_MEDIA_TRACK, KIND_NEAR, KIND_NOTIFY,
-                                    KIND_STOCK_ALERT, RecentGate, apply_decision,
-                                    evt_absorb_ok, evt_agent, evt_context, evt_mail,
-                                    evt_media_track, evt_near, evt_notify,
+                                    KIND_POKE, KIND_STOCK_ALERT, RecentGate,
+                                    apply_decision, evt_absorb_ok, evt_agent,
+                                    evt_context, evt_mail, evt_media_track,
+                                    evt_near, evt_notify, evt_poke,
                                     evt_stock_alert, expression_for, media_key,
                                     modulated_duration, mood_candidates, pick_idle_mood)
 
@@ -226,6 +227,12 @@ class UserEventTests(unittest.TestCase):
         e = evt_near("b2", NOW)
         self.assertEqual((e.source, e.kind), (SOURCE_USER, KIND_NEAR))
         self.assertIsNone(e.intensity)
+
+    def test_poke_fields(self):
+        # G5 T2：主动互动比靠近强（0.7/0.9），比吞噬（1.0/1.0）轻
+        e = evt_poke("b4", NOW)
+        self.assertEqual((e.source, e.kind), (SOURCE_USER, KIND_POKE))
+        self.assertEqual((e.intensity, e.confidence), (0.7, 0.9))
 
     def test_context_is_pure_context(self):
         e = evt_context("ide", "b3", NOW)
@@ -575,7 +582,7 @@ from unittest.mock import patch                                      # noqa: E40
 
 from floatisle.core.config import cfg                                # noqa: E402
 from floatisle.ui.life_host import (GATE_NEAR_S, GATE_NOTIFY_S,      # noqa: E402
-                                    LifeHost)
+                                    GATE_POKE_S, LifeHost)
 
 
 class _Clock:
@@ -793,6 +800,23 @@ class LifeHostTests(unittest.TestCase):
         self.clk.advance(GATE_NEAR_S + 1)
         host.on_near()
         self.assertEqual(len(self.face.flashed), 2)
+
+    def test_poke_gate_and_disabled(self):
+        # G5 T2：戳合并窗防连点刷屏；总开关关掉整条安静
+        host = self._host()
+        with patch.object(host, "_feed") as feed:
+            host.on_poke()
+            host.on_poke()                                 # 15s 窗内连点：吞
+            self.assertEqual(feed.call_count, 1)
+            self.clk.advance(GATE_POKE_S + 1)
+            host.on_poke()
+            self.assertEqual(feed.call_count, 2)
+            evt = feed.call_args_list[0].args[0]
+            self.assertEqual((evt.source, evt.kind), (SOURCE_USER, "interaction.poke"))
+        cfg.data["island"]["living"]["life"]["enabled"] = False
+        with patch.object(host, "_feed") as feed:
+            host.on_poke()
+            self.assertEqual(feed.call_count, 0)
 
     def test_context_is_silent(self):
         host = self._host()

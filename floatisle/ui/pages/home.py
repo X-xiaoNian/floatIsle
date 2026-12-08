@@ -892,6 +892,13 @@ class PetWidget(QtWidgets.QWidget):
         self.face.update(look, near, self.scale)
         self.update()
 
+    def mousePressEvent(self, e):
+        # G5 T2 点击回应：左键戳一下大形象——开心系短闪 + 喂内核「用户在互动」。
+        # 事件 ignore 掉继续往上走（岛拿去拖动 / 右键菜单），交互不受影响。
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.face.poke()
+        e.ignore()
+
     def paintEvent(self, e):
         p = painter(self)
         c = QtCore.QRectF(self.rect()).center()

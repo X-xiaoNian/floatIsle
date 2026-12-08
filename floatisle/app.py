@@ -911,6 +911,8 @@ def main():
     ctx.life_host.wire(ctx)
     compact.pet.on_near = ctx.life_host.on_near
     P["home"].pet.face.on_near = ctx.life_host.on_near
+    compact.pet.on_poke = ctx.life_host.on_poke          # G5 T2：戳一下喂内核
+    P["home"].pet.face.on_poke = ctx.life_host.on_poke
 
     # ---------------- 全屏时隐藏 ----------------
     def check_fullscreen():

@@ -51,6 +51,7 @@ KIND_AGENT_ERROR = "agent.error"        # Agent 会话 / Provider 出错
 KIND_AGENT_ACTIVITY = "agent.activity"  # G4 R3：持续工作摘要（低频、有语义）
 KIND_ABSORB_OK = "absorb.success"       # 吞噬成功
 KIND_NEAR = "interaction.near"          # 光标靠近形象
+KIND_POKE = "interaction.poke"          # G5 T2：被戳一下（点击形象，主动互动）
 KIND_CONTEXT = "context.changed"        # 前台应用分类变化（只作上下文）
 
 # ------------------------------------------------ 合并窗（秒）与语义合并键
@@ -60,6 +61,7 @@ GATE_MAIL_S = 8.0       # 邮件：同一账号连报只喂一条（mail:账号�
 GATE_STOCK_S = 8.0      # 股票告警：同一只 8s 内多条只喂一条（stock:代码；多只同时触发各喂）
 GATE_MEDIA_S = 30.0     # 切歌：30s 内连切只认第一首（类别级：连切本身就是噪声）
 GATE_NEAR_S = 60.0      # 靠近：60s 内反复凑近不重复报（类别级）
+GATE_POKE_S = 15.0      # 戳（G5 T2）：连点不刷屏；内核侧同类合并还会继续递减收益（类别级）
 GATE_CONTEXT_S = 10.0   # 前台切换：alt-tab 抖动去重（类别级）
 GATE_AGENT_S = 10.0     # Agent：同一提供方同一事实连发只喂一条（agent:类型:提供方）
 GATE_ABSORB_S = 8.0     # 吞噬：同类内容连续吸入只认第一次（absorb:类型）
@@ -198,6 +200,12 @@ def evt_absorb_ok(event_id: str, now: float) -> LifeEvent:
 def evt_near(event_id: str, now: float) -> LifeEvent:
     """光标靠近形象。靠近本身没有可信强度，留空按保守口径。"""
     return _evt(event_id, SOURCE_USER, KIND_NEAR, now)
+
+
+def evt_poke(event_id: str, now: float) -> LifeEvent:
+    """被戳一下（G5 T2 点击回应）。主动互动：比靠近强（强度 0.7），
+    比吞噬轻（不抢满 1.0）；来源可信（用户亲手点的）。"""
+    return _evt(event_id, SOURCE_USER, KIND_POKE, now, intensity=0.7, confidence=0.9)
 
 
 def evt_context(kind_str: str, event_id: str, now: float) -> LifeEvent:
@@ -699,6 +707,12 @@ class LifeHost(QtCore.QObject):
         if not self.enabled():
             return
         self._feed_gate("near", GATE_NEAR_S, evt_near(self._next_id(), self._now()))
+
+    def on_poke(self):
+        """G5 T2 点击回应：两张脸的 poke 回调都汇到这，合并窗防连点刷屏。"""
+        if not self.enabled():
+            return
+        self._feed_gate("poke", GATE_POKE_S, evt_poke(self._next_id(), self._now()))
 
     def on_context(self, kind_str: str):
         if not self.enabled():
