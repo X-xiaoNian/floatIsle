@@ -727,6 +727,11 @@ class CompactView:
                 a["notice_until"] = 0.0
         a["until"] = now + duration
         self.activity = a
+        # 联动（G4 反馈 2026-12-08）：表情时刻进行中来了一条新气泡（新弹或
+        # 合并刷新），脸跟着新气泡演到最后，不在气泡中途提前退场。只延长
+        # 不缩短：表情自己的最短寿命不被更短的气泡砍掉。
+        if now < self._peek_until < a["until"]:
+            self._peek_until = a["until"]
         self._arm_expiry_kick(a["until"])
 
     def _arm_expiry_kick(self, until: float):
@@ -798,13 +803,18 @@ class CompactView:
     def peek_pet(self, dur: float = 2.5):
         """表情时刻（生命感）：正在显示时钟 / 播放条时临时借形象视图让表情被看见，
         演完自动回原视图（实时字幕同款思路：mode() 每帧检查，不加定时器）。
-        本来就在形象视图也要记下时刻（G4 反馈修正 2026-12-08）：直显气泡会
-        把 pet 视图盖成 activity，脸必须靠 _peek_until 才能在气泡图标位陪演；
-        借没借看 _peek_prev——没借到期就不动视图，不拉走用户自己的选择。"""
+        撞上直显气泡时与气泡联动（G4 反馈 2026-12-08）：脸陪气泡演完整场、
+        一起退场，不各自计时中途消失。本来就在形象视图也记时刻（气泡会把
+        pet 视图盖成 activity，脸要靠 _peek_until 站出来陪演）；借没借看
+        _peek_prev——没借到期就不动用户自己的视图。"""
         if self.view != "pet":
             self._peek_prev = self.view if self.view in self.views else "clock"
             self.set_view("pet")
-        self._peek_until = time.monotonic() + max(0.8, dur)
+        end = time.monotonic() + max(0.8, dur)
+        act = self.activity
+        if act and end < act.get("until", 0.0):
+            end = float(act["until"])           # 联动：陪着气泡到最后
+        self._peek_until = end
 
     def _peek_tick(self):
         """表情时刻到期回原视图；没借过（_peek_prev 空，用户本来就在

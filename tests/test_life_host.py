@@ -1030,6 +1030,7 @@ class CompactViewPeekTests(unittest.TestCase):
         self.assertFalse(cv.busy())               # 静态气泡稳定期不要帧
         cv.peek_pet(2.5)                          # 表情时刻撞上气泡
         self.assertEqual(cv.mode(), "activity")   # 气泡照常显示
+        self.assertEqual(cv._peek_until, cv.activity["until"])   # 联动：陪完整场
         self.assertTrue(cv.busy())                # 脸在演：要帧
         cv._peek_until -= 10.0                    # 表情演完
         cv.mode()
@@ -1045,11 +1046,25 @@ class CompactViewPeekTests(unittest.TestCase):
         self.assertFalse(cv.busy())
         cv.peek_pet(2.5)
         self.assertEqual(cv.mode(), "activity")   # 气泡照常显示
+        self.assertEqual(cv._peek_until, cv.activity["until"])   # 联动：陪完整场
         self.assertTrue(cv.busy())                # 脸在演：要帧
         cv._peek_until -= 10.0
         cv.mode()
         self.assertEqual(cv.view, "pet")          # 用户视图没被拉走
         self.assertFalse(cv.busy())
+
+    def test_new_bubble_extends_running_face_moment(self):
+        # 联动（G4 反馈 2026-12-08）：表情时刻先起、气泡后弹（或合并刷新），
+        # 脸跟着新气泡演到最后；更短的替换气泡不反过来砍表情寿命。
+        cv = self._cv("clock")
+        cv.peek_pet(2.5)                          # 先有表情时刻
+        until0 = cv._peek_until
+        cv.show_activity({"title": "标题", "glyph": "!"}, 6.0)
+        self.assertEqual(cv._peek_until, cv.activity["until"])
+        self.assertGreater(cv._peek_until, until0)
+        until1 = cv._peek_until
+        cv.show_activity({"title": "换一条", "glyph": "!"}, 1.0)
+        self.assertEqual(cv._peek_until, until1)  # 只延长不缩短
 
 
 class RealPipelineTests(unittest.TestCase):
