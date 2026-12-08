@@ -227,10 +227,13 @@ class ScrollAreaSpringTests(unittest.TestCase):
         self.addCleanup(sc.hide)
         sc._pos.to(150)
         sc._kick()
-        QTest.qWait(40)                        # 弹簧走到半路
-        sc.verticalScrollBar().setValue(0)               # 外部（代码 / 拖滚动条）
-        self.assertEqual(sc._pos.x, 0.0, "外部改动要把弹簧对齐真实值")
+        # 外部（拖滚动条 / 代码）写值必须把弹簧对齐并停表；值要真变化才会发 valueChanged
+        sc.verticalScrollBar().setValue(60)
+        self.assertEqual(sc._pos.x, 60.0, "外部改动要把弹簧对齐真实值")
         self.assertFalse(sc._st.isActive(), "对齐后定时器该停")
+        sc.verticalScrollBar().setValue(0)
+        self.assertEqual(sc._pos.x, 0.0)
+        self.assertFalse(sc._st.isActive())
 
 
 class LabelCtorTests(unittest.TestCase):

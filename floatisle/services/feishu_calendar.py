@@ -133,6 +133,7 @@ class FeishuCalendar(QtCore.QObject):
         self._remind_timer = QtCore.QTimer(self)
         self._remind_timer.setInterval(int(REMIND_CHECK_S * 1000))
         self._remind_timer.timeout.connect(self._check_remind)
+        self._client: httpx.Client | None = None
 
     # -------------------------------------------------- 生命周期
     def start(self):
@@ -144,6 +145,21 @@ class FeishuCalendar(QtCore.QObject):
         self._timer.stop()
         self._remind_timer.stop()
         self._publish(None)            # 胶囊上的会议条一并收掉，不留过期数据
+        c, self._client = self._client, None
+        if c is not None:
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _http(self) -> httpx.Client:
+        """共享长连接客户端（G6 T2：原先每请求新建，SSL 证书每次重载 ~0.16s）。
+
+        _fetch 由 `self._busy` 单飞，不并发，惰性创建无需加锁。stop() 关闭。
+        """
+        if self._client is None:
+            self._client = httpx.Client(timeout=20.0, follow_redirects=True)
+        return self._client
 
     def rearm(self):
         """设置改完调：按开关与令牌现状重排。"""
@@ -207,37 +223,37 @@ class FeishuCalendar(QtCore.QObject):
         token = self.feishu.ensure_token()
         h = {"Authorization": f"Bearer {token}"}
         now = self._now()
-        with httpx.Client(timeout=20.0, follow_redirects=True) as c:
-            r = c.get(f"{CAL4}/calendars/primary", headers=h)
+        c = self._http()
+        r = c.get(f"{CAL4}/calendars/primary", headers=h)
+        d = r.json()
+        if d.get("code") != 0:
+            raise CalendarError(d.get("code"), d.get("msg") or "查主日历失败")
+        data = d.get("data") or {}
+        primary = _primary_id(data)
+        if not primary:
+            crash.warn(f"飞书日历：主日历响应里没有 calendar_id，data 键：{sorted(data)}")
+            return {"events": [], "until": now}
+
+        events: list[dict] = []
+        page_token = ""
+        for _ in range(PAGE_MAX):
+            # events 的时间窗是 Unix 秒字符串（实测传 ISO 串报 190014）
+            params = {"start_time": str(int(now)), "end_time": str(int(now + EVENTS_WINDOW_S)),
+                      "page_size": 50}
+            if page_token:
+                params["page_token"] = page_token
+            r = c.get(f"{CAL4}/calendars/{primary}/events", headers=h, params=params)
             d = r.json()
             if d.get("code") != 0:
-                raise CalendarError(d.get("code"), d.get("msg") or "查主日历失败")
+                raise CalendarError(d.get("code"), d.get("msg") or "拉事件失败")
             data = d.get("data") or {}
-            primary = _primary_id(data)
-            if not primary:
-                crash.warn(f"飞书日历：主日历响应里没有 calendar_id，data 键：{sorted(data)}")
-                return {"events": [], "until": now}
-
-            events: list[dict] = []
-            page_token = ""
-            for _ in range(PAGE_MAX):
-                # events 的时间窗是 Unix 秒字符串（实测传 ISO 串报 190014）
-                params = {"start_time": str(int(now)), "end_time": str(int(now + EVENTS_WINDOW_S)),
-                          "page_size": 50}
-                if page_token:
-                    params["page_token"] = page_token
-                r = c.get(f"{CAL4}/calendars/{primary}/events", headers=h, params=params)
-                d = r.json()
-                if d.get("code") != 0:
-                    raise CalendarError(d.get("code"), d.get("msg") or "拉事件失败")
-                data = d.get("data") or {}
-                page_token = str(data.get("page_token") or "")
-                for ev in data.get("items") or []:
-                    e = _parse_event(ev)
-                    if e:
-                        events.append(e)
-                if not page_token:
-                    break
+            page_token = str(data.get("page_token") or "")
+            for ev in data.get("items") or []:
+                e = _parse_event(ev)
+                if e:
+                    events.append(e)
+            if not page_token:
+                break
         return {"events": events, "until": now}
 
     def _on_fetch(self, res: dict):

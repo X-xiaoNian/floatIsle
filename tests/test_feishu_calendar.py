@@ -139,6 +139,17 @@ class CalendarServiceTests(unittest.TestCase):
         svc.start()
         self.assertEqual(svc.state, STATE_NEED_AUTH)
 
+    def test_shared_http_client_reused_and_closed_on_stop(self):
+        """G6 T2：_http() 复用同一客户端（不再每请求新建重载证书），stop() 关闭。"""
+        clock = [NOW]
+        svc = self._svc(clock)
+        c1 = svc._http()
+        c2 = svc._http()
+        self.assertIs(c1, c2)
+        svc.stop()
+        self.assertIsNone(svc._client)
+        self.assertIsNot(svc._http(), c1)              # stop 后惰性重建新实例
+
     def test_fetch_publishes_next_and_off_wins_on_stop(self):
         clock = [NOW]
         svc = self._svc(clock)
