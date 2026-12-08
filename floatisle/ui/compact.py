@@ -57,12 +57,13 @@ class PetFace:
     鼠标靠近时随机换一种表情（不与上次重复）：
       原有：开心 · 眨眼 · 爱心 · 星星眼 · 害羞 · 嘟嘴 · 眯眼
       日常组与互动组：由 MOOD_SETS 分组管理，统一参与随机轮换
+      G2.2 T4 补缺：期待（眼巴巴望上来）· 失落（眼神垂下）
     s 为缩放（灵动岛上 1.0，主页上更大）。"""
 
     BASE_MOODS = ("happy", "wink", "love", "star", "shy", "pout", "squint")
     MOOD_SETS = {
-        "daily": ("curious", "cry", "laugh", "angry", "confused", "relieved", "moved", "smug"),
-        "interactive": ("sleep", "dizzy", "playful", "bashful", "excited", "bored", "pleading", "content"),
+        "daily": ("curious", "cry", "laugh", "angry", "confused", "relieved", "moved", "smug", "down"),
+        "interactive": ("sleep", "dizzy", "playful", "bashful", "excited", "bored", "pleading", "content", "eager"),
     }
     # 原有表情与两组新增表情共同参与随机轮换。
     MOODS = [*BASE_MOODS, *MOOD_SETS["daily"], *MOOD_SETS["interactive"]]
@@ -163,6 +164,10 @@ class PetFace:
             tx, ty = tx * 0.2, 0.82
         elif m == "confused":
             tx, ty = tx * 0.45 + 0.18, -0.12
+        elif m == "eager":
+            tx, ty = tx * 0.2, -0.55              # 期待：眼巴巴望向上方
+        elif m == "down":
+            tx, ty = tx * 0.3 - 0.15, 0.6         # 失落：眼神垂下、微微避开
         elif m == "devour":
             tx, ty = tx * 0.25, -0.45         # 眼睛往上让位，把下半张脸留给嘴
         elif m == "chew":
@@ -181,15 +186,16 @@ class PetFace:
                     "relieved": 1, "content": 1, "wink": 1, "playful": 1,
                     "stretch": 1,
                     "devour": 0.22, "chew": 0.18}.get(m, 0))
-        self.tired.to({"sleep": 1.0, "bored": 0.62, "yawn": 0.85}.get(
+        self.tired.to({"sleep": 1.0, "bored": 0.62, "yawn": 0.85, "down": 0.45}.get(
             m, 0.55 if (now - self.last_attention > 60 and m == "default") else 0.0))
         self.wide.to({"star": 0.3, "surprise": 0.35, "curious": 0.18,
                       "excited": 0.58, "pleading": 0.24, "yawn": 0.25,
+                      "eager": 0.26,
                       "devour": 0.55, "chew": 0.3, "spit": 0.3}.get(m, 0.0))
         self.morph.to(1.0 if m in ("love", "squint", "pout", "dizzy", "spit") else 0.0)
         self.blush.to({"shy": 1.0, "bashful": 1.0, "love": 0.8, "happy": 0.5,
                        "laugh": 0.6, "wink": 0.5, "moved": 0.72,
-                       "pleading": 0.62, "relieved": 0.25}.get(m, 0.0))
+                       "pleading": 0.62, "relieved": 0.25, "eager": 0.3}.get(m, 0.0))
         for sp in (self.ex, self.ey, self.lh, self.rh, self.tired, self.wide, self.morph, self.blush):
             sp.step(dt)
         # 眨眼（特殊表情时不眨）
@@ -413,7 +419,7 @@ class PetFace:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(mc)
             p.drawPath(path)
-        elif m in ("star", "surprise", "excited"):
+        elif m in ("star", "surprise", "excited", "eager"):
             p.setPen(pen)
             p.drawEllipse(QtCore.QPointF(mx, my + 1.5 * s), 2.4 * s, 2.8 * s)
         elif m == "devour":
@@ -434,7 +440,7 @@ class PetFace:
             self._paint_stretch(p, mx, my, s, a, now, mc)
         elif m == "yawn":
             self._paint_yawn(p, mx, my, s, a, now, mc)
-        elif m in ("pout", "angry", "bored", "confused", "sleep", "cry"):
+        elif m in ("pout", "angry", "bored", "confused", "sleep", "cry", "down"):
             p.setPen(pen)
             if m == "confused":
                 path = QtGui.QPainterPath()
@@ -450,6 +456,12 @@ class PetFace:
                 path = QtGui.QPainterPath()
                 path.moveTo(mx - 3.0 * s, my - 0.5 * s)
                 path.quadTo(mx, my + 3.5 * s, mx + 3.0 * s, my - 0.5 * s)
+                p.drawPath(path)
+            elif m == "down":
+                # 失落：比 angry 温和的浅弧，配上垂下的眼皮（tired）读作蔫
+                path = QtGui.QPainterPath()
+                path.moveTo(mx - 3.0 * s, my + 1.2 * s)
+                path.quadTo(mx, my - 1.0 * s, mx + 3.0 * s, my + 1.2 * s)
                 p.drawPath(path)
             else:
                 p.drawLine(QtCore.QPointF(mx - 3 * s, my + 1.5 * s), QtCore.QPointF(mx + 3 * s, my + 1.5 * s))

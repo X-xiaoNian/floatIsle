@@ -39,7 +39,7 @@ from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                 BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, PRIORITY_IDLE,
                                 PRIORITY_SYSTEM, SOURCE_AGENT, SOURCE_ENVIRONMENT,
                                 SOURCE_MEDIA, SOURCE_SYSTEM, SOURCE_USER,
-                                BehaviorDecision, LifeEvent, LifeSnapshot)
+                                BehaviorDecision, LifeEvent, LifeSnapshot, Personality)
 
 # ------------------------------------------------ 事件类型（稳定命名，"来源.名词"，规范 §3.1）
 KIND_NOTIFY = "notify.arrived"          # 系统通知到达
@@ -264,7 +264,8 @@ _IDLE_UPBEAT = frozenset({"happy", "love", "star", "laugh", "excited",
                           "playful", "smug", "wink"})
 _IDLE_CALM = frozenset({"sleep", "bored", "squint", "content", "relieved",
                         "shy", "bashful"})
-_IDLE_TENSE = frozenset({"confused", "pout", "cry", "angry", "pleading", "dizzy"})
+_IDLE_TENSE = frozenset({"confused", "pout", "cry", "angry", "pleading", "dizzy",
+                         "down"})
 _IDLE_IMPISH = frozenset({"playful", "smug", "wink"})   # 顽皮人格把待机往调皮推
 
 
@@ -309,6 +310,7 @@ def mood_candidates(kind: str, snap: LifeSnapshot,
                 ("star", 0.08 + 0.14 * hi_a + 0.06 * p.curiosity),
                 ("confused", 0.05 + 0.14 * lo_c),
                 ("playful", 0.04 + 0.12 * p.playfulness),
+                ("eager", 0.10 + 0.08 * p.curiosity + 0.06 * pos_v),
                 ("squint", 0.04 + 0.08 * lo_a),
                 ("shy", 0.03 + 0.08 * lo_c)]
     if kind == BEHAVIOR_CELEBRATE:
@@ -319,10 +321,12 @@ def mood_candidates(kind: str, snap: LifeSnapshot,
                 ("playful", 0.06 + 0.14 * p.playfulness),
                 ("happy", 0.06 + 0.10 * pos_v)]
     if kind == BEHAVIOR_COMFORT:
+        # 「down」是低舒适时的短暂失落（规范 §4.3：不自动演成强烈负面表情）
         return [("content", 0.50 + 0.16 * hi_c),
                 ("relieved", 0.10 + 0.16 * hi_c + 0.06 * pos_v),
                 ("happy", 0.08 + 0.10 * pos_v),
                 ("wink", 0.06 + 0.08 * p.sociability),
+                ("down", 0.05 + 0.12 * lo_c),
                 ("shy", 0.04 + 0.10 * lo_c),
                 ("sleep", 0.03 + 0.10 * lo_a)]
     if kind == BEHAVIOR_REST:
@@ -447,6 +451,13 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
     return acted
 
 
+# A1 元气可爱型初始倾向（life-expression.md §4.2）：中等主动性——有明显自主
+# 表达，也有足够安静时段。人格影响倾向与概率，不直接指定情绪或表情；内核
+# 默认（全 0.5）保持不动，宿主构造处覆盖，后续校准只改这里。
+A1_PERSONALITY = Personality(sociability=0.75, curiosity=0.80,
+                             calmness=0.45, playfulness=0.70)
+
+
 class LifeHost(QtCore.QObject):
     """LifeCore 的生产宿主：接 ctx 信号 → 喂内核 → 决策演到形象与岛体。
 
@@ -461,14 +472,17 @@ class LifeHost(QtCore.QObject):
     """
 
     def __init__(self, living=None, face=None, home_face=None, island=None,
-                 clock=time.monotonic, seed=None, parent=None):
+                 clock=time.monotonic, seed=None, personality=None, parent=None):
         super().__init__(parent)
         self._living = living
         self._face = face
         self._home_face = home_face
         self._island = island
         self._clock = clock
-        self._core = LifeCore(clock=clock, seed=seed)
+        # A1 人格（G2.2 T4）：不传参时用 A1 初始倾向；显式传 Personality() 可回到中性
+        self._core = LifeCore(clock=clock, seed=seed,
+                              personality=personality if personality is not None
+                              else A1_PERSONALITY)
         self._rng = random.Random(seed)      # 表情抽选随机源（与内核同种子 ⇒ 全链可复现）
         self._gate = RecentGate()
         self._seq = 0

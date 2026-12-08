@@ -57,7 +57,7 @@
 ### 后续阶段
 - G1 LifeCore 核心内核 —— **通过（2026-12-07）**：T1–T6 + 复核修正已合并 main（merge commit `3f5e573`）；`core/life/` 两模块 64 例纯单测，全套 **537/537**（36s，Windows 11 本机 `.venv`）；八项复核发现全部处置（1 项 important：`due_behaviors` 补齐同类冷却）。内核不接 UI、不动现有功能，无需真机回归。
 - G2 生命输入与表现适配 —— **通过（2026-12-08）**：T1–T6 已合并 main（merge commit `126d57c`）；`ui/life_host.py` 适配层 59 例 + 内核 41 例，全套 **597/597**（36s，本机 `.venv`）；真机回归（生命感开：切歌眨眼 / 表情时刻借视图、关：彻底安静）由用户 2026-12-08 确认。实施中按使用规则修订了 life-core.md §6（系统来源拆「提醒 / 生命周期」，内核两行映射跟上）；差异备案见 ROADMAP G2 实施结果。功能默认关（`island.living.life.enabled`）。**G2.1 收尾已完成**（`54c62fb`，2026-12-08）：RecentGate 语义合并键（按应用/账号/代码/提供方分键）、表现适配器异常独立限频诊断、开关关闭即复位（重开干净新生）；全套 **602/602**（`test_life_host` 64）。
-- G2.2 元气可爱型生命表现与消息协同 —— **实施中（分支 `feat/life-expression`）：T0 盘点、T1 情绪调制、T2 自主行为调度已完成，全套 620/620**（`test_life_host` 79 / 内核 44）。T0 报告 `docs/tasks/G2.2-T0-inventory.md`；T1 `docs/tasks/G2.2-T1-emotion-map.md`（表情与时长按内核快照加权，中性回归 G2 基准）；T2 `docs/tasks/G2.2-T2-autonomous.md`（life-core.md §5 修订为按类节奏窗：好奇 30–90s / 放松 2–5min / 调皮 3–8min，首问排班、一次一决策、事件-询问共用冷却）。缺口已确认：D1 首版不做紧急通道；D2 新增 `island.living.life.reduce_motion`（T3 落地）。遮挡根因：activity 气泡与宠物脸同窗同内容区、`CompactView.mode()` 优先级互斥绘制（非窗口层级）；Life Leads 全部复用现有弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer。
+- G2.2 元气可爱型生命表现与消息协同 —— **实施中（分支 `feat/life-expression`）：T0 盘点、T1 情绪调制、T2 自主行为调度、T3 消息协同、T4 表情增补与 A1 人格已完成，全套 643/643**（`test_life_host` 84 / 内核 44）。T0 报告 `docs/tasks/G2.2-T0-inventory.md`；T1 `docs/tasks/G2.2-T1-emotion-map.md`（表情与时长按内核快照加权，中性回归 G2 基准）；T2 `docs/tasks/G2.2-T2-autonomous.md`（life-core.md §5 修订为按类节奏窗：好奇 30–90s / 放松 2–5min / 调皮 3–8min，首问排班、一次一决策、事件-询问共用冷却）；T3 `docs/tasks/G2.2-T3-leads.md`（察觉→拉出→合并→直显降级全链；真机反馈修订：气泡脸放大留呼吸、播放条来源察觉期 0.5s、系统提醒改用交互感表情池）；T4 `docs/tasks/G2.2-T4-expression-personality.md`（P0 全覆盖零新增、补 P1 eager/down 两脸，A1 人格 `A1_PERSONALITY` 在 LifeHost 构造处覆盖、内核默认不动、传参可校准）。缺口已确认：D1 首版不做紧急通道；D2 新增 `island.living.life.reduce_motion`（T3 已落地）。遮挡根因：activity 气泡与宠物脸同窗同内容区、`CompactView.mode()` 优先级互斥绘制（非窗口层级）；Life Leads 全部复用现有弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer。
 - G3 Agent Hub / Provider 插件化深化：**原计划保留，排在 G2.2 验收之后**；Claude Code 与 DeepSeek Harness 仍为优先 Provider，插件生命周期契约尚待设计与实现。
 - G4 生命 × Agent 协作：未开始。
 - G5 视觉与交互成熟：未开始。
@@ -68,9 +68,9 @@
 
 ## 5. 下一步唯一建议动作
 
-**G2.2 进行中（分支 `feat/life-expression`）**：T0 盘点（`docs/tasks/G2.2-T0-inventory.md`）与 T1 情绪调制（`docs/tasks/G2.2-T1-emotion-map.md`）已完成，全套 **616/616**（`test_life_host` 78）。缺口已确认：D1 首版不做紧急通道；D2 新增 `island.living.life.reduce_motion`（T3 落地）。遮挡根因：activity 气泡与宠物脸同窗同内容区、`CompactView.mode()` 优先级互斥绘制（非窗口层级）；Life Leads 全部复用现有弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer。
+**G2.2 进行中（分支 `feat/life-expression`）**：T0–T4 已完成，全套 **643/643**（`test_life_host` 84）。缺口已确认：D1 首版不做紧急通道；D2 新增 `island.living.life.reduce_motion`（T3 已落地）。遮挡根因：activity 气泡与宠物脸同窗同内容区、`CompactView.mode()` 优先级互斥绘制（非窗口层级）；Life Leads 全部复用现有弹簧/淡入/peek_pet，不新建窗口、零新增常驻 timer。
 
-下一步唯一动作：**T4 表情/互动增补与 A1 人格整合 → T5 全面验收**——T4：A1 倾向在 LifeHost 构造处传参覆盖（Personality(sociability=0.75, curiosity=0.80, calmness=0.45, playfulness=0.70)，不改内核默认），盘点现有白名单补缺口表情；T5：全套质量门 + 真机 12 场景矩阵（重点：单条消息「生命先反应→拉出」肉眼验收、多条合并、减少动效/生命关闭直显、五套主题/DPI）+ 性能对比 G2.1 基线（方案见 T0 报告 §6），真机观感由用户确认后合并 main。
+下一步唯一动作：**T5 全面验收**——全套质量门（compileall + unittest 全量，已持续随任务跑）+ 真机 12 场景矩阵（重点：单条消息「生命先反应→拉出」肉眼验收、多条合并、减少动效/生命关闭直显、五套主题/DPI）+ 性能对比 G2.1 基线（方案见 T0 报告 §6），真机观感由用户确认后合并 main。切歌表情真机已见工作（用户 2026-12-08 确认），消息气泡真机反馈一轮已落地，用户表态「先这样，后续再调整」。
 
 G2.2 验收通过后，按原计划进入 G3：只读复核 `services/agent/` 与 `ui/pages/agent.py`，优先 Claude Code、DeepSeek Harness；G3 的目标和优先级不变。
 

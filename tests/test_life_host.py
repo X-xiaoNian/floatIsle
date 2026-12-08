@@ -327,6 +327,13 @@ class EmotionExpressionTests(unittest.TestCase):
                                   _snap(), random.Random(5))
         self.assertIn(mood, ACK_POOL)
 
+    def test_t4_gaps_eager_and_down_in_pools(self):
+        """T4 补缺：期待进好奇池、失落进安抚池与待机紧张组（白名单测试兜底 flash）。"""
+        self.assertIn("eager", {m for m, _ in mood_candidates(BEHAVIOR_CURIOUS, _snap())})
+        self.assertIn("down", {m for m, _ in mood_candidates(BEHAVIOR_COMFORT, _snap())})
+        from floatisle.ui.life_host import _IDLE_TENSE
+        self.assertIn("down", _IDLE_TENSE)
+
     def test_neutral_majority_base_mood(self):
         """中性快照下基准表情仍占主导（情绪是变奏，不是换剧本）。"""
         tally = _mood_tally(BEHAVIOR_ACKNOWLEDGE, _snap())
@@ -548,7 +555,8 @@ def _fake_ctx(island=None):
 # BEHAVIOR_FACES 一对一——宿主路径断言「表情 ∈ 该行为候选池、时长在夹紧区间」；
 # 精确 (mood, dur) 断言只属于无快照的 apply_decision 直调路径（ApplyDecisionTests）。
 ACK_POOL = frozenset({"wink", "happy", "love", "star", "shy", "relieved", "pout"})
-CURIOUS_POOL = frozenset({"curious", "star", "confused", "playful", "squint", "shy"})
+CURIOUS_POOL = frozenset({"curious", "star", "confused", "playful", "eager",
+                          "squint", "shy"})
 # 系统提醒（PRIORITY_SYSTEM）的「交互感」池（G2.2 真机反馈）：探头看/亮眼/来劲，
 # 不再套害羞/嘟嘴这类情绪脸；吞噬（PRIORITY_USER）保持 ACK_POOL 不变
 LEADS_POOL = frozenset({"curious", "star", "happy", "playful", "wink", "love"})
@@ -604,6 +612,20 @@ class LifeHostTests(unittest.TestCase):
         self._set_enabled(False)
         host.reload()
         self.assertFalse(host._timer.isActive())
+
+    def test_a1_personality_is_host_default(self):
+        """T4：宿主不传人格时用 A1 初始倾向（内核默认全 0.5 不动）。"""
+        p = self._host()._core.snapshot().personality
+        self.assertAlmostEqual(p.sociability, 0.75)
+        self.assertAlmostEqual(p.curiosity, 0.80)
+        self.assertAlmostEqual(p.calmness, 0.45)
+        self.assertAlmostEqual(p.playfulness, 0.70)
+
+    def test_personality_param_overrides_default(self):
+        """显式传 Personality() 可回到中性内核默认（校准入口生效）。"""
+        p = self._host(personality=Personality())._core.snapshot().personality
+        self.assertAlmostEqual(p.sociability, 0.5)
+        self.assertAlmostEqual(p.curiosity, 0.5)
 
     # ---------------- 事件槽 ----------------
     def test_notify_flashes_both_faces_no_bump(self):
