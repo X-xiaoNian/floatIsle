@@ -365,6 +365,7 @@ PR / 提交说明必须报告实际测试结果和环境。若未执行，明确
 | 2026-12-08 | G4 | G4.1 只读盘点完成（五规则对照矩阵 R1R2 满足 · R3R4 部分缺 · R5 缺，缺口 D1–D3 用户拍板：节奏摘要聚合 / 匿名哈希+30s 过期 / 设置页独立开关） | `docs/tasks/G4.1-baseline.md`；分支 `feat/g4-life-agent` 已建 |
 | 2026-12-08 | G4 | G4.2 实施完成：`AgentRhythm` 按提供方聚合（20min 窗 3 轮达标一波至多一条）、watch payload 匿名会话哈希 + `evt_agent` 30s 过期（R4）、`island.living.life.agent_influence` 独立开关（R5，关=清节奏账，守望气泡照常）；全套 691/691 | `docs/tasks/G4.2-rhythm.md`；commit `811620c` |
 | 2026-12-08 | G4 | 用户反馈三轮修正：①设置页子开关随父显隐；②直显气泡期间表情不可见（pet 视图 peek 空转 + mode() 压制）→ 脚站气泡图标位陪演；③脸与气泡各跑各的计时中途闪退 → 联动陪完整场一起退场；全套 **694/694**；等真机验收后收尾合并 | commits `d23c611` `bc46acb` `51d78ee`；AGENTS.md 基线同步 |
+| 2026-12-08 | G4 | 完成门补件「影响强度」滑杆：`island.living.life.agent_strength`（0~1，1=默认观感零变化，0=安静+清节奏账）；设置页滑杆行随「Agent 事件影响」显隐，拖完下一事件即生效；全套 **698/698**（test_life_host 104） | commit `129b5ca`；G4 真机验收仍待用户 |
 
 ---
 
