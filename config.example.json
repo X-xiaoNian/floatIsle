@@ -38,6 +38,7 @@
       "life": {
         "enabled": false,
         "agent_influence": true,
+        "agent_strength": 1.0,
         "reduce_motion": false
       }
     }

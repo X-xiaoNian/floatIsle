@@ -119,6 +119,16 @@ class AgentTests(unittest.TestCase):
         self.assertIsNone(e.intensity)
         self.assertIsNone(e.confidence)                    # 规范 §6：Agent 默认低可信
 
+    def test_strength_scales_intensity(self):
+        # G4 完成门「强度」：档位只缩放强度。1.0 保持 None（内核保守口径，
+        # 零行为变化）；调低才落具体值 = DEFAULT_INTENSITY(0.5) × strength。
+        full = evt_agent("turn_done", {"provider": "c"}, "as1", NOW, strength=1.0)
+        self.assertIsNone(full.intensity)
+        half = evt_agent("turn_done", {"provider": "c"}, "as2", NOW, strength=0.5)
+        self.assertEqual(half.intensity, 0.25)
+        zero = evt_agent("turn_done", {"provider": "c"}, "as3", NOW, strength=0.0)
+        self.assertEqual(zero.intensity, 0.0)
+
     def test_unknown_kind_ignored(self):
         self.assertIsNone(evt_agent("session_started", {}, "a4", NOW))
 
@@ -892,6 +902,47 @@ class LifeHostTests(unittest.TestCase):
             host.on_agent("turn_done", {"provider": "cursor"})
             kinds = [c.args[0].kind for c in feed.call_args_list]
             self.assertNotIn("agent.activity", kinds)
+
+    def test_agent_strength_scales_summary_and_events(self):
+        # 强度档（G4 完成门）：摘要 0.7×s、原始事件 0.5×s，事实与节奏不变
+        host = self._host()
+        life = cfg.data["island"]["living"]["life"]
+        life["agent_strength"] = 0.5
+        self.assertEqual(host.agent_strength(), 0.5)
+        with patch.object(host, "_feed") as feed:
+            for _ in range(3):
+                host.on_agent("turn_done", {"provider": "cursor"})
+            evt = next(c.args[0] for c in feed.call_args_list
+                       if c.args[0].kind == "agent.activity")
+            self.assertEqual(evt.intensity, 0.35)          # 0.7 × 0.5
+            raw = next(c.args[0] for c in feed.call_args_list
+                       if c.args[0].kind == "agent.turn_done")
+            self.assertEqual(raw.intensity, 0.25)          # 0.5 × 0.5
+
+    def test_agent_strength_zero_silences_and_clears(self):
+        host = self._host()
+        life = cfg.data["island"]["living"]["life"]
+        with patch.object(host, "_feed") as feed:
+            host.on_agent("turn_done", {"provider": "cursor"})
+            host.on_agent("turn_done", {"provider": "cursor"})
+            life["agent_strength"] = 0.0
+            host.on_agent("turn_done", {"provider": "cursor"})   # 强度归零：不喂 + 清账
+            self.assertEqual(feed.call_count, 1)
+            life["agent_strength"] = 1.0
+            host.on_agent("turn_done", {"provider": "cursor"})
+            host.on_agent("turn_done", {"provider": "cursor"})
+            kinds = [c.args[0].kind for c in feed.call_args_list]
+            self.assertNotIn("agent.activity", kinds)            # 旧账没带回来
+
+    def test_agent_strength_clamped(self):
+        host = self._host()
+        life = cfg.data["island"]["living"]["life"]
+        life["agent_strength"] = 2.0
+        self.assertEqual(host.agent_strength(), 1.0)
+        life["agent_strength"] = -0.5
+        self.assertEqual(host.agent_strength(), 0.0)
+        life["agent_strength"] = "垃圾"
+        self.assertEqual(host.agent_strength(), 1.0)             # 非法值回默认观感
 
     def test_absorb_gate_key_is_kind_and_empty_entity_falls_back(self):
         host = self._host()

@@ -33,7 +33,7 @@ from PySide6 import QtCore
 
 from ..core import crash
 from ..core.config import cfg
-from ..core.life.kernel import LifeCore
+from ..core.life.kernel import DEFAULT_INTENSITY, LifeCore
 from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                 BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
                                 BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, PRIORITY_IDLE,
@@ -164,12 +164,16 @@ def evt_media_track(prev_key: tuple[str, str] | None, payload: dict,
                 context=_pairs(_pair("title", key[0]), _pair("artist", key[1])))
 
 
-def evt_agent(kind: str, payload: dict, event_id: str, now: float) -> LifeEvent | None:
+def evt_agent(kind: str, payload: dict, event_id: str, now: float,
+              strength: float = 1.0) -> LifeEvent | None:
     """Agent 守望事件（watch.event 的 kind payload）。未知 kind 返回 None。
 
     Agent 事实默认低权重、低可信（规范 §6）——强度与可信度都留空，让内核
     按保守口径处理，不因为会话跑完就表现兴奋。G4 R4：会话标识以匿名哈希进
     context（情绪系统接触不到会话内容与标题），事件 30s 过期兜底。
+    strength 是用户档（island.living.life.agent_strength）：1.0 保持 None
+    原样（= 内核 DEFAULT_INTENSITY 的保守口径，零行为变化）；调低才落具体
+    值（DEFAULT_INTENSITY × strength），只缩情绪轻重，不改事实语义。
     """
     if kind == "turn_done":
         agent_kind = KIND_AGENT_TURN
@@ -177,7 +181,9 @@ def evt_agent(kind: str, payload: dict, event_id: str, now: float) -> LifeEvent 
         agent_kind = KIND_AGENT_ERROR
     else:
         return None
+    intensity = None if strength >= 1.0 else round(DEFAULT_INTENSITY * strength, 3)
     return _evt(event_id, SOURCE_AGENT, agent_kind, now,
+                intensity=intensity,
                 context=_pairs(_pair("provider", payload.get("provider")),
                                _pair("session", payload.get("session"))),
                 expires_at=now + AGENT_EVENT_TTL_S)
@@ -553,6 +559,17 @@ class LifeHost(QtCore.QObject):
         val = life.get("agent_influence", True) if isinstance(life, dict) else True
         return bool(val)
 
+    def agent_strength(self) -> float:
+        """G4 完成门「开关和强度」的强度档（0~1，键缺失/非法回 1.0 默认观感）。
+        每次喂事件现读：设置页拖完滑杆下一个事件立即生效，不用 reload。"""
+        node = cfg.get("island.living")
+        life = node.get("life") if isinstance(node, dict) else None
+        try:
+            v = float(life.get("agent_strength", 1.0)) if isinstance(life, dict) else 1.0
+        except (TypeError, ValueError):
+            return 1.0
+        return max(0.0, min(1.0, v))
+
     def reload(self):
         """设置页改完开关调：开就确保在跑；关就停表并清全部旧账——内核复位
         （情绪 / 冷却 / 自主计时归零）、合并窗与曲目身份丢弃（规范 §8「关闭
@@ -650,9 +667,14 @@ class LifeHost(QtCore.QObject):
             # 气泡与收起态计数在 app/watch 层，不经过这里，照常工作。
             self._rhythm.reset()
             return
+        strength = self.agent_strength()
+        if strength <= 0.0:
+            self._rhythm.reset()            # 强度归零同安静：不攒无意义的账
+            return
         self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}"),
                         GATE_AGENT_S,
-                        evt_agent(kind, payload, self._next_id(), self._now()))
+                        evt_agent(kind, payload, self._next_id(), self._now(),
+                                  strength=strength))
         # G4 R3：轮次节奏聚合。摘要不是逐条轮次的放大重播——一波至多一条，
         # 强度反映「持续工作」这一事实本身（孤立的 turn_done 仍保持保守默认）。
         summary = self._rhythm.observe(kind, str(payload.get("provider") or "").strip(),
@@ -660,7 +682,8 @@ class LifeHost(QtCore.QObject):
         if summary is not None:
             prov, turns_n, span_min = summary
             self._feed(_evt(self._next_id(), SOURCE_AGENT, KIND_AGENT_ACTIVITY,
-                            self._now(), intensity=0.7, confidence=0.6,
+                            self._now(), intensity=round(0.7 * strength, 3),
+                            confidence=0.6,
                             context=_pairs(_pair("provider", prov),
                                            _pair("turns", str(turns_n)),
                                            _pair("span_min", f"{span_min:.0f}")),

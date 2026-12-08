@@ -852,7 +852,8 @@ class SettingsPage(Page):
     def _living(self) -> QtWidgets.QWidget:
         """活岛效果。关掉总开关会立刻停掉前台分类轮询并把形变/染色归零，
         不是只把界面藏起来（规范 §6）。子开关随父开关显隐（2026-12-08 反馈）：
-        「启用」是其余全部行的父，「生命感」是 Agent 影响 / 减少动态的父。"""
+        「启用」是其余全部行的父；「生命感」是 Agent 影响 / 减少动态的父；
+        「Agent 事件影响」是「影响强度」的父。"""
         from ..living import apply_living_cfg
 
         def apply(v: bool):
@@ -883,12 +884,41 @@ class SettingsPage(Page):
                        "通知、邮件、切歌、Agent 完成等事件喂给本地内核，偶尔眨眼、好奇、打哈欠（默认关）")
         row_agent = Row("Agent 事件影响", self._switch("island.living.life.agent_influence", apply),
                         "Agent 说完一轮 / 出错等事实是否喂给生命内核（要生命感开着才生效）；关掉后守望气泡与收起态计数照常")
+
+        # 强度滑杆（G4 完成门「开关和强度」）：只缩放 Agent 事件的情绪轻重，
+        # 事实与节奏语义不变。宿主每次喂事件现读，拖完下一个事件立即生效。
+        strength = Slider(G.SPEED, height=28)
+        strength.setFixedWidth(150)
+
+        def _pct(v) -> str:
+            try:
+                v = max(0.0, min(1.0, float(v)))
+            except (TypeError, ValueError):
+                v = 1.0
+            return f"{round(v * 100)}%"
+
+        cur = cfg.get("island.living.life.agent_strength", 1.0)
+        try:
+            cur = max(0.0, min(1.0, float(cur)))
+        except (TypeError, ValueError):
+            cur = 1.0
+        strength.set_value(cur, animate=False)
+        lbl = Label(_pct(cur), 10.5, level=3)
+        strength.moved.connect(lbl.setText)
+        strength.released.connect(
+            lambda v: cfg.set("island.living.life.agent_strength",
+                              round(max(0.0, min(1.0, float(v))), 3)))
+        sw = QtWidgets.QWidget()
+        sw.setLayout(hbox(strength, lbl, spacing=6))
+        row_agent_s = Row("影响强度", sw,
+                          "Agent 事件对情绪的轻重（100% 是现在的默认观感，0% 等于安静）；事实与节奏不受影响")
+
         row_motion = Row("减少动态", self._switch("island.living.life.reduce_motion", apply),
                          "消息到达直接显示，不播「先察觉再拉出」的牵引动画（表情与自主行为不受影响）")
         row_debug = Row("调试角标", self._switch("island.living.debug", apply),
                         "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察")
         rows = (row_enable, row_morph, row_visual, row_absorb, row_rest,
-                row_life, row_agent, row_motion, row_debug)
+                row_life, row_agent, row_agent_s, row_motion, row_debug)
 
         def sync_children():
             base = bool(cfg.get("island.living.enabled"))
@@ -898,6 +928,7 @@ class SettingsPage(Page):
                 w.setVisible(base)
             row_agent.setVisible(life)
             row_motion.setVisible(life)
+            row_agent_s.setVisible(life and bool(cfg.get("island.living.life.agent_influence")))
 
         sync_children()
         return self._card("活岛效果", *rows)
