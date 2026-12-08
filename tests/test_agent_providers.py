@@ -7,8 +7,10 @@ import unittest
 from pathlib import Path
 
 from floatisle.services.agent.model import (STATUS_ACTIVE, STATUS_COMPLETED, STATUS_IDLE,
-                                            STATUS_UNKNOWN)
-from floatisle.services.agent.providers import (ClaudeProvider, DshProvider, _tri)
+                                            STATUS_UNKNOWN, AgentSession)
+from floatisle.services.agent.providers import (ClaudeProvider, CursorProvider,
+                                                DshProvider, PROVIDERS, _tri,
+                                                provider_manifest)
 
 ABSENT = object()
 
@@ -493,3 +495,203 @@ class DshMetaTests(_Base):
         self.assertTrue(result.ok)
         self.assertFalse(result.installed)
         self.assertEqual(result.sessions, [])
+
+
+# ---------------------------------------------------------------- G3.2 契约
+
+def _session(provider_id: str, status: str = STATUS_IDLE,
+             updated: int = 100, **kw) -> AgentSession:
+    return AgentSession(id=f"{provider_id}:x", provider_id=provider_id, status=status,
+                        updated_at=updated, metadata=dict(kw))
+
+
+class ContractTests(unittest.TestCase):
+    """G3.2：所有内置 Provider 满足 manifest / 行为契约（新增第四家自动被穷举）。"""
+
+    def test_manifest_fields(self):
+        for p in PROVIDERS:
+            with self.subTest(provider=p.id):
+                m = p.manifest()
+                self.assertEqual(m["id"], p.id)
+                self.assertTrue(m["name"])
+                self.assertTrue(m["label"])
+                self.assertIn(m["token_source"], ("native", "estimated", "none"))
+                self.assertIsInstance(m["can_open"], bool)
+
+    def test_events_shape_and_new_session_rule(self):
+        for p in PROVIDERS:
+            with self.subTest(provider=p.id):
+                self.assertEqual(p.events(None, _session(p.id)), [])
+                self.assertEqual(p.events(_session(p.id), _session(p.id)), [])
+
+    def test_is_running_returns_bool(self):
+        for p in PROVIDERS:
+            with self.subTest(provider=p.id):
+                self.assertIsInstance(p.is_running(_session(p.id), 10 ** 13, 120.0), bool)
+
+    def test_provider_manifest_lookup(self):
+        self.assertEqual(provider_manifest("claude")["label"], "Claude")
+        self.assertIsNone(provider_manifest("nope"))   # 未知 id：优雅降级，不抛
+
+    def test_registry_has_three(self):
+        self.assertEqual({p.id for p in PROVIDERS}, {"claude", "dsh", "cursor"})
+
+
+class HookSemanticsTests(unittest.TestCase):
+    """G3.3：turn_done / 在跑语义从 watch 分支迁入 hook，逐字段保真。"""
+
+    def test_claude_turn_done_on_transition_into_completed(self):
+        p = ClaudeProvider(root=Path("."))
+        prev = _session("claude", STATUS_IDLE, 100, last_kind="assistant")
+        cur = _session("claude", STATUS_COMPLETED, 200)
+        self.assertEqual(p.events(prev, cur), ["turn_done"])
+
+    def test_claude_stays_completed_no_rereport(self):
+        p = ClaudeProvider(root=Path("."))
+        prev = _session("claude", STATUS_COMPLETED, 100)
+        cur = _session("claude", STATUS_COMPLETED, 200)
+        self.assertEqual(p.events(prev, cur), [])
+
+    def test_claude_not_advanced_no_event(self):
+        p = ClaudeProvider(root=Path("."))
+        prev = _session("claude", STATUS_IDLE, 300)
+        cur = _session("claude", STATUS_COMPLETED, 300)
+        self.assertEqual(p.events(prev, cur), [])
+
+    def test_dsh_turn_done_on_active_to_idle(self):
+        p = DshProvider(root=Path("."))
+        prev = _session("dsh", STATUS_ACTIVE, 100)
+        cur = _session("dsh", STATUS_IDLE, 200)
+        self.assertEqual(p.events(prev, cur), ["turn_done"])
+
+    def test_dsh_stays_active_no_event(self):
+        p = DshProvider(root=Path("."))
+        self.assertEqual(p.events(_session("dsh", STATUS_ACTIVE, 100),
+                                  _session("dsh", STATUS_ACTIVE, 200)), [])
+
+    def test_claude_running_pulse(self):
+        p = ClaudeProvider(root=Path("."))
+        now = 10 ** 13
+        recent_user = _session("claude", STATUS_IDLE, now - 30_000, last_kind="user")
+        self.assertTrue(p.is_running(recent_user, now, 120.0))
+        recent_done = _session("claude", STATUS_IDLE, now - 30_000, last_kind="assistant")
+        self.assertFalse(p.is_running(recent_done, now, 120.0))   # 刚说完也不算在跑
+        old_user = _session("claude", STATUS_IDLE, now - 300_000, last_kind="user")
+        self.assertFalse(p.is_running(old_user, now, 120.0))
+
+    def test_dsh_running_strict_active(self):
+        p = DshProvider(root=Path("."))
+        now = 10 ** 13
+        self.assertTrue(p.is_running(_session("dsh", STATUS_ACTIVE, now), now, 120.0))
+        self.assertFalse(p.is_running(_session("dsh", STATUS_IDLE, now), now, 120.0))
+
+    def test_cursor_never_running_never_events(self):
+        p = CursorProvider(root=Path("."))
+        self.assertEqual(p.events(_session("cursor", STATUS_IDLE, 100),
+                                  _session("cursor", STATUS_IDLE, 999)), [])
+        self.assertFalse(p.is_running(_session("cursor", STATUS_IDLE, 10 ** 13),
+                                      10 ** 13, 120.0))
+
+
+# ---------------------------------------------------------------- G3.5 Cursor
+
+def _vscdb(path: Path, entries: dict) -> None:
+    import sqlite3
+    conn = sqlite3.connect(str(path))
+    conn.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+    for k, v in entries.items():
+        conn.execute("INSERT INTO ItemTable VALUES (?, ?)", (k, v))
+    conn.commit()
+    conn.close()
+
+
+def _store(root: Path, hash_: str, entries: dict | None,
+           folder: str | None = "file:///d%3A/work/proj") -> Path:
+    store = root / hash_
+    store.mkdir(parents=True)
+    if folder is not None:
+        (store / "workspace.json").write_text(json.dumps({"folder": folder}),
+                                              encoding="utf-8")
+    if entries:
+        _vscdb(store / "state.vscdb", entries)
+    return store
+
+
+class CursorTests(_Base):
+    """G3.5：第三 Provider 证明契约不为两家硬编码（本机没装 Cursor，全 fixture）。"""
+
+    def provider(self) -> CursorProvider:
+        return CursorProvider(root=self.root)
+
+    def not_installed_provider(self) -> CursorProvider:
+        # root 本身存在即「已安装」（probe=isdir），未安装要用不存在的目录
+        return CursorProvider(root=self.root / "nope")
+
+    def test_not_installed(self):
+        r = self.not_installed_provider().scan({})
+        self.assertFalse(r.installed)
+        self.assertTrue(r.ok)
+        self.assertEqual(r.sessions, [])
+
+    def test_chat_and_composer_parsed(self):
+        chat = {"name": "问答", "messages": [{"t": 1}, {"t": 2}, {"t": 3}]}
+        comp = {"composerId": "c1", "name": "代理任务", "createdAt": 1700000000000,
+                "lastUpdatedAt": 1700000500000, "conversation": [{"a": 1}, {"b": 2}]}
+        _store(self.root, "h1", {
+            "workbench.panel.aichat.view.aichat.chatdata": json.dumps({"chats": [chat]}),
+            "composer.composerData": json.dumps({"allComposers": [comp]}),
+        })
+        r = self.provider().scan({})
+        self.assertEqual(len(r.sessions), 2, r.failed_paths)
+        by_id = {s.id: s for s in r.sessions}
+        chat_s = by_id["cursor:h1:chats:0"]
+        comp_s = by_id["cursor:c1"]
+        self.assertEqual(chat_s.title, "问答")
+        self.assertEqual(chat_s.message_count, 3)
+        self.assertEqual(comp_s.title, "代理任务")
+        self.assertEqual(comp_s.working_directory, "d:/work/proj")
+        self.assertEqual(comp_s.project_path, "proj")
+        self.assertEqual(comp_s.started_at, 1700000000000)
+        self.assertEqual(comp_s.updated_at, 1700000500000)
+        self.assertEqual(chat_s.status, STATUS_IDLE)
+
+    def test_seconds_timestamp_falls_back_to_ms(self):
+        comp = {"composerId": "s", "name": "x", "createdAt": 1700000000,
+                "lastUpdatedAt": 1700000100}
+        _store(self.root, "h", {"composer.composerData":
+                                json.dumps({"allComposers": [comp]})})
+        s = self.provider().scan({}).sessions[0]
+        self.assertEqual(s.started_at, 1700000000000)
+        self.assertEqual(s.updated_at, 1700000100000)
+
+    def test_unknown_keys_ignored(self):
+        _store(self.root, "h", {"renderer.perf": json.dumps({"foo": 1})})
+        r = self.provider().scan({})
+        self.assertEqual(r.sessions, [])
+        self.assertTrue(r.ok)
+
+    def test_corrupt_db_fails_store_not_round(self):
+        store = self.root / "bad"
+        store.mkdir()
+        (store / "state.vscdb").write_bytes(b"not a sqlite file at all")
+        r = self.provider().scan({})
+        self.assertEqual(r.sessions, [])
+        self.assertEqual(r.failed_paths, ["bad"])
+        self.assertTrue(r.ok)                  # 整轮不炸（ok 只在整体失败才 False）
+
+    def test_no_title_and_no_messages_skipped(self):
+        comp = {"composerId": "empty"}
+        _store(self.root, "h", {"composer.composerData":
+                                json.dumps({"allComposers": [comp]})})
+        self.assertEqual(self.provider().scan({}).sessions, [])
+
+    def test_cache_reuses_until_mtime_changes(self):
+        comp = {"composerId": "c", "name": "n", "conversation": [{}]}
+        _store(self.root, "h", {"composer.composerData":
+                                json.dumps({"allComposers": [comp]})})
+        p = self.provider()
+        cache = {}
+        first = p.scan(cache)
+        second = p.scan(cache)
+        self.assertEqual([s.id for s in first.sessions],
+                         [s.id for s in second.sessions])

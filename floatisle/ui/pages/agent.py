@@ -834,6 +834,7 @@ class AgentDetail(QtWidgets.QWidget, Themed):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.session: AgentSession | None = None
+        self.meta_of = None                 # provider_id → manifest（页面注入；None = 旧回退）
         self._flash = ""
         self._acts: list[tuple[QRectF, str, bool]] = []
         self._hover = -1
@@ -848,6 +849,26 @@ class AgentDetail(QtWidgets.QWidget, Themed):
         self._flash = ""
         self._hover = -1
         self.update()
+
+    def can_open(self, s: AgentSession | None = None) -> bool:
+        """capabilities 门控（G3.2）：manifest 的 can_open 优先；meta_of 缺席
+        （假 Service）回退 claude/dsh 白名单，与历史行为一致。"""
+        s = s if s is not None else self.session
+        if s is None:
+            return False
+        if self.meta_of is not None:
+            meta = self.meta_of(s.provider_id)
+            if meta is not None:
+                return bool(meta.get("can_open"))
+        return s.provider_id in ("claude", "dsh")
+
+    def provider_name(self, provider_id: str) -> str:
+        """详情面板的 Provider 全名：manifest 优先，未知回退 model 标签表。"""
+        if self.meta_of is not None:
+            meta = self.meta_of(provider_id)
+            if meta is not None:
+                return str(meta.get("name") or provider_id)
+        return provider_full_name(provider_id)
 
     def flash(self, kind: str):
         self._flash = kind
@@ -941,7 +962,7 @@ class AgentDetail(QtWidgets.QWidget, Themed):
         bw = float(QtGui.QFontMetrics(bf).horizontalAdvance(status_text)) + 16.0
         _pill(p, QRectF(left, y, bw, 17), status_text, _status_color(s.status), bf)
 
-        name = provider_full_name(s.provider_id)
+        name = self.provider_name(s.provider_id)
         pw = float(QtGui.QFontMetrics(bf).horizontalAdvance(name)) + 16.0
         chip = QRectF(left + bw + 6.0, y, pw, 17)
         p.setPen(Qt.PenStyle.NoPen)
@@ -1084,7 +1105,8 @@ class AgentDetail(QtWidgets.QWidget, Themed):
         #    23 高、4 间距：三项正好省出 7 px，刚好够「最后活动」那一行。
         for i, (kind, glyph, text) in enumerate(self._ACTIONS):
             rect = QRectF(left, acts_top + i * (_ACT_H + _ACT_GAP), room, _ACT_H)
-            enabled = kind in ("copy_id", "open_session") or has_dir
+            enabled = (kind == "copy_id" or (kind == "open_session" and self.can_open())
+                       or has_dir)
             self._acts.append((rect, kind, enabled))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.hover() if (enabled and i == self._hover) else theme.track())
@@ -1275,6 +1297,7 @@ class AgentPage(Page):
         #  下限。收起时不占位置，列表因此拿到完整的 616 宽，标题不再被省略号吃掉。
         self.detail = AgentDetail()
         self.detail.setFixedWidth(int(_DETAIL_W))
+        self.detail.meta_of = self._meta_of          # G3.2：capabilities/全名走 manifest
         self.detail.action.connect(self._on_action)
         self.detail.hide()
 
@@ -1509,6 +1532,12 @@ class AgentPage(Page):
         self.detail.set_session(session)
         self._set_detail_open(not same)
 
+    def _meta_of(self, provider_id: str):
+        """Provider manifest 查询（G3.2）：转发 service；假 Service 没有
+        provider_meta 时返回 None，详情面板回退 model 标签表与旧白名单。"""
+        getter = getattr(self.service, "provider_meta", None)
+        return getter(provider_id) if getter else None
+
     def _on_action(self, kind: str):
         if kind == "close":
             self._on_pick_close()
@@ -1521,6 +1550,8 @@ class AgentPage(Page):
             self.detail.flash(kind)
             return
         if kind == "open_session":
+            if not self.detail.can_open(s):
+                return                      # capabilities 关掉的按钮，点击也不动作
             ok, msg = _open_session(s, getattr(self.ctx, "windows", None))
             self.detail.flash(kind)
             if msg:

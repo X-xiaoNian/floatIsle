@@ -34,6 +34,7 @@ from floatisle.services.agent.model import (
 )
 from floatisle.services.agent.providers import ScanResult
 from floatisle.services.agent.service import RoundResult
+import floatisle.ui.pages.agent as agent_page
 from floatisle.ui.pages.agent import AgentPage, _ROW_H, _rel_time
 from floatisle.ui.pages.home import ACTIONS, PAGE_ACTIONS
 from floatisle.ui.theme import G, theme
@@ -556,6 +557,62 @@ class ListHitTests(_Base):
     def test_empty_list_has_one_row_height(self):
         self.render([])
         self.assertEqual(self.page.lst.height(), int(round(_ROW_H)))
+
+
+# ---------------------------------------------------------------- G3.2 capabilities
+class CapabilityTests(_Base):
+    """G3.2：详情面板按 manifest 的 can_open 门控「打开会话」，全名走 manifest。"""
+
+    def _meta_detail(self, meta):
+        d = self.page.detail
+        d.meta_of = (lambda pid: meta.get(pid)) if meta is not None else None
+        return d
+
+    def _s(self, pid):
+        return _session(f"{pid}:1", provider=pid)
+
+    def test_fallback_without_meta_keeps_claude_dsh(self):
+        d = self._meta_detail(None)                # 假 Service：没有 provider_meta
+        self.assertTrue(d.can_open(self._s("claude")))
+        self.assertTrue(d.can_open(self._s("dsh")))
+        self.assertFalse(d.can_open(self._s("cursor")))
+
+    def test_manifest_gates_open(self):
+        d = self._meta_detail({"claude": {"can_open": True, "name": "Claude Code"},
+                               "cursor": {"can_open": False, "name": "Cursor"}})
+        self.assertTrue(d.can_open(self._s("claude")))
+        self.assertFalse(d.can_open(self._s("cursor")))
+
+    def test_manifest_missing_pid_falls_back_to_whitelist(self):
+        d = self._meta_detail({"claude": {"can_open": True, "name": "C"}})
+        self.assertTrue(d.can_open(self._s("dsh")))     # manifest 查不到 → 旧白名单
+
+    def test_provider_name_prefers_manifest(self):
+        d = self._meta_detail({"cursor": {"can_open": False, "name": "Cursor"}})
+        self.assertEqual(d.provider_name("cursor"), "Cursor")
+        self.assertEqual(d.provider_name("zzz"), "zzz")  # 双层都未知：原样回落
+
+    def test_page_meta_of_forwards_to_service(self):
+        calls = []
+
+        class MetaSvc(FakeService):
+            def provider_meta(self, pid):
+                calls.append(pid)
+                return {"id": pid, "can_open": pid == "claude"}
+
+        self.page.service = MetaSvc()
+        self.assertEqual(self.page._meta_of("claude"), {"id": "claude", "can_open": True})
+        self.assertEqual(calls, ["claude"])
+
+    def test_open_action_blocked_when_not_capable(self):
+        d = self.page.detail
+        d.meta_of = lambda pid: {"can_open": False, "name": "Cursor"}
+        self.render([self._s("cursor")])
+        self.page._on_pick(self.page._sessions[0])
+        with patch.object(agent_page, "_open_session",
+                          return_value=(True, "不该被调")) as fake_open:
+            self.page._on_action("open_session")
+        fake_open.assert_not_called()
 
 
 if __name__ == "__main__":

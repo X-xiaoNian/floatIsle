@@ -218,12 +218,12 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 **目的**：从现有 Claude Code / DeepSeek Harness 本地只读采集，演进为可插拔工作中枢，而不是把 Provider 特例散落在页面。
 
 **工作包**：
-1. G3.1 复核现有 `services/agent/model.py`、`providers.py`、`service.py`、`watch.py` 与页面边界，更新现状基线。
-2. G3.2 定义 Provider manifest / identity / capabilities / health / lifecycle 契约。
-3. G3.3 把现有 Claude 与 DSH 适配为契约实现，不能为了统一而丢失各自状态语义。
-4. G3.4 定义启用、禁用、初始化、刷新、关闭、故障隔离和配置迁移。
-5. G3.5 增加第三 Provider 的验证样例，以证明接口不是为两家硬编码。
-6. G3.6 定义插件信任模型：首期只允许内置或用户明确安装的本地 Provider；不自动执行未知代码，不自动联网发现或下载插件。
+1. G3.1 复核现有 `services/agent/model.py`、`providers.py`、`service.py`、`watch.py` 与页面边界，更新现状基线（**已完成 2026-12-08**：`docs/tasks/G3.1-baseline.md`；顺带修正 AGENTS.md 文档漂移）。
+2. G3.2 定义 Provider manifest / identity / capabilities / health / lifecycle 契约（**已完成 2026-12-08**：`docs/tasks/G3.2-contract.md`——`BaseProvider` manifest + `events`/`is_running` hook，页面经 `service.provider_meta()` 取，不 import providers）。
+3. G3.3 把现有 Claude 与 DSH 适配为契约实现，不能为了统一而丢失各自状态语义（**已完成**：turn_done / 在跑口径迁入 hook，逐字段保真，8 例语义测试钉住）。
+4. G3.4 定义启用、禁用、初始化、刷新、关闭、故障隔离和配置迁移（**已完成**：缓存键从注册表派生、未知/未装 id 优雅跳过、`agent.enabled` 用户自管不自动扩）。
+5. G3.5 增加第三 Provider 的验证样例，以证明接口不是为两家硬编码（**已完成**：`CursorProvider` 读 `workspaceStorage/*/state.vscdb`，key 发现式 + 保守状态语义；本机未装 Cursor，真机对拍留作验收项）。
+6. G3.6 定义插件信任模型：首期只允许内置或用户明确安装的本地 Provider；不自动执行未知代码，不自动联网发现或下载插件（**已完成 2026-12-08 用户拍板**：首期只内置，`data/plugins` 第三方 .py 不支持，推 G4+）。
 
 **完成门**：
 - [ ] Provider 可独立启停与报告健康状态。

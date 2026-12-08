@@ -27,8 +27,6 @@ from ...core.config import cfg
 from .model import STATUS_ACTIVE, STATUS_UNKNOWN, AgentSession
 from .providers import PROVIDERS, BaseProvider, ScanResult, friendly_error
 
-_CACHE_KEYS = ("claude", "dsh")
-
 
 @dataclass
 class RoundResult:
@@ -67,9 +65,10 @@ class AgentService:
         self._pending = 0
         self._round: RoundResult | None = None
         self._closed = False
-        # path -> (size, mtime_ns, session)；dsh 的第二位恒 0（只按 mtime 判有效）
+        # path -> (size, mtime_ns, session)；dsh/cursor 的第二位恒 0（只按 mtime 判有效）。
+        # 缓存键从注册表派生（G3.4）：新增内置 Provider 自动获得独立缓存，不改这里。
         self._cache: dict[str, dict[str, tuple[int, int, AgentSession]]] = {
-            key: {} for key in _CACHE_KEYS
+            provider.id: {} for provider in self._providers
         }
 
     # ------------------------------------------------------------ 对外
@@ -78,6 +77,17 @@ class AgentService:
         if not isinstance(raw, (list, tuple)):
             return []
         return [str(x) for x in raw if isinstance(x, str) and x]
+
+    def provider_meta(self, provider_id: str) -> dict | None:
+        """Provider manifest（id / name / label / can_open / token_source）。
+
+        页面经这里取，不 import providers。未知 id 返回 None——页面回退
+        `model.py` 的标签表与原样显示，配置里出现没装的 Provider 也不炸。
+        """
+        for provider in self._providers:
+            if provider.id == provider_id:
+                return provider.manifest()
+        return None
 
     def refresh(self, on_done) -> bool:
         """开始一轮刷新。已有轮次在飞或已关闭时返回 False。"""

@@ -34,6 +34,7 @@ from floatisle.services.agent.model import (
     AgentSession,
 )
 from floatisle.services.agent.providers import (
+    PROVIDERS,
     ClaudeProvider,
     DshProvider,
     ScanResult,
@@ -279,7 +280,9 @@ class LifecycleTests(_Base):
         self.svc.close()
         self.svc.close()
         self.assertTrue(self.svc._closed)
-        self.assertEqual(self.svc._cache, {"claude": {}, "dsh": {}})
+        # 缓存键从注册表派生（G3.4）：内置 Provider 各占一键
+        expected = {p.id: {} for p in PROVIDERS}
+        self.assertEqual(self.svc._cache, expected)
 
     def test_close_blocks_refresh_and_run_bg(self):
         self.svc.close()
