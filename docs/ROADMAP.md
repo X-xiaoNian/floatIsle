@@ -39,7 +39,7 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 | G1 | LifeCore 核心内核 | 建立纯 Python、独立于 UI/Agent 的生命状态与决策内核 | G0 验收；LifeCore 规范 | **通过**（2026-12-07 内核合并 main，537/537） |
 | G2 | 生命输入与表现适配 | 将用户互动、环境、媒体、时间和 Agent 事实事件接入 LifeCore；由 PetFace/Living 表现 | G1 | **通过**（G2.1，2026-12-08；602/602） |
 | G2.2 | 元气可爱型生命表现与消息协同 | 情绪驱动表现、中等主动性自主行为、生命先反应再拉出消息的交互过渡 | G2/G2.1 | **通过（2026-12-08，merge `c4d83bb`）** |
-| G3 | Agent Hub 与 Provider 插件化 | 固化 Provider 生命周期、能力发现、错误隔离和扩展接口 | G2.2 验收通过；现有 Agent 架构；G0 | 现有 Claude/DSH 读取链路已存在，插件化深化待实现；**原计划保留** |
+| G3 | Agent Hub 与 Provider 插件化 | 固化 Provider 生命周期、能力发现、错误隔离和扩展接口 | G2.2 验收通过；现有 Agent 架构；G0 | **通过（2026-12-08，merge 见 AI_HANDOFF）**；678/678 |
 | G4 | 生命 × Agent 协作 | 通过事件桥接两条独立系统，形成有节制、有语义的互动 | G2、G3 | 待实现 |
 | G5 | 交互与视觉成熟 | 丰富生命表现、互动节奏、状态反馈和细节，保持主题一致 | G2、G4 | 待设计/实现 |
 | G6 | 性能、稳定性与可维护性 | 统一测量、长稳、故障注入、配置与恢复 | G1–G5 | 持续阶段 |
@@ -218,20 +218,21 @@ floatIsle 是轻量、常驻、具有生命感的桌面浮岛。未来阶段围�
 **目的**：从现有 Claude Code / DeepSeek Harness 本地只读采集，演进为可插拔工作中枢，而不是把 Provider 特例散落在页面。
 
 **工作包**：
-1. G3.1 复核现有 `services/agent/model.py`、`providers.py`、`service.py`、`watch.py` 与页面边界，更新现状基线。
-2. G3.2 定义 Provider manifest / identity / capabilities / health / lifecycle 契约。
-3. G3.3 把现有 Claude 与 DSH 适配为契约实现，不能为了统一而丢失各自状态语义。
-4. G3.4 定义启用、禁用、初始化、刷新、关闭、故障隔离和配置迁移。
-5. G3.5 增加第三 Provider 的验证样例，以证明接口不是为两家硬编码。
-6. G3.6 定义插件信任模型：首期只允许内置或用户明确安装的本地 Provider；不自动执行未知代码，不自动联网发现或下载插件。
+1. G3.1 复核现有 `services/agent/model.py`、`providers.py`、`service.py`、`watch.py` 与页面边界，更新现状基线（**已完成 2026-12-08**：`docs/tasks/G3.1-baseline.md`；顺带修正 AGENTS.md 文档漂移）。
+2. G3.2 定义 Provider manifest / identity / capabilities / health / lifecycle 契约（**已完成 2026-12-08**：`docs/tasks/G3.2-contract.md`——`BaseProvider` manifest + `events`/`is_running` hook，页面经 `service.provider_meta()` 取，不 import providers）。
+3. G3.3 把现有 Claude 与 DSH 适配为契约实现，不能为了统一而丢失各自状态语义（**已完成**：turn_done / 在跑口径迁入 hook，逐字段保真，8 例语义测试钉住）。
+4. G3.4 定义启用、禁用、初始化、刷新、关闭、故障隔离和配置迁移（**已完成**：缓存键从注册表派生、未知/未装 id 优雅跳过、`agent.enabled` 用户自管不自动扩）。
+5. G3.5 增加第三 Provider 的验证样例，以证明接口不是为两家硬编码（**已完成**：`CursorProvider` 双布局——新版读 `Cursor/User/globalStorage/conversation-search.db` 清单 + `~/.cursor/projects/*/agent-transcripts/` 正文 JSONL，旧版 `workspaceStorage/*/state.vscdb` key 发现式保留；turn_done / is_running 升级为真信号（正文 `turn_ended` 行），真机对拍完成，见 `docs/tasks/G3.2-contract.md` §7）。
+6. G3.6 定义插件信任模型：首期只允许内置或用户明确安装的本地 Provider；不自动执行未知代码，不自动联网发现或下载插件（**已完成 2026-12-08 用户拍板**：首期只内置，`data/plugins` 第三方 .py 不支持，推 G4+）。
+7. 收尾验收（**已完成 2026-12-08**）：真机对拍发现新版 Cursor 换存储布局后重写解析器；`agent.enabled` 默认补入 cursor（CONFIG_VERSION 4→5 迁移）；Agent 页筛选胶囊补第四枚 Cursor（写死三元组漏加）；守望事件落 crash 日志。用户真机确认：胶囊 / 列表 / 收起态「说完了」气泡全部通过。
 
 **完成门**：
-- [ ] Provider 可独立启停与报告健康状态。
-- [ ] 一个 Provider 异常不阻断其他 Provider 和主 UI。
-- [ ] 页面只消费统一模型，不读取 Provider 私有文件。
-- [ ] 缺失字段保持 unknown/None，不伪造 0 或猜测状态。
-- [ ] 本地文件读取白名单、隐私边界和性能预算有测试保护。
-- [ ] 新增 Provider 不需要修改页面核心布局或其他 Provider 代码。
+- [x] Provider 可独立启停与报告健康状态。（`agent.enabled` 白名单 + manifest；CONFIG_VERSION 5 迁移）
+- [x] 一个 Provider 异常不阻断其他 Provider 和主 UI。（单库失败只记 `failed_paths`，整轮不炸；probe/scan 异常兜底）
+- [x] 页面只消费统一模型，不读取 Provider 私有文件。（页面经 `AgentService.provider_meta()` 间接取，不 import providers）
+- [x] 缺失字段保持 unknown/None，不伪造 0 或猜测状态。（Cursor 无 token 不估、无创建时间置 0、占位会话跳过）
+- [x] 本地文件读取白名单、隐私边界和性能预算有测试保护。（678/678，providers 92 例含白名单/只读/缓存）
+- [x] 新增 Provider 不需要修改页面核心布局或其他 Provider 代码。（契约测试第 4 家自动穷举；页面仅筛选胶囊一行需跟随——已备案为已知代价，G4+ 评估从 manifest 派生）
 
 ### G4 — 生命与 Agent 协作
 

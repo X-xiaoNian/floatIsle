@@ -34,6 +34,7 @@ from floatisle.services.agent.model import (
 )
 from floatisle.services.agent.providers import ScanResult
 from floatisle.services.agent.service import RoundResult
+import floatisle.ui.pages.agent as agent_page
 from floatisle.ui.pages.agent import AgentPage, _ROW_H, _rel_time
 from floatisle.ui.pages.home import ACTIONS, PAGE_ACTIONS
 from floatisle.ui.theme import G, theme
@@ -123,7 +124,7 @@ class BaseTests(_Base):
 
 # ---------------------------------------------------------------- Provider 筛选
 class FilterTests(_Base):
-    """筛选维度按视觉稿改成 Provider（全部 / Claude Code / DeepSeek Harness）。
+    """筛选维度按视觉稿改成 Provider（全部 / Claude Code / DeepSeek Harness / Cursor）。
 
     状态不再占筛选位，改成每张卡片上的徽标 —— 五种状态在一屏里一眼可见，
     比先切筛选再看更省一次点击。
@@ -153,6 +154,14 @@ class FilterTests(_Base):
     def test_dsh_only(self):
         self.page._on_filter(2)
         self.assertEqual(sorted(self._ids()), ["b", "e"])
+
+    def test_cursor_chip_exists_and_filters(self):
+        self.page._on_filter(3)              # 第四枚胶囊 = Cursor
+        self.assertEqual(self.page._visible(), [])
+        self.render([_session("g", status=STATUS_IDLE, provider="cursor",
+                              title="Greeting conversation")])
+        self.page._on_filter(3)
+        self.assertEqual([s.id for s in self.page._visible()], ["g"])
 
     def test_same_index_is_noop(self):
         """点当前已选中的分段不该重排、不该丢选中项。"""
@@ -470,7 +479,8 @@ class EmptyStateTests(_Base):
 
     def test_nothing_installed(self):
         self.render([], installed=False)
-        self.assertEqual(self.page.lst.empty, "没有检测到 Claude Code 或 DeepSeek Harness")
+        self.assertEqual(self.page.lst.empty,
+                         "没有检测到 Claude Code / DeepSeek Harness / Cursor")
 
     def test_no_sessions_yet(self):
         self.render([])
@@ -556,6 +566,62 @@ class ListHitTests(_Base):
     def test_empty_list_has_one_row_height(self):
         self.render([])
         self.assertEqual(self.page.lst.height(), int(round(_ROW_H)))
+
+
+# ---------------------------------------------------------------- G3.2 capabilities
+class CapabilityTests(_Base):
+    """G3.2：详情面板按 manifest 的 can_open 门控「打开会话」，全名走 manifest。"""
+
+    def _meta_detail(self, meta):
+        d = self.page.detail
+        d.meta_of = (lambda pid: meta.get(pid)) if meta is not None else None
+        return d
+
+    def _s(self, pid):
+        return _session(f"{pid}:1", provider=pid)
+
+    def test_fallback_without_meta_keeps_claude_dsh(self):
+        d = self._meta_detail(None)                # 假 Service：没有 provider_meta
+        self.assertTrue(d.can_open(self._s("claude")))
+        self.assertTrue(d.can_open(self._s("dsh")))
+        self.assertFalse(d.can_open(self._s("cursor")))
+
+    def test_manifest_gates_open(self):
+        d = self._meta_detail({"claude": {"can_open": True, "name": "Claude Code"},
+                               "cursor": {"can_open": False, "name": "Cursor"}})
+        self.assertTrue(d.can_open(self._s("claude")))
+        self.assertFalse(d.can_open(self._s("cursor")))
+
+    def test_manifest_missing_pid_falls_back_to_whitelist(self):
+        d = self._meta_detail({"claude": {"can_open": True, "name": "C"}})
+        self.assertTrue(d.can_open(self._s("dsh")))     # manifest 查不到 → 旧白名单
+
+    def test_provider_name_prefers_manifest(self):
+        d = self._meta_detail({"cursor": {"can_open": False, "name": "Cursor"}})
+        self.assertEqual(d.provider_name("cursor"), "Cursor")
+        self.assertEqual(d.provider_name("zzz"), "zzz")  # 双层都未知：原样回落
+
+    def test_page_meta_of_forwards_to_service(self):
+        calls = []
+
+        class MetaSvc(FakeService):
+            def provider_meta(self, pid):
+                calls.append(pid)
+                return {"id": pid, "can_open": pid == "claude"}
+
+        self.page.service = MetaSvc()
+        self.assertEqual(self.page._meta_of("claude"), {"id": "claude", "can_open": True})
+        self.assertEqual(calls, ["claude"])
+
+    def test_open_action_blocked_when_not_capable(self):
+        d = self.page.detail
+        d.meta_of = lambda pid: {"can_open": False, "name": "Cursor"}
+        self.render([self._s("cursor")])
+        self.page._on_pick(self.page._sessions[0])
+        with patch.object(agent_page, "_open_session",
+                          return_value=(True, "不该被调")) as fake_open:
+            self.page._on_action("open_session")
+        fake_open.assert_not_called()
 
 
 if __name__ == "__main__":

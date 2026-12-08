@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**87 个 .py、约 32 100 行**。
+规模基线（统计方法见 8.2）：**87 个 .py、约 32 532 行**。
 
-按包：`ui/` 15 106（25 文件） · `services/` 9 214（23） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 005（10） · 根 `app.py` + `__init__.py` 1 024（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 15 501（25 文件） · `services/` 9 214（23 = 顶层 18 + `agent/` 5） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 036（10） · 根 `app.py` + `__init__.py` 1 025（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                31 个 unittest 文件，643 个用例
+├─ tests\                31 个 unittest 文件，677 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -108,6 +108,7 @@ D:\wisland-src\
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
+| `ui/pages/agent.py` | 1558 | Agent 页：会话仪表盘（KPI 概览 / 搜索与 Provider 筛选 / 会话列表 / 详情面板，页内自建 `AgentService`） |
 | `ui/island.py` | 1410 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
 | `ui/pages/tools.py` | 915 | 剪贴板页 + 翻译页（含实时字幕视图） |
 | `services/system.py` | 1077 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
@@ -124,17 +125,17 @@ D:\wisland-src\
 | 包 | 模块 |
 | --- | --- |
 | `core/` | `bg config crash langs life ocr plugin __init__`（`life/` 是 G1 数字生命内核子包，纯标准库） |
-| `services/` | `audio clash clipboard feishu lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` |
+| `services/` | `audio clash clipboard favicon feishu feishu_calendar lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` + `agent/` 子包（`model providers service watch`） |
 | `ui/` | `anim compact glass island life_host lookup nav shape theme widgets __init__` |
-| `ui/pages/` | `base home info settings system tools usage __init__` |
+| `ui/pages/` | `agent base home info settings shots system tools __init__` |
 | `live/` | `asr audio download http_util models paths pipeline segment service translate __init__` |
 | `snip/` | `annotate capture filing hotkey overlay pin service __init__` |
 | `learn/` | `dictionary dict_download service tokenizer wordbook __init__` |
 
 关键约定：
 
-- **16 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck feishu live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。此后还陆续挂了 `ctx.rest`（休息教练）、`ctx.absorb`（可吞噬）、`ctx.feishu_calendar`、`ctx.agent_watch`（Agent 守望）、`ctx.life_host`（生命感宿主，G2）——它们不在「16 个」的编号里，但同样在 `main()` 里按依赖顺序构造。
-- **9 个页面**是 `app.py:256` 的 `pages` 列表。新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key/glyph/title/height`）+ 加进这个列表，导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 自动生成。
+- **16 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck feishu live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。此后还陆续挂了 `ctx.rest`（休息教练）、`ctx.absorb`（可吞噬）、`ctx.feishu_calendar`、`ctx.agent_watch`（Agent 守望）、`ctx.perf`（性能采样）、`ctx.life_host`（生命感宿主，G2）——它们不在「16 个」的编号里，但同样在 `main()` 里按依赖顺序构造。
+- **10 个页面**是 `app.py:308` 的 `pages` 列表（其后还有 `PluginManager` 拼进来的插件页）。新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key/glyph/title/height`）+ 加进这个列表，导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 自动生成。
 - 页面构造**需要 `ctx` 上全套服务**已就绪。想单独把某个页面拉起来验证，必须先把 16 个服务按 `main()` 的顺序都建出来，否则属性缺失。
 - `floatisle/ui/pages/__init__.py` 是**空文件**，`from floatisle.ui.pages import HomePage` 一定失败。按模块导入：`from floatisle.ui.pages.home import HomePage`。
 - 设置页的 key 是 **`cfg`**，不是 `set`。
@@ -160,7 +161,7 @@ D:\wisland-src\
 | `live` | `live/service.py:50` `LiveService` | `status error partial segment live_zh final_zh level running_changed downloading_changed models_changed` | `live/pipeline.py:30` `Pipeline(QtCore.QThread)` + 4 个池 |
 | `learn` | `learn/service.py:84` `LearnService` | `notice(str)` `changed()` | 无 |
 
-`PerfService`（`services/system.py:768`，`updated(dict)`，常驻 `floatisle-perf`）**没有**被 app.py 实例化，属于死代码。
+`PerfService`（`services/system.py:768`，`updated(dict)`，常驻 `floatisle-perf`）挂在 `ctx.perf`（app.py:285），给 `perf` 页供数——不再算死代码。
 
 ### 2.2 页面表（`key` → 类 → 标题 → 高度）
 
@@ -171,12 +172,13 @@ D:\wisland-src\
 | `stock` | `ui/pages/info.py:105` `StocksPage` | 股票 | 330 |
 | `weather` | `ui/pages/info.py:443` `WeatherPage` | 天气 | 318 |
 | `ctl` | `ui/pages/system.py:82` `ControlsPage` | 控制 | 180 |
+| `perf` | `ui/pages/system.py:352` `PerfPage` | 性能 | 296 |
 | `clip` | `ui/pages/tools.py:144` `ClipboardPage` | 剪贴板 | 400 |
 | `trans` | `ui/pages/tools.py:568` `TranslatePage` | 翻译 | 330 |
-| `usage` | `ui/pages/usage.py:16` `UsagePage` | 用量 | 330 |
+| `agent` | `ui/pages/agent.py:1219` `AgentPage` | Agent | 620 |
 | `cfg` | `ui/pages/settings.py:201` `SettingsPage` | 设置 | 360 |
 
-**死页面**（定义完整但不在 `pages` 列表里，写新页面时别照着抄）：`ui/pages/system.py:279` `TasksPage`（`tasks` / 窗口 / 300）、`ui/pages/system.py:349` `PerfPage`（`perf` / 性能 / 296）。
+**死页面**（定义完整但不在 `pages` 列表里，写新页面时别照着抄）：`ui/pages/system.py:281` `TasksPage`（`tasks` / 窗口 / 300）。
 
 ### 2.3 UI 模块各自管什么
 
@@ -277,7 +279,7 @@ D:\wisland-src\
 | `MAX_NEW` | `services/mailcheck.py:30` | 20 | 单次检查最多报几封新邮件 |
 | `IDLE_INTERVAL_S` | `services/stocks.py:30` | 60 | 无行情页时的退避刷新间隔 |
 | `POLL_S` / `READD_S` | `services/system.py:57` / `:682` | 30.0 / 30.0 | 无线电轮询 / 窗口重加 |
-| `INTERVAL` / `HISTORY` | `services/system.py:774-775` | 1.0 / 60 | `PerfService` 采样（死代码） |
+| `INTERVAL` / `HISTORY` | `services/system.py:774-775` | 1.0 / 60 | `PerfService` 采样（`ctx.perf` → perf 页） |
 | `NMT_CHUNK` / `_BALANCE_TTL` | `services/youdao.py:29` / `:185` | 4500 / 600.0 | 有道分段长度（官方 5000 上限）/ 余额查询节流 |
 | `HISTORY_MAX` / `TOTAL_DEADLINE_S` | `services/translate.py:33` / `:35` | 30 / 60.0 | 翻译历史条数 / 单次翻译总超时 |
 | `TARGET_RATE` | `live/audio.py:13` | 16000 | 字幕音频采样率（改它 ASR 模型要跟着换） |
@@ -310,7 +312,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**643 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_life_host` 84 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
+当前基线：**677 个用例全过**（`test_agent_page` 76 / `test_agent_providers` 92 / `test_life_host` 84 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
 
 测试五条纪律：
 
@@ -691,8 +693,7 @@ Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { (Get-Content $_
 
 | 东西 | 状态 |
 | --- | --- |
-| `ui/pages/system.py:279` `TasksPage`、`ui/pages/system.py:349` `PerfPage` | 定义完整但**没进** `pages` 列表 |
-| `services/system.py:768` `PerfService` | 从未被 app.py 实例化 |
+| `ui/pages/system.py:281` `TasksPage` | 定义完整但**没进** `pages` 列表（`PerfPage`/`PerfService` 已转正，见 §2.2） |
 | `ui/island.py:1292` `_set_pinned_old()` | 遗留实现，真正的入口是 `set_pinned()` → `set_expand_mode()` |
 | `island.scale` | 配置存在，**没人读** |
 | `Config.changed` | 信号存在，无人 emit 也无人 connect |

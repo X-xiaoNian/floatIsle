@@ -872,6 +872,8 @@ def main():
         apply_agent_count()
 
     def on_agent_event(kind, payload):
+        # 守望事件落一条日志：气泡只在收起态可见，展开期间弹没弹过查这里就知道
+        crash.note("agent 守望事件 %s：%s" % (kind, payload.get("title") or "?"))
         title = str(payload.get("title") or "Agent")
         bits = []
         if payload.get("tokens"):

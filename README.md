@@ -155,7 +155,7 @@ def setup(ctx):
 | `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒、`living.life.enabled` 生命感与 `living.life.reduce_motion` 减少动态（消息直显不播牵引动画），生命感默认关） |
 | `mail.imap` | 多邮箱账户 |
 | `feishu.*` / `feishu.calendar.*` | 飞书开放平台配置、日历条（需日历只读权限 + 重新授权） |
-| `agent.enabled` / `refresh_s` / `watch_*` | Agent 扫描范围、刷新间隔、守望提醒（会话说完 / 读取失败时气泡） |
+| `agent.enabled` / `refresh_s` / `watch_*` | Agent 扫描范围（claude / dsh / cursor）、刷新间隔、守望提醒（会话说完 / 读取失败时气泡） |
 | `launcher` / `plugins.enabled` | 主页启动器列表、要加载的插件（重启生效） |
 
 完整模板见 [config.example.json](config.example.json)。

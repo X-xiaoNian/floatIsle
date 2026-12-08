@@ -28,14 +28,19 @@ STATUS_LABELS = {
     STATUS_UNKNOWN: "未知",
 }
 
+# 回退表：manifest（providers.py 的 BaseProvider.manifest，经
+# service.provider_meta 转发）才是权威来源；这里只为假 Service / 直调显示兜底，
+# 未知 id 原样回落，不抛。
 _PROVIDER_LABELS = {
     "claude": "Claude",
     "dsh": "DSH",
+    "cursor": "Cursor",
 }
 
 _PROVIDER_NAMES = {
     "claude": "Claude Code",
     "dsh": "DeepSeek Harness",
+    "cursor": "Cursor",
 }
 
 

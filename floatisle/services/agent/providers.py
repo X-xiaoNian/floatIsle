@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""两个 Agent Provider：把磁盘上的会话记录读成 `AgentSession`。
+"""三个 Agent Provider：把磁盘上的会话记录读成 `AgentSession`。
 
-对外暴露 `BaseProvider` / `ClaudeProvider` / `DshProvider` / `PROVIDERS` 与
-`ScanResult`。所有读取都限定在白名单目录内（见 `CLAUDE_ROOT` / `DSH_CACHE_ROOT`
-/ `DSH_SESSIONS_ROOT`），**只读不写**，且只用 `os.scandir()` 逐层枚举。
+对外暴露 `BaseProvider` / `ClaudeProvider` / `DshProvider` / `CursorProvider`
+/ `PROVIDERS` 与 `ScanResult`。所有读取都限定在白名单目录内（见 `CLAUDE_ROOT`
+/ `DSH_CACHE_ROOT` / `DSH_SESSIONS_ROOT` 与 CursorProvider 的默认根），**只读
+不写**，且只用 `os.scandir()` 逐层枚举。
 
 两个铁律：
 
@@ -75,10 +76,25 @@ class ScanResult:
 
 
 class BaseProvider:
-    """Provider 公共契约。子类只实现 `probe()` 与 `scan()`。"""
+    """Provider 公共契约（G3.2）。
+
+    **manifest（类属性声明）**：`id` / `name`（全名）/ `label`（徽标短名）/
+    `can_open`（能否按会话打开）/ `token_source`（"native" | "estimated" |
+    "none"）。页面经 `service.provider_meta()` 间接取，**不 import 本模块**
+    （测试用假 Service 时不必背真 Provider）。
+
+    **行为（方法声明）**：`probe()` / `scan()` 沿用铁律（scan 绝不抛、probe
+    只能在后台调）；`events(prev, cur)` 声明「这轮该会话发生了什么」——
+    turn_done 的判定语义是各家的领域知识（Claude 靠 stop_reason、DSH 靠
+    turnBoundary），守望只做编排不再按 provider_id 分支；`is_running()`
+    声明「在跑」的脉搏口径（收起态计数用）。
+    """
 
     id: str = ""
     name: str = ""
+    label: str = ""
+    can_open: bool = False
+    token_source: str = "none"
 
     def __init__(self, root: Path | None = None):
         # root 只为单测存在：测试传 tempfile 假目录，绝不读真实用户目录。
@@ -94,6 +110,23 @@ class BaseProvider:
     def scan(self, cache: dict) -> ScanResult:
         """穷举式扫描，绝不抛异常。内部先 `probe()`，未安装短路返回 `installed=False`。"""
         raise NotImplementedError
+
+    def events(self, prev: AgentSession | None, cur: AgentSession) -> list[str]:
+        """这一轮该会话的事件 kinds（如 "turn_done"）。
+
+        prev 为 None 表示新出现的会话——守望约定新会话不发事件，直接返回 []。
+        """
+        return []
+
+    def is_running(self, s: AgentSession, now_ms: int, window_s: float) -> bool:
+        """「在跑」的脉搏口径（收起态计数用）。默认 False：不认识的别充数。"""
+        return False
+
+    def manifest(self) -> dict:
+        """上屏要的最小元数据；未知 Provider 的优雅降级全靠 service 返回 None。"""
+        return {"id": self.id, "name": self.name or self.id,
+                "label": self.label or self.id, "can_open": bool(self.can_open),
+                "token_source": str(self.token_source)}
 
 
 # ---------------------------------------------------------------- 小工具
@@ -163,6 +196,9 @@ class ClaudeProvider(BaseProvider):
 
     id = "claude"
     name = "Claude Code"
+    label = "Claude"
+    can_open = True           # 终端 `claude --resume <id>` 可按会话直达
+    token_source = "native"   # cost-state.modelUsage 官方聚合（缺时另有 estimated 兜底）
 
     def default_root(self) -> Path:
         return CLAUDE_ROOT
@@ -344,6 +380,24 @@ class ClaudeProvider(BaseProvider):
                       "last_kind": last_kind, "last_stop": last_stop},
         )
 
+    # ---- G3.2 行为语义（原 watch.py 的 provider_id 分支，逐字段保真迁入） ----
+    def events(self, prev: AgentSession | None, cur: AgentSession) -> list[str]:
+        """updated_at 前进且状态**转入** completed（最后一行 assistant + end_turn）
+        → turn_done。completed 停留期间文件补写（cost-state / ai-title）不重报。"""
+        if prev is None:
+            return []
+        if cur.updated_at > prev.updated_at and cur.status == STATUS_COMPLETED \
+                and prev.status != STATUS_COMPLETED:
+            return ["turn_done"]
+        return []
+
+    def is_running(self, s: AgentSession, now_ms: int, window_s: float) -> bool:
+        """Claude 永不产出 active：用「最近 window_s 内有更新且最后一行是 user」
+        做脉搏近似——最后一行是 assistant 说明已经说完了，哪怕就在刚才。"""
+        if s.metadata.get("last_kind") != "user":
+            return False
+        return bool(s.updated_at) and now_ms - s.updated_at <= window_s * 1000.0
+
 
 class DshProvider(BaseProvider):
     """读 `~/.dsh/storages/session_projcache/sessions/<session-id>.json`。
@@ -358,6 +412,9 @@ class DshProvider(BaseProvider):
 
     id = "dsh"
     name = "DeepSeek Harness"
+    label = "DSH"
+    can_open = True           # 唤桌面应用到前台（无按会话直达，页面文案自会区分）
+    token_source = "native"   # tokenUsage.totals
 
     def __init__(self, root: Path | None = None, sessions_root: Path | None = None):
         super().__init__(root)
@@ -538,8 +595,391 @@ class DshProvider(BaseProvider):
             return STATUS_ACTIVE if approve is True else STATUS_UNKNOWN
         return STATUS_ACTIVE if approve is True else STATUS_IDLE
 
+    # ---- G3.2 行为语义（原 watch.py 的 provider_id 分支，逐字段保真迁入） ----
+    def events(self, prev: AgentSession | None, cur: AgentSession) -> list[str]:
+        """active → idle 且 updated_at 前进 → turn_done（DSH 不产出 completed，
+        active→idle 就是它说完了一轮）。"""
+        if prev is None:
+            return []
+        if cur.updated_at > prev.updated_at and prev.status == STATUS_ACTIVE \
+                and cur.status == STATUS_IDLE:
+            return ["turn_done"]
+        return []
 
-PROVIDERS: tuple[BaseProvider, ...] = (ClaudeProvider(), DshProvider())
+    def is_running(self, s: AgentSession, now_ms: int, window_s: float) -> bool:
+        """DSH 用严格的 `active`（openTurnStartSeq / turnOpen 真值表）。"""
+        return s.status == STATUS_ACTIVE
+
+
+class CursorProvider(BaseProvider):
+    """读 Cursor 的本地会话记录。**两代存储布局都支持**（2026-12-08 真机对拍）：
+
+    - **新版（2.x，实测）**：会话清单在
+      `User/globalStorage/conversation-search.db` 的 `conversations` 表
+      （id / title / updated_at / is_archived），正文按会话散在
+      `~/.cursor/projects/<工作区>/agent-transcripts/<会话id>/<会话id>.jsonl`
+      （JSONL：`role` 行是消息，`{"type":"turn_ended"}` 行是轮次终结标记）。
+      旧 `workspaceStorage/*/state.vscdb` 的 `*chatdata*` key 在新版已清空
+      （`composer.planMigrationToHomeDirCompleted = true`），只剩布局状态。
+    - **旧版**：`workspaceStorage/<hash>/state.vscdb` 的 `ItemTable` 按 key 存
+      JSON（`workbench.panel.aichat.view.aichat.chatdata` / `composerData`）。
+      版本之间会漂，所以**不做 key 白名单**：全表扫、按片段（`chatdata` /
+      `composer`）发现候选，解析不动记 failed_paths——最多丢数据，不会炸。
+
+    SQLite 打开顺序：先 `mode=ro`（能读到 WAL 里的最新写入），失败退
+    `mode=ro&immutable=1`（绕开写锁，代价是可能落后一次 checkpoint）。
+
+    状态语义（新版依据正文 JSONL 的真信号；旧版仍保守）：
+    - 正文最后一行是 `role` 行（轮次没闭合）→ `status=active`；
+    - `turn_ended` 计数比上一轮多 → 发 `turn_done`；两个 hook 只在有正文的
+      会话上生效，没正文（清单里没轮次信息）就都不发——沉默好过误报；
+    - `can_open` False（CLI 不支持按会话唤起）、`token_source="none"`
+      （本地库不带 token 计数，绝不估）；
+    - 已知局限：清单没有创建时间（`started_at=0`）、没有会话→工作目录映射
+      （`working_directory=""`）。
+    """
+
+    id = "cursor"
+    name = "Cursor"
+    label = "Cursor"
+    can_open = False
+    token_source = "none"
+
+    def __init__(self, root: Path | None = None, global_db: Path | None = None,
+                 projects_root: Path | None = None):
+        super().__init__(root=root)
+        # root 指向旧版的 workspaceStorage；global_db / projects_root 是新版
+        # 的清单库与正文根。global_db 默认取 root 旁（`…/User`）的 globalStorage。
+        self._global_db: Path = (Path(global_db) if global_db is not None
+                                 else self.root.parent / "globalStorage"
+                                 / "conversation-search.db")
+        self._projects: Path = (Path(projects_root) if projects_root is not None
+                                else Path.home() / ".cursor" / "projects")
+
+    def probe(self) -> bool:
+        """任一代存储存在即算装了（一次 stat，只能在后台线程调）。"""
+        return os.path.isdir(str(self.root)) or self._global_db.is_file()
+
+    def default_root(self) -> Path:
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "Cursor" / "User" / "workspaceStorage"
+
+    def scan(self, cache: dict) -> ScanResult:
+        result = ScanResult(provider_id=self.id)
+        try:
+            installed = self.probe()
+        except OSError:
+            installed = False
+        result.installed = installed
+        if not installed:
+            return result
+
+        seen: set[str] = set()
+        self._scan_legacy(cache, result, seen)
+        self._scan_global(cache, result, seen)
+
+        # 与另两家同规：只有「整轮完整枚举且零失败」才允许淘汰缓存项
+        if not result.failed_paths:
+            for p in [p for p in cache if p not in seen]:
+                del cache[p]
+        return result
+
+    # ------------------------------------------------------------ 新版布局
+    def _scan_global(self, cache: dict, result: ScanResult, seen: set[str]) -> None:
+        """conversation-search.db 的会话清单 + 正文 JSONL 的轮次/计数。"""
+        if not self._global_db.is_file():
+            return                       # 旧版-only 的机器没有清单库：正常情况
+        rows, failed = self._read_global()
+        if failed:
+            result.failed_paths.append(failed)
+            return
+        for raw_id, title, updated_at, is_archived in rows:
+            sid = str(raw_id or "").strip()
+            if not sid:
+                continue
+            title = str(title or "").strip()
+            stats = self._transcript_stats(sid, cache, seen)
+            msgs, turns, open_turn, tr_path = stats
+            if not title and msgs is None:
+                continue          # 没标题又没正文：首次启动的占位会话，跳过
+            result.sessions.append(AgentSession(
+                id=f"cursor:{sid}",
+                provider_id=self.id,
+                title=title or _NO_TITLE,
+                status=STATUS_ACTIVE if open_turn else STATUS_IDLE,
+                started_at=0,    # 清单表没有创建时间，诚实置零
+                updated_at=_int(updated_at) or 0,
+                message_count=msgs,
+                metadata={"raw_id": sid, "source": "search-index",
+                          "source_path": tr_path, "archived": bool(is_archived),
+                          "turns": turns, "open_turn": open_turn},
+            ))
+
+    def _read_global(self) -> tuple[list[tuple], str]:
+        """读清单表；ro 优先（见 WAL）、immutable 兜底，全败返回失败名。"""
+        db = str(self._global_db)
+        last: Exception | None = None
+        for tail in ("mode=ro", "mode=ro&immutable=1"):
+            uri = "file:" + db.replace("\\", "/") + "?" + tail
+            try:
+                import sqlite3
+                conn = sqlite3.connect(uri, uri=True)
+                try:
+                    rows = conn.execute(
+                        "SELECT id, title, updated_at, is_archived "
+                        "FROM conversations ORDER BY updated_at DESC").fetchall()
+                finally:
+                    conn.close()
+                return rows, ""
+            except Exception as exc:  # noqa: BLE001 — 锁住/损坏：换姿势再试一次
+                last = exc
+        crash.warn("agent/cursor 清单库读取失败: %r" % (last,))
+        return [], os.path.basename(db)
+
+    def _transcript_stats(self, sid: str, cache: dict,
+                          seen: set[str]) -> tuple[int | None, int, bool, str]:
+        """找 `projects/*/agent-transcripts/<sid>/<sid>.jsonl` 并统计。
+
+        返回 (消息数 | None, turn_ended 计数, 轮次未闭合, 正文路径)；
+        没找到正文时消息数是 None（调用方据此跳过占位会话）。
+        """
+        path = self._find_transcript(sid)
+        if path is None:
+            return None, 0, False, ""
+        seen.add(path)
+        try:
+            mtime = int(Path(path).stat().st_mtime_ns)
+        except OSError:
+            return None, 0, False, ""
+        hit = cache.get(path)
+        if hit is not None and hit[0] == mtime:
+            msgs, turns, open_turn = hit[2]
+            return msgs, turns, open_turn, path
+        msgs, turns, open_turn = self._parse_transcript(path)
+        cache[path] = (mtime, 0, (msgs, turns, open_turn))
+        return msgs, turns, open_turn, path
+
+    def _find_transcript(self, sid: str) -> str | None:
+        """正文按工作区目录散放，逐个找 `agent-transcripts/<sid>/<sid>.jsonl`。"""
+        try:
+            projects = [e for e in os.scandir(str(self._projects)) if e.is_dir()]
+        except OSError:
+            return None
+        for proj in projects:
+            cand = os.path.join(proj.path, "agent-transcripts", sid, sid + ".jsonl")
+            if os.path.isfile(cand):
+                return cand
+        return None
+
+    @staticmethod
+    def _parse_transcript(path: str) -> tuple[int, int, bool]:
+        """JSONL → (role 行数, turn_ended 行数, 末行是否 role)。
+
+        坏行直接跳过：正文是诊断增强，不值得为它牺牲整轮。
+        """
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                raw = fh.read()
+        except OSError:
+            return 0, 0, False
+        msgs = turns = 0
+        open_turn = False
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                node = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "turn_ended":
+                turns += 1
+                open_turn = False
+            elif isinstance(node.get("role"), str):
+                msgs += 1
+                open_turn = True
+        return msgs, turns, open_turn
+
+    def events(self, prev: AgentSession | None, cur: AgentSession) -> list[str]:
+        """`turn_ended` 计数比上一轮多 = 说完了一轮。没正文时计数都是 0，不发。"""
+        if prev is None:
+            return []
+        before = int((prev.metadata or {}).get("turns") or 0)
+        after = int((cur.metadata or {}).get("turns") or 0)
+        return ["turn_done"] if after > before else []
+
+    def is_running(self, s: AgentSession, now_ms: int, window_s: float) -> bool:
+        """轮次未闭合（正文末行是 role）且清单时间戳还在窗口内，才算在跑。"""
+        if not (s.metadata or {}).get("open_turn"):
+            return False
+        upd = int(s.updated_at or 0)
+        if not upd:
+            return False
+        return now_ms - upd <= window_s * 1000
+
+    # ------------------------------------------------------------ 旧版布局
+    def _scan_legacy(self, cache: dict, result: ScanResult, seen: set[str]) -> None:
+        """workspaceStorage/*/state.vscdb 的 key 发现式扫描（旧版 Cursor）。"""
+        try:
+            stores = [e for e in os.scandir(str(self.root)) if e.is_dir()]
+        except OSError as exc:
+            if os.path.isdir(str(self.root)):
+                # 目录存在才算是错误；不存在（纯新版用户）是正常情况
+                crash.warn("agent/cursor 枚举失败: %r" % (exc,))
+                result.failed_paths.append(os.path.basename(str(self.root)))
+            return
+        for store in stores:
+            db = Path(store.path) / "state.vscdb"
+            if not db.is_file():
+                continue
+            path = str(db)
+            seen.add(path)
+            try:
+                mtime = int(db.stat().st_mtime_ns)
+            except OSError as exc:
+                crash.warn("agent/cursor stat 失败: %s (%r)" % (db.name, exc))
+                result.failed_paths.append(store.name)
+                continue
+            hit = cache.get(path)
+            if hit is not None and hit[0] == mtime:
+                result.sessions.extend(hit[2])
+                continue
+            sessions, failed = self._read_store(store.path, path)
+            result.failed_paths.extend(failed)
+            cache[path] = (mtime, 0, sessions)
+            result.sessions.extend(sessions)
+
+    # ------------------------------------------------------------ 单库解析
+    def _read_store(self, store_dir: str, db_path: str) -> tuple[list[AgentSession], list[str]]:
+        """一个 state.vscdb → (会话列表, 失败目录名列表)。库坏只记 failed 不抛。"""
+        import sqlite3
+        cwd = self._workspace_cwd(store_dir)
+        uri = "file:" + db_path.replace("\\", "/") + "?mode=ro&immutable=1"
+        try:
+            conn = sqlite3.connect(uri, uri=True)
+            try:
+                rows = conn.execute("SELECT key, value FROM ItemTable").fetchall()
+            finally:
+                conn.close()
+        except Exception as exc:  # noqa: BLE001 — 坏库/驱动缺失：整店失败但不炸
+            crash.warn("agent/cursor 读取失败: %s (%r)" % (os.path.basename(db_path), exc))
+            return [], [os.path.basename(store_dir)]
+
+        hash8 = os.path.basename(store_dir)[:8]
+        sessions: list[AgentSession] = []
+        for key, value in rows:
+            if not isinstance(key, str):
+                continue
+            low = key.lower()
+            if not any(hint in low for hint in ("chatdata", "composer")):
+                continue
+            node = self._json_of(value)
+            if node is None:
+                continue
+            sessions.extend(self._sessions_from(node, hash8, cwd, db_path))
+        return sessions, []
+
+    @staticmethod
+    def _json_of(value):
+        """ItemTable 的 value 是 JSON 文本；解析不了返回 None（key 发现式的代价）。"""
+        if isinstance(value, bytes):
+            try:
+                value = value.decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                return None
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return None
+
+    def _sessions_from(self, node, hash8: str, cwd: str, source: str) -> list[AgentSession]:
+        """已知容器形状（allComposers / composers / chats，或裸数组）→ 会话。
+
+        合成 id 带桶名（`hash8:chats:0`），避免两个桶都没自带 id 时互相撞号。
+        """
+        out: list[AgentSession] = []
+        if isinstance(node, dict):
+            buckets = [(k, node[k]) for k in ("allComposers", "composers", "chats")
+                       if isinstance(node.get(k), list)]
+        elif isinstance(node, list):
+            buckets = [("items", node)]
+        else:
+            return out
+        for name, bucket in buckets:
+            for i, item in enumerate(bucket):
+                s = self._one(item, hash8, cwd, source, f"{name}:{i}")
+                if s is not None:
+                    out.append(s)
+        return out
+
+    def _one(self, item, hash8: str, cwd: str, source: str,
+             synth: str) -> AgentSession | None:
+        """一条 Composer / Chat 记录 → AgentSession；字段全宽容，缺标题又缺消息就放弃。"""
+        if not isinstance(item, dict):
+            return None
+        title = item.get("name") or item.get("chatTitle") or item.get("title")
+        msgs = item.get("conversation") or item.get("messages") or item.get("bubbleArray")
+        created = _int(item.get("createdAt")) or _int(item.get("created")) or 0
+        updated = _int(item.get("lastUpdatedAt")) or _int(item.get("updatedAt")) or created
+        raw_id = str(item.get("composerId") or item.get("id") or f"{hash8}:{synth}")
+        if not title and not isinstance(msgs, list):
+            return None
+        return AgentSession(
+            id=f"cursor:{raw_id}",
+            provider_id=self.id,
+            title=(str(title).strip() if title else "") or _NO_TITLE,
+            project_path=_basename(cwd) if cwd else "",
+            working_directory=cwd,
+            model="",
+            status=STATUS_IDLE,          # 保守：没有在跑信号，都算历史会话
+            started_at=_to_ms(created),
+            updated_at=_to_ms(updated),
+            message_count=len(msgs) if isinstance(msgs, list) else None,
+            usage=None,
+            on_disk=True,
+            metadata={"raw_id": raw_id, "source_path": source},
+        )
+
+    @staticmethod
+    def _workspace_cwd(store_dir: str) -> str:
+        """`workspace.json` 的 folder URI（`file:///d%3A/...`）→ 本地路径；取不到就空。"""
+        from urllib.parse import unquote, urlparse
+        try:
+            with open(os.path.join(store_dir, "workspace.json"), encoding="utf-8",
+                      errors="replace") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            return ""
+        folder = raw.get("folder") if isinstance(raw, dict) else None
+        if not isinstance(folder, str) or not folder.startswith("file:"):
+            return ""
+        path = unquote(urlparse(folder).path or "")
+        if len(path) > 2 and path[0] == "/" and path[2] == ":":
+            path = path[1:]              # file:///d:/work → /d:/work → d:/work
+        return path
+
+
+def _to_ms(stamp: int) -> int:
+    """Cursor 时间戳以毫秒为主；秒级兜底（10^12 以下视为秒），0/负数原样。"""
+    if 0 < stamp < 10 ** 12:
+        return stamp * 1000
+    return stamp
+
+
+PROVIDERS: tuple[BaseProvider, ...] = (ClaudeProvider(), DshProvider(), CursorProvider())
+
+
+def provider_manifest(provider_id: str) -> dict | None:
+    """id → manifest（`service.provider_meta()` 转发给页面；页面不 import 本模块）。"""
+    for p in PROVIDERS:
+        if p.id == provider_id:
+            return p.manifest()
+    return None
 
 
 # ---------------------------------------------------------------- 内部

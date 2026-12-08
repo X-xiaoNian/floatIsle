@@ -230,7 +230,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 825 | 设置页：外观 / 服务 / 高级三组，`Row` 统一 240 px 右对齐；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
 | `ui/pages/system.py` | 407 | 控制中心 + 性能页（已接进导航）+ 未注册的 `TasksPage` |
-| `ui/pages/agent.py` | 1562 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达） |
+| `ui/pages/agent.py` | 1589 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达）；G3 起按钮按 manifest 的 `can_open` 门控（Cursor 不可开） |
 | `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
 | `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 234 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
 
@@ -251,10 +251,10 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
 | `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
 | `services/usage.py` | 202 | 用量统计（DeepSeek 余额、Codex 会话） | `~/.codex/sessions` |
-| `services/agent/model.py` | 134 | `AgentSession` / `AgentUsage` / 五种状态 / `fmt_tokens` / `total_of` / `provider_full_name` | — |
-| `services/agent/providers.py` | 629 | `ClaudeProvider`（`~/.claude/projects/*.jsonl`）与 `DshProvider`（`~/.dsh/storages/session_projcache/sessions/*.json`），只读、只 `scandir` 逐层 | 本地文件 |
-| `services/agent/service.py` | 209 | 两阶段扫描（后台 `probe` → 扇出 `scan`）、代次取消、按路径增量缓存 | 复用 `core/bg` 线程池 |
-| `services/agent/watch.py` | 180 | Agent 守望：`diff_rounds` 两轮对比出「说完/失败」事件、`running_count` 脉搏口径（Claude 用「最近活跃 + 最后一行 user」近似）、`AgentWatch` 定时拉取发信号 | 复用 `core/bg`，QTimer 主线程 |
+| `services/agent/model.py` | 139 | `AgentSession` / `AgentUsage` / 五种状态 / `fmt_tokens` / `total_of` / `provider_full_name`（G3 起为 manifest 的回退表） | — |
+| `services/agent/providers.py` | 1073 | G3.2 契约（`BaseProvider`：manifest + `events`/`is_running` hook）+ 三家实现：`ClaudeProvider`（`~/.claude/projects/*.jsonl`）、`DshProvider`（`~/.dsh/storages/session_projcache/sessions/*.json`）、`CursorProvider`（新版读 `Cursor/User/globalStorage/conversation-search.db` 清单 + `~/.cursor/projects/*/agent-transcripts/<id>/<id>.jsonl` 正文，旧版退回 `workspaceStorage/*/state.vscdb` key 发现式；turn 语义来自正文 `turn_ended` 行），只读、只 `scandir` 逐层 | 本地文件 |
+| `services/agent/service.py` | 219 | 两阶段扫描（后台 `probe` → 扇出 `scan`）、代次取消、按路径增量缓存（键从注册表派生）、`provider_meta()` manifest 转发 | 复用 `core/bg` 线程池 |
+| `services/agent/watch.py` | 177 | Agent 守望：`diff_rounds` 两轮对比出「说完/失败」事件（turn_done 口径在各 Provider `events()` hook，G3）、`running_count` 脉搏口径（同走 `is_running()` hook）、`AgentWatch` 定时拉取发信号 | 复用 `core/bg`，QTimer 主线程 |
 | `services/netease.py` · `lyrics.py` · `mailcheck.py` | 187 / 165 / 300 | 网易云日志、歌词、IMAP 未读（`mail.imap` 可同时配多个账户，逐账户记水位） | 本机日志 / LRCLIB / IMAP |
 
 ### 其它
@@ -322,9 +322,9 @@ cd D:\wisland-src
 | --- | ---: | --- |
 | `test_youdao.py` | 23 | 有道签名、分块、NMT/LLM、错误码、provider 切换、`TranslateService` 路由 |
 | `test_agent_model.py` | 18 | `fmt_tokens` 边界（`None`/`0`/万/K/M）、`total_of` 缺项、五种状态标签 |
-| `test_agent_providers.py` | 64 | DSH 三态真值表 9 行 + 4 类类型异常、Claude usage 主源七情形与兜底去重、cwd 取末值、坏行阈值、增量缓存与淘汰 |
+| `test_agent_providers.py` | 92 | DSH 三态真值表 9 行 + 4 类类型异常、Claude usage 主源七情形与兜底去重、cwd 取末值、坏行阈值、增量缓存与淘汰；契约 5 例 + hook 语义 8 例；Cursor 旧版 state.vscdb 7 例 + 新版 conversation-search.db/正文 JSONL 8 例 |
 | `test_agent_service.py` | 27 | 两阶段扫描、`expected=0` 也要放 `_busy`、代次丢弃迟到结果、`close()` 幂等、缓存三种淘汰结局、排序 |
-| `test_agent_page.py` | 70 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动（默认收起 / 点开 / 再点收回 / × 收起）、详情操作（复制 Session ID / 复制目录 / 打开目录）、窄宽度二选一布局、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条 |
+| `test_agent_page.py` | 76 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动（默认收起 / 点开 / 再点收回 / × 收起）、详情操作（复制 Session ID / 复制目录 / 打开目录）、窄宽度二选一布局、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条、can_open 门控 6 例 |
 | `test_usage.py` | 6 | 用量解析、Codex 会话计数、错误映射 |
 | `test_lyrics.py` | 4 | 歌词时间轴、翻译合并 |
 | `test_codex_process.py` | 2 | Codex 进程识别 |

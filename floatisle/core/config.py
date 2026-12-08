@@ -15,7 +15,7 @@ CONFIG_PATH = ROOT / "config.json"
 DATA_DIR = ROOT / "data"
 DATA_DIR.mkdir(exist_ok=True)
 
-CONFIG_VERSION = 4              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
+CONFIG_VERSION = 5              # config.json 的默认值版本；改默认值并要覆盖旧文件时 +1（见 Config._migrate）
 
 DEFAULTS: dict = {
     "_version": CONFIG_VERSION,
@@ -205,7 +205,7 @@ DEFAULTS: dict = {
         "trim_after_close": True,  # 截完把工作集还给系统，避免看上去"内存下不来"
     },
     "agent": {
-        "enabled": ["claude", "dsh"],  # 要扫哪些本地 Agent；空列表 = 不探测任何目录
+        "enabled": ["claude", "dsh", "cursor"],  # 要扫哪些本地 Agent；空列表 = 不探测任何目录
         "refresh_s": 60,               # 进页自动刷新的节流秒数；0 = 只手动刷新，负数按 60
         "max_sessions": 60,            # 列表最多渲染多少条（已按「运行中优先 + 最近活动」排序）
         "watch_enabled": True,         # 守望：会话说完一轮 / 读取失败时主动气泡提醒（docs/agent-watch/README.md）
@@ -304,6 +304,11 @@ class Config(QtCore.QObject):
         hidden = island.get("hidden_pages")
         if isinstance(hidden, list) and "usage" in hidden:
             island["hidden_pages"] = ["agent" if k == "usage" else k for k in hidden]
+        # v5：内置 Provider 加了第三家 Cursor，agent.enabled 仍停在旧默认
+        #     ["claude","dsh"] 的配置跟着补入；用户自己删改过的列表不动。
+        agent = self.data.get("agent")
+        if isinstance(agent, dict) and agent.get("enabled") == ["claude", "dsh"]:
+            agent["enabled"] = ["claude", "dsh", "cursor"]
         self.data["_version"] = CONFIG_VERSION
         return True
 

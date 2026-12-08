@@ -10,6 +10,8 @@
 - 首轮是基线，只记录不发事件（否则启动时把历史会话全弹一遍）；
 - 新出现的会话不提醒（打开旧会话文件也会触发，噪音大）；
 - 事件判定只基于 Provider 已解析出的状态与时间戳，这里不再读任何文件；
+  turn_done / 在跑口径是各 Provider 的 `events()` / `is_running()` hook（G3.2），
+  编排层不按 provider_id 分支；
 - Claude 永不产出 `active`（架构文档修正意见 #1），它的「在跑」只能用
   「最近有更新且最后一行是 user」做脉搏近似——只改数字指示器，不给会话标状态；
 - `turn_done` 要求状态**转入** completed / idle：completed 停留期间文件再被补写
@@ -25,8 +27,8 @@ import time
 from PySide6 import QtCore
 
 from ...core.config import cfg
-from .model import (STATUS_ACTIVE, STATUS_COMPLETED, STATUS_ERROR, STATUS_IDLE,
-                    AgentSession, fmt_tokens)
+from .model import STATUS_ERROR, AgentSession, fmt_tokens
+from .providers import PROVIDERS
 from .service import AgentService, RoundResult
 
 WATCH_ENABLED_DEFAULT = True
@@ -44,30 +46,28 @@ def _payload(s: AgentSession) -> dict:
     return {"title": s.title or "会话", "provider": s.provider_id, "tokens": tokens}
 
 
-def diff_rounds(prev: dict[str, AgentSession],
-                cur: list[AgentSession]) -> list[tuple[str, dict]]:
+def diff_rounds(prev: dict[str, AgentSession], cur: list[AgentSession],
+                providers=PROVIDERS) -> list[tuple[str, dict]]:
     """对比上一轮与这一轮，返回 [(kind, payload), ...]。
 
-    - Claude：`updated_at` 前进且状态**转入** completed（最后一行 assistant + end_turn）
-      → `turn_done`；
-    - DSH：active → idle 且 `updated_at` 前进 → `turn_done`（DSH 不产出 completed，
-      active→idle 就是它说完了一轮）；
-    - 状态进入 error → `error`（只在变坏的那一轮发一次）；
-    - prev 里没有的 id 是新会话：不发事件。
+    turn_done 的判定语义在各自 Provider 的 `events()` hook 里（G3.2：Claude 靠
+    「转入 completed、updated_at 前进」，DSH 靠「active→idle、updated_at 前进」，
+    Cursor 首版不发事件）——这里只做编排，不再按 provider_id 分支。两条守望
+    约定保持不变：新出现的会话（prev 里没有）不发事件；状态进入 error 只在
+    变坏的那一轮发一次（通用逻辑，留在编排层）。
     """
     events: list[tuple[str, dict]] = []
+    by_id = {p.id: p for p in providers}
     for s in cur:
-        p = prev.get(s.id)
+        p = by_id.get(s.provider_id)
         if p is None:
-            continue
-        advanced = s.updated_at > p.updated_at
-        if advanced and s.provider_id == "claude" \
-                and s.status == STATUS_COMPLETED and p.status != STATUS_COMPLETED:
-            events.append(("turn_done", _payload(s)))
-        elif advanced and s.provider_id == "dsh" \
-                and p.status == STATUS_ACTIVE and s.status == STATUS_IDLE:
-            events.append(("turn_done", _payload(s)))
-        if s.status == STATUS_ERROR and p.status != STATUS_ERROR:
+            continue                            # 未知 Provider：保守，不发事件
+        before = prev.get(s.id)
+        if before is None:
+            continue                            # 新会话不发事件（打开旧文件也算新）
+        for kind in p.events(before, s):
+            events.append((kind, _payload(s)))
+        if s.status == STATUS_ERROR and before.status != STATUS_ERROR:
             events.append(("error", {"title": s.title or "会话",
                                      "provider": s.provider_id, "tokens": None}))
     return events
@@ -76,21 +76,18 @@ def diff_rounds(prev: dict[str, AgentSession],
 def running_count(sessions, window_s: float, now_ms: int | None = None) -> int:
     """收起态脉搏数字的「运行中」原始计数（显示层自行做 IDE 前台 / 收起态门控）。
 
-    DSH 用严格的 `active`；Claude 用「最近 window_s 内有更新且最后一行是 user」近似
-    ——最后一行是 assistant 说明已经说完了，哪怕就在刚才也不算在跑。
+    口径在各自 Provider 的 `is_running()` hook 里：DSH 用严格的 `active`；
+    Claude 用「最近 window_s 内有更新且最后一行是 user」近似。未知 Provider
+    一律不计入。
     """
     if now_ms is None:
         now_ms = int(time.time() * 1000)
+    by_id = {p.id: p for p in PROVIDERS}
     n = 0
     for s in sessions:
-        if s.provider_id == "dsh":
-            if s.status == STATUS_ACTIVE:
-                n += 1
-        elif s.provider_id == "claude":
-            if s.metadata.get("last_kind") != "user":
-                continue
-            if s.updated_at and now_ms - s.updated_at <= window_s * 1000.0:
-                n += 1
+        p = by_id.get(s.provider_id)
+        if p is not None and p.is_running(s, now_ms, window_s):
+            n += 1
     return n
 
 
