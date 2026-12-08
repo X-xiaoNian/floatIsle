@@ -44,7 +44,7 @@ JOIN = 30.0                      # 靠近到这个距离时液桥伸出
 EDGE_MARGIN = 6
 STRIP_LENGTH, STRIP_DEPTH = 96.0, 4.0
 AMBIENT_MS = 100                 # 纯常态重绘间隔（§6.3-① 脏标记跳帧）：收起时钟静置时画面里
-                                 # 只剩圆角呼吸 0.27Hz / 边缘流光 0.09Hz / Agent 脉搏 0.54Hz，
+                                 # 只剩圆角呼吸 0.27Hz / 底边光带呼吸 0.19Hz / Agent 脉搏 0.54Hz，
                                  # 变化率都 ≤1.1Hz，10fps 与 38Hz 观感无差；动画一动立刻回 16ms
 DROP_SLACK = 40.0                # 拖放感应带：胶囊外这一圈都算落点、都会出吞噬表情
 DROP_BAND_A = 1                  # 感应带的 alpha，1 就能被分层窗口命中（肉眼看不见）
@@ -692,13 +692,13 @@ class Island(QtWidgets.QWidget):
         if self.living is not None and self.living.moving():
             return True
         if not self.expanded and not self._fs_hidden and not self._strip_wanted():
-            return True                  # 收起态：常态动画（圆角呼吸 + 边缘流光）持续运行
+            return True                  # 收起态：常态动画（圆角呼吸 + 底边光带）持续运行
         return False
 
     def _ambient_only(self) -> bool:
         """纯常态动画：收起 + 时钟视图 + 全部弹簧静止 + 活岛安静 + 无气泡/字幕/结果。
 
-        此刻画面里只剩圆角呼吸（0.27Hz）/ 边缘流光（0.09Hz）/ Agent 脉搏（0.54Hz）/
+        此刻画面里只剩圆角呼吸（0.27Hz）/ 底边光带呼吸（0.19Hz）/ Agent 脉搏（0.54Hz）/
         时钟进位（1/分钟）这类慢效果，重绘不必跟满 38Hz（§6.3-①）。音乐/形象视图、
         气泡字幕期间 busy() 为真，不在此列。玻璃交叉淡化不算硬动画（那是身后画面
         变了，不是岛自己在动），同样按常态档节流。"""
@@ -1257,18 +1257,28 @@ class Island(QtWidgets.QWidget):
         p.fillPath(path, g)
 
     def _paint_rest(self, p: QtGui.QPainter, path: QtGui.QPainterPath, bb: QtCore.QRectF):
-        # 5) 常态动画：沿边缘缓慢游走的流光
+        # 5) 常态动画：底边渐变呼吸——远侧边缘一道柔和光带，亮度以 ~5.2s 周期缓慢起伏。
+        #    （2026-12-08 用户裁定替换旧「边缘流光」：游走高光太弱，浅色主题下完全不可见）
         t = time.perf_counter() - self._t0
         if not self.expanded:
-            ph = (math.sin(t * 0.55) * 0.5 + 0.5)
-            far_y = bb.bottom() if self.edge != "bottom" else bb.top()
-            pt = QtCore.QPointF(bb.left() + bb.width() * ph, far_y)
-            if self.edge in ("left", "right"):
-                pt = QtCore.QPointF(bb.right() if self.edge == "left" else bb.left(), bb.top() + bb.height() * ph)
-            rad = QtGui.QRadialGradient(pt, max(60.0, bb.width() * 0.35))
-            rad.setColorAt(0, QtGui.QColor(255, 255, 255, 80 if not theme.dark else 55))
-            rad.setColorAt(1, QtGui.QColor(255, 255, 255, 0))
-            p.strokePath(path, QtGui.QPen(QtGui.QBrush(rad), 1.0))
+            glow = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(t * 1.2))       # 呼吸系数 0.45~1.0
+            a0 = int((150 if not theme.dark else 110) * glow)
+            p.save()
+            p.setClipPath(path)               # 光带只落在胶囊内部
+            if self.edge in ("top", "bottom"):
+                y_far = bb.bottom() if self.edge != "bottom" else bb.top()
+                band = max(14.0, bb.height() * 0.45)
+                g = QtGui.QLinearGradient(0, y_far, 0,
+                                          y_far - band if self.edge != "bottom" else y_far + band)
+            else:
+                x_far = bb.right() if self.edge == "left" else bb.left()
+                band = max(14.0, bb.width() * 0.45)
+                g = QtGui.QLinearGradient(x_far, 0,
+                                          x_far - band if self.edge == "left" else x_far + band, 0)
+            g.setColorAt(0.0, QtGui.QColor(255, 255, 255, a0))
+            g.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
+            p.fillRect(self.rect(), QtGui.QBrush(g))
+            p.restore()
         # 6) 收起状态内容（按压形变参数由 _tick 算好写进 compact，这里只读）
         if self.compact_a.x > 0.01 and (not self.edge_strip or self.mode == "drag"):
             p.save()
