@@ -51,6 +51,20 @@ class LifeLeadsTests(unittest.TestCase):
         cv.activity["notice_until"] -= 10.0                 # 快进过察觉期
         self.assertEqual(cv.mode(), "activity")             # 气泡接管
 
+    def test_notice_duration_by_origin(self):
+        """察觉时长按来源分档（真机反馈）：播放条形变收条 ~0.4s，满横条加长。"""
+        from floatisle.ui.compact import LEADS_NOTICE_MEDIA_S, LEADS_NOTICE_S
+        t0 = time.monotonic()
+        cv = self._cv("music")                              # 播放条（满横条）来源
+        cv.show_activity(_act(), 4.0, leads=True)
+        self.assertAlmostEqual(cv.activity["notice_until"] - t0,
+                               LEADS_NOTICE_MEDIA_S, delta=0.05)
+        t1 = time.monotonic()
+        cv2 = self._cv("clock")                             # 时钟等轻视图来源
+        cv2.show_activity(_act(), 4.0, leads=True)
+        self.assertAlmostEqual(cv2.activity["notice_until"] - t1,
+                               LEADS_NOTICE_S, delta=0.03)
+
     def test_immediate_without_leads(self):
         cv = self._cv("clock")
         cv.show_activity(_act(), 4.0, leads=False)

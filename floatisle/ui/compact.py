@@ -25,9 +25,11 @@ W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普�
 
 # Life Leads（G2.2 T3，规范 §6.2）：消息到达先让生命察觉（脸先演一小段），
 # 再把气泡从脸旁拉出来。察觉 120–220ms、拉出 220–420ms、全程 ≤0.5–0.8s。
-LEADS_NOTICE_S = 0.20   # 察觉期：胶囊还保持原视图（脸在演），气泡未出现
-LEADS_REVEAL_S = 0.30   # 拉出期：标题/副标题从小脸旁滑入的时长
-ACTIVITY_ANIM_S = 0.8   # 静态气泡（无脸）的入场动画预算；过后释放帧请求
+LEADS_NOTICE_S = 0.20    # 察觉期（时钟等轻视图）：胶囊保持原视图，脸在演
+LEADS_NOTICE_MEDIA_S = 0.50  # 察觉期（播放条/满横条来源）：真机反馈形变吃掉察觉，
+                         # 加长让「收条探头」看得见（规范允许真机校准上调）
+LEADS_REVEAL_S = 0.30    # 拉出期：标题/副标题从小脸旁滑入的时长
+ACTIVITY_ANIM_S = 0.8    # 静态气泡（无脸）的入场动画预算；过后释放帧请求
 
 # 吸入结果（拖进来的东西被吞掉之后，结果直接摊在岛上）
 H_RES = 60          # 和字幕同高：上面一行原文、下面一行结果，右侧一排工具按钮
@@ -702,9 +704,13 @@ class CompactView:
             a["start"] = now
             a["leads"] = bool(leads)
             if leads:
-                a["notice_until"] = now + LEADS_NOTICE_S
+                # 播放条（满横条）来源的察觉期加长：形变收条本身要 ~0.4s，
+                # 太短脸还没露脸就被拉出吞掉（2026-12-08 真机反馈）
+                prev_view = self.view if self.view in self.views else "clock"
+                notice_s = LEADS_NOTICE_MEDIA_S if prev_view == "music" else LEADS_NOTICE_S
+                a["notice_until"] = now + notice_s
                 # 察觉期把形象视图借出来（原本就在 pet 视图 = noop），气泡接管后自动还
-                self.peek_pet(LEADS_NOTICE_S + LEADS_REVEAL_S + 0.3)
+                self.peek_pet(notice_s + LEADS_REVEAL_S + 0.3)
             else:
                 a["notice_until"] = 0.0
         a["until"] = now + duration
@@ -1302,11 +1308,12 @@ class CompactView:
         leads = bool(act.get("leads"))
         text_a = a
         if leads:
-            # Life Leads：小脸站图标位（消息不盖脸的红线），标题/副标题从脸旁滑入
+            # Life Leads：小脸站图标位（消息不盖脸的红线），标题/副标题从脸旁滑入。
+            # 脸给到接近气泡满高（真机反馈：太挤太小），与文本留足呼吸位
             reveal_at = float(act.get("notice_until") or act.get("start") or 0.0)
             slide = ease_out(clamp((time.monotonic() - reveal_at) / LEADS_REVEAL_S, 0.0, 1.0))
-            self.pet.paint(p, r.x() + 22, cy, 0.9, a)
-            x = r.x() + 43 + (1.0 - slide) * 12.0
+            self.pet.paint(p, r.x() + 27, cy, 1.1, a)
+            x = r.x() + 54 + (1.0 - slide) * 12.0
             text_a = a * (0.35 + 0.65 * slide)
         else:
             color = act.get("color")

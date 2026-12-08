@@ -36,9 +36,10 @@ from ..core.config import cfg
 from ..core.life.kernel import LifeCore
 from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                 BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
-                                BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, SOURCE_AGENT,
-                                SOURCE_ENVIRONMENT, SOURCE_MEDIA, SOURCE_SYSTEM,
-                                SOURCE_USER, BehaviorDecision, LifeEvent, LifeSnapshot)
+                                BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, PRIORITY_IDLE,
+                                PRIORITY_SYSTEM, SOURCE_AGENT, SOURCE_ENVIRONMENT,
+                                SOURCE_MEDIA, SOURCE_SYSTEM, SOURCE_USER,
+                                BehaviorDecision, LifeEvent, LifeSnapshot)
 
 # ------------------------------------------------ 事件类型（稳定命名，"来源.名词"，规范 §3.1）
 KIND_NOTIFY = "notify.arrived"          # 系统通知到达
@@ -267,13 +268,18 @@ _IDLE_TENSE = frozenset({"confused", "pout", "cry", "angry", "pleading", "dizzy"
 _IDLE_IMPISH = frozenset({"playful", "smug", "wink"})   # 顽皮人格把待机往调皮推
 
 
-def mood_candidates(kind: str, snap: LifeSnapshot) -> list[tuple[str, float]]:
-    """行为 × 情绪快照 → 候选表情权重表（纯函数，可离线穷举）。
+def mood_candidates(kind: str, snap: LifeSnapshot,
+                    priority: int = PRIORITY_IDLE) -> list[tuple[str, float]]:
+    """行为 × 情绪快照 × 优先级 → 候选表情权重表（纯函数，可离线穷举）。
 
     valence+ → 开心系；arousal+ → 活跃系、− → 安静系；comfort− → 谨慎系；
     人格四维小幅加权（curiosity 推 curious、playfulness 推 playful、
     sociability 推回应系）。全部候选都在 PetFace 可闪白名单（MOODS ∪
     REST_MOODS）内，flash() 全都认。
+
+    G2.2 真机反馈（2026-12-08）：系统级提醒（PRIORITY_SYSTEM，通知/邮件/
+    股票）走「交互感」池——探头看你、眼睛亮、来劲，不再套害羞/嘟嘴这类
+    情绪脸；精确匹配 PRIORITY_SYSTEM，吞噬（PRIORITY_USER）保持情绪池。
     """
     v = max(-1.0, min(1.0, float(snap.valence)))
     a = max(-1.0, min(1.0, float(snap.arousal)))
@@ -283,6 +289,13 @@ def mood_candidates(kind: str, snap: LifeSnapshot) -> list[tuple[str, float]]:
     hi_a, lo_a = max(0.0, a), max(0.0, -a)
     hi_c, lo_c = max(0.0, c), max(0.0, -c)
     if kind == BEHAVIOR_ACKNOWLEDGE:
+        if priority == PRIORITY_SYSTEM:
+            return [("curious", 0.30 + 0.12 * p.curiosity + 0.08 * hi_a),
+                    ("star", 0.22 + 0.14 * pos_v),
+                    ("happy", 0.15 + 0.12 * pos_v),
+                    ("playful", 0.12 + 0.12 * p.playfulness),
+                    ("wink", 0.12 + 0.08 * p.sociability),
+                    ("love", 0.09 + 0.10 * pos_v * p.sociability)]
         return [("wink", 0.50 + 0.10 * p.sociability),
                 ("happy", 0.06 + 0.22 * pos_v),
                 ("love", 0.04 + 0.12 * pos_v * p.sociability),
@@ -389,7 +402,7 @@ def expression_for(dec: BehaviorDecision, snap: LifeSnapshot | None, rng=None,
             if not mood:
                 return "wink", IDLE_FACE_S
             return mood, modulated_duration(dec.kind, snap)
-        mood = _weighted_pick(mood_candidates(dec.kind, snap), r)
+        mood = _weighted_pick(mood_candidates(dec.kind, snap, int(dec.priority)), r)
         if not mood:
             base, _d = BEHAVIOR_FACES.get(dec.kind, ("", IDLE_FACE_S))
             return (base, IDLE_FACE_S) if base else ("", IDLE_FACE_S)
