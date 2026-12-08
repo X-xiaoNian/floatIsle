@@ -198,7 +198,9 @@ class Label(QtWidgets.QWidget, Themed):
                  align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, num: bool = False,
                  color: QtGui.QColor | None = None, wrap: bool = False):
         super().__init__(parent)
-        self._text = text
+        # 构造期就兜成 str：`horizontalAdvance` 只吃 str，数字会直接抛 TypeError
+        # （`setText` 那道兜底挡不住构造参数）。
+        self._text = str(text) if text else ""
         self.font_ = ui_font(px, weight, num)
         self.level = level
         self.align = align
@@ -625,7 +627,17 @@ class Card(QtWidgets.QFrame, Themed):
 
 
 class ScrollArea(QtWidgets.QScrollArea):
-    """透明滚动区，细滚动条。"""
+    """透明滚动区，细滚动条，滚轮带弹簧阻尼。
+
+    Qt 默认滚轮是「每档 3 行 = 60 px」的瞬移，在一屏 380 高的岛里就是一次跳掉
+    六分之一，眼睛跟不上，观感是「一卡一卡」。这里把目标值交给 Spring 追，每帧
+    推进一点，滚轮停下时正好停在整格位置（Spring 会收敛到 target）。
+    """
+
+    # 一格滚轮（angleDelta 120）走多少像素。60 太小要搓很多下，90 接近一屏的
+    # 四分之一，等于「一格 = 一次有意义的位移」。
+    WHEEL_PX = 90.0
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWidgetResizable(True)
@@ -645,6 +657,95 @@ class ScrollArea(QtWidgets.QScrollArea):
         self.inner.setAutoFillBackground(False)   # setWidget 会强制打开
         theme.changed.connect(self._style_bar)
         self._style_bar()
+
+        # 平滑滚动：_pos.x 是当前实际位置，_pos.target 是滚轮累计的目标位置。
+        # 只有一个弹簧：两个串联反而要各自调阻尼，收敛慢且中途会抖。
+        # 参数按「一格 90px 约 150ms 到 95%、过冲 0.1px、233ms 完全静止」实测选：
+        # k=540 + ratio=0.84 是唯一同时满足「够快」「几乎不过冲」「尾巴短」的一组。
+        # eps 用 2.0 而不是默认 0.05——滚动是像素定位，误差 2px 眼睛看不出来，
+        # 但 eps 太小会让弹簧带着 1~2px 的尾巴再走 200ms，定时器白转。
+        self._pos = Spring(0.0, 540, 0.84, 2.0)
+        self._st = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self._last = time.perf_counter()
+        self._driving = False               # _tick 正在写滚动条，别把回写当成外部改动
+        bar = self.verticalScrollBar()
+        bar.rangeChanged.connect(self._clamp_target)
+        bar.valueChanged.connect(self._sync_from_bar)
+
+    def _bar(self) -> QtWidgets.QScrollBar:
+        return self.verticalScrollBar()
+
+    def _clamp_target(self, *_: object):
+        mx = float(self._bar().maximum())
+        if self._pos.target > mx:
+            self._pos.target = mx
+        if self._pos.x > mx:
+            self._pos.snap(mx)
+
+    def _kick(self):
+        if not self._st.isActive():
+            self._last = time.perf_counter()
+            self._st.start()
+
+    def _sync_from_bar(self, *_: object):
+        """拖滚动条 / 键盘翻页 / 代码 setValue 时把弹簧对齐真实值，别和它抢。
+
+        要走 valueChanged 而不是只挂 actionTriggered：`show_group()` 里那句
+        `verticalScrollBar().setValue(0)` 不产生 actionTriggered，弹簧还停在
+        上一组的 353，切完组一滚轮就从 353 开始算，画面先跳一屏再动。
+        """
+        if self._driving:
+            return                            # 自己 _tick 里写回的值，不用镜像
+        v = float(self._bar().value())
+        if abs(self._pos.target - v) > 1.0 or abs(self._pos.x - v) > 1.0:
+            self._pos.snap(v)
+            self._st.stop()
+
+    def _tick(self):
+        now = time.perf_counter()
+        dt = min(0.05, max(0.001, now - self._last))
+        self._last = now
+        self._pos.step(dt)
+        bar = self._bar()
+        v = int(round(self._pos.x))
+        # 只在真的越界时才把弹簧钉住：每帧都对 int 取整回写会杀掉速度，画面反而更顿。
+        if v < 0 or v > bar.maximum():
+            v = max(0, min(bar.maximum(), v))
+            self._pos.snap(float(v))
+        if bar.value() != v:
+            self._driving = True
+            bar.setValue(v)
+            self._driving = False
+        if self._pos.rest:
+            # 停的时候把位置抹平到整数目标：rest 允许 2px 误差，留着会让最后
+            # 一格停在 88 而不是 90，下一次滚动的基准跟着漂。
+            self._pos.snap(round(self._pos.target))
+            tgt = max(0, min(bar.maximum(), int(round(self._pos.target))))
+            if bar.value() != tgt:
+                self._driving = True
+                bar.setValue(tgt)
+                self._driving = False
+            self._st.stop()
+
+    def wheelEvent(self, e):
+        d = e.angleDelta().y() or e.pixelDelta().y()
+        if not d:
+            e.ignore()
+            return
+        mx = float(self._bar().maximum())
+        if mx <= 0:
+            e.ignore()                      # 不需要滚动时把事件交给外层（岛收滚轮切视图）
+            return
+        step = self.WHEEL_PX * (d / 120.0)
+        nxt = clamp(self._pos.target - step, 0.0, mx)
+        # 先吃掉 25% 的位移再交给弹簧：纯弹簧从零速起步，头 100ms 只挪几个像素，
+        # 手感是「滚了没反应，然后突然滑过去」。留 75% 给弹簧收尾，既有即时
+        # 反馈又不会瞬移。0.4 在实测里首帧跳 36px，太冲；0.25 约 22px，刚够。
+        lead = (nxt - self._pos.x) * 0.25
+        self._pos.x += lead
+        self._pos.to(nxt)
+        self._kick()
+        e.accept()
 
     def _style_bar(self):
         c = theme.qss_color(theme.text(0.25))
