@@ -61,18 +61,18 @@
 - G3 Agent Hub / Provider 插件化深化 —— **通过（2026-12-08，merge `1f17176`，分支已删）**。契约：`BaseProvider` manifest（id/name/label/can_open/token_source）+ `events`/`is_running` 行为 hook，页面经 `service.provider_meta()` 间接取（不 import providers）；watch 只编排不分支；`CursorProvider` 双布局（新版 `conversation-search.db` 清单 + `~/.cursor/projects` 正文 JSONL，turn 语义来自正文 `turn_ended` 行；旧版 `workspaceStorage` key 发现式保留），真机对拍完成；`agent.enabled` 默认补 cursor（CONFIG_VERSION 5 迁移）；Agent 页筛选胶囊四枚（写死三元组漏加第四枚的教训：**新 Provider 进 manifest 后页面胶囊那一行仍要跟**）；守望事件落 crash 日志。信任模型首期只内置（用户拍板）。全套 **678/678**（providers 92 / page 77）。用户真机确认：胶囊 / 列表 / 收起态「说完了」气泡。任务文档：`docs/tasks/G3.1-baseline.md`、`docs/tasks/G3.2-contract.md`（§7 真机对拍）。
 - G4 生命 × Agent 协作 —— **通过（2026-12-08，merge `718f8c5`，`feat/g4-life-agent` 分支已删）**。交付：工作节奏摘要 `AgentRhythm`（20min 窗 ≥3 轮「持续工作」一波至多一条，**按「提供方+会话」分账**——复审修正：三会话各一轮不算持续工作）；事件信封 R4（会话匿名 = 本机密钥 HMAC-SHA256 前 16 位 64-bit，密钥落 `data/agent_anon.key` 跨重启稳定——复审修正：原 sha1[:8] 32-bit 无密钥；30s 过期）；独立开关 R5 `agent_influence` + 强度滑杆 `agent_strength`（0~1，逐事件现读）；原始事件合并键带会话；`island.living.life.*` 三新键 deep-merge 免迁移。随同一线合入 G5 前段（见下）。全套 **709/709**（life_host 109 / agent_watch 14）。用户真机验收确认（含三轮反馈修正：设置页子开关随父显隐、直显气泡脸陪伴与联动退场、滑杆 setText float 污染修复）。任务文档：`docs/tasks/G4.1-baseline.md`、`docs/tasks/G4.2-rhythm.md`（§0 复审修订）。
 - G5 交互与视觉成熟 —— **通过（2026-12-08）**。G5.0 只读盘点（`docs/tasks/G5.0-inventory.md`，D1–D5 用户拍板：点击回应 / 靠近换脸 6s 节流 / 保持品牌粉 / 双脸保持独立）；T1 表情体系成文（`docs/架构/expression-matrix.md`）；T2 互动反馈（poke 点击回应全链路 + `NEAR_MOOD_GAP_S`，随 G4 线 merge `718f8c5` 在 main）；T4/T5 真机回归与验收通过（`docs/tasks/G5.1-acceptance.md`：完成门五项对照 + 拍板备案 + G6 遗留清单）。全套 **709/709**。用户真机确认（2026-12-08）。
-- G6 性能、稳定性与可维护性 —— **进行中（G6.0 T0 完成，2026-12-08）**：口径定稿 + **收起静置 3×60 s 空闲门控实测**落 `docs/tasks/G6.0-baseline.md`（单核 ~11% ≈ 总量 0.67~0.83%，与 G2.2 T5 锚点 1.14% 总量对平**无回归**；启动 3427~4048 ms；WS ~198 MB）。方法论教训：宿主窗口固定 900×720 物理，**窗口矩形 ≠ 岛状态**，状态判定用 `PrintWindow`。展开 / 交互 / 隐藏场景、进程内插桩（timer 活跃率 / paint / 唤醒归因）、blur_fps 扫描、`PetWidget` 16 ms、长稳、关闭清理待测（清单见该文档 §5）。设置页重构审读通过（`075f9cd` / `f1906ce` 在 main），可维护性首项 `tests/test_settings_page.py` 已补。
+- G6 性能、稳定性与可维护性 —— **进行中（2026-12-08，测量侧基本收口）**：`docs/tasks/G6.0-baseline.md` 全套——收起静置 ~11% 单核（≈0.7% 总量，与 T5 锚点对平）、展开静置 ~39% 单核且与 blur_fps 无关（负结果）、插桩归因（重绘树占真实 CPU 一半）、关闭清理 WM_QUIT 3→0 零残留、feishu 客户端复用已做（T2）。方法论教训：宿主窗口固定 900×720 物理，**窗口矩形 ≠ 岛状态**，状态判定用 PrintWindow 内容（收起 bbox 高 ~35px / 展开面板宽 ~666px）；PrintWindow 的 alpha 被拉平、玻璃区是噪声，量宽不量高。待办：① 脏标记跳帧拍板实施（唯一对症杠杆）、交互/隐藏手测、长稳（用户裁定延后）、启动 p95。
 - G7 发布流程：持续阶段。
 
 阶段定义与退出条件以 `docs/ROADMAP.md` 为准。
 
 ## 5. 下一步唯一建议动作
 
-**G6 进行中**（G6.0 口径 + 收起静置实测 + T1 插桩归因 + **T2 feishu 客户端复用**已完成，`docs/tasks/G6.0-baseline.md` §6，2026-12-08；全套 **724/724**）。
+**G6 进行中**（G6.0 口径 + 收起/展开静置实测 + blur_fps 扫描 + 关闭清理 + T1 插桩归因 + T2 feishu 客户端复用已完成，`docs/tasks/G6.0-baseline.md`，2026-12-08；全套 **724/724**）。
 
-优化拍板结果：**② feishu 客户端复用已做**（`_http()` 惰性共享 + stop 关闭 + 钉子测试，真机重启验证）；**① 收起静置脏标记跳帧用户拍板暂缓**——等测量收尾后单独拍板（最大收益候选：收起态 39Hz 全量重绘 → 跳过相同帧，预计 ~3-5% 单核）。
+关键测量结论：**展开态 CPU ~39% 单核且与 blur_fps 无关**（30/12 档与 60 无差，负结果）——代价在 38.6Hz 无条件全量重绘的渲染循环，不在玻璃取景；收起静置 ~11% 单核同因。关闭清理经 WM_QUIT 路径验证 3→0 进程零残留（`taskkill`/WM_CLOSE 关不掉岛已备案）。长稳（30 分钟 + 24h）用户裁定延后，配方就绪。
 
-下一步唯一动作：**继续测量清单**（`docs/tasks/G6.0-baseline.md` §5）——展开静置（光标停胶囊本体 ~940-1060×8-70 物理区间，PrintWindow 确认展开后采 60s）→ blur_fps 扫描（60/30/12，受控重启 × 每档）→ 30 分钟静置 + 24h 长稳 → 关闭清理 → 启动耗时 p95。
+下一步唯一动作：**就「§6.3-① 收起静置脏标记跳帧」择时拍板实施**（唯一对症的性能杠杆，预计收起态 ~11% → ~3-5% 单核；准绳是「动画请求非零就照画」，离屏 + 真机目检外观不变）。其余遗留：交互/隐藏场景真机手测、启动 p95 多跑、长稳夜里补跑。
 
 ## 6. 每次交接必须更新的内容
 
