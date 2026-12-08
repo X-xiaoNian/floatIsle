@@ -16,7 +16,8 @@ from unittest.mock import patch
 from floatisle.core.life import kernel
 from floatisle.core.life.kernel import BEHAVIOR_TTL_S, LifeCore
 from floatisle.core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CURIOUS,
-                                       BEHAVIOR_IDLE_VARIATION, LifeEvent,
+                                       BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST,
+                                       LifeEvent,
                                        PRIORITY_AMBIENT, PRIORITY_CONTEXT,
                                        PRIORITY_IDLE, PRIORITY_SYSTEM,
                                        Personality, PRIORITY_USER)
@@ -292,32 +293,77 @@ class DecisionTests(_Base):
             self.assertEqual(d.priority, PRIORITY_IDLE)
 
     def test_autonomous_global_gap(self):
+        """同类两次自主产出之间至少隔一个节奏窗口（G2.2 T2：按类窗口）。"""
         with _always_fire():
+            lo, hi = kernel.AUTONOMOUS_WINDOWS_S[BEHAVIOR_IDLE_VARIATION]
             d1, = self.core.on_event(_evt(source="time", kind="time.idle", intensity=None))
             self.assertEqual(d1.kind, BEHAVIOR_IDLE_VARIATION)
             self.assertEqual(self.core.on_event(_evt(source="time", kind="time.idle",
                                                      intensity=None)), [])   # 立刻再来被压
-            self.clock.advance(kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_IDLE_VARIATION] + 1.0)
+            self.clock.advance(hi + 1.0)               # 窗口上限都过了：冷却与窗口必都放行
             d2, = self.core.on_event(_evt(source="time", kind="time.idle", intensity=None))
             self.assertEqual(d2.kind, BEHAVIOR_IDLE_VARIATION)
-            self.assertGreaterEqual(d2.created_at - d1.created_at,
-                                    kernel.AUTONOMOUS_MIN_GAP_FLOOR_S)
+            self.assertGreaterEqual(d2.created_at - d1.created_at, lo)
 
     def test_no_two_autonomous_within_min_window(self):
-        """长时静默模拟：自主行为频率受同类冷却约束，绝不高频刷（规范 §9）。
+        """长时静默模拟：每类自主行为受自身节奏窗约束，绝不高频刷（规范 §5/§9）。
 
-        复核修正后的钉子：due_behaviors() 与 on_event 路径共用同类冷却
-        （600s），此前 due 路径绕过冷却只受 300s±抖动的全局间隔约束。
+        G2.2 T2 修订钉子：按类窗口替代原全局间隔；一次询问最多一个决策；
+        事件路径与询问路径共用同类冷却。
         """
-        fired_at = []
+        fired: dict = {}
+        total = 0
         for _ in range(int(10 * 3600 / 30)):               # 10 小时，每 30s 问一次
             self.clock.advance(30.0)
-            for d in self.core.due_behaviors():
-                fired_at.append(d.created_at)
-        self.assertGreater(len(fired_at), 0)               # 十小时里总会来几个
-        for a, b in zip(fired_at, fired_at[1:]):
-            self.assertGreaterEqual(
-                b - a, kernel.BEHAVIOR_COOLDOWN_S[BEHAVIOR_IDLE_VARIATION])
+            decs = self.core.due_behaviors()
+            self.assertLessEqual(len(decs), 1)             # 一次最多一个
+            for d in decs:
+                fired.setdefault(d.kind, []).append(d.created_at)
+                total += 1
+        self.assertGreater(total, 0)                       # 十小时里总会来几个
+        self.assertEqual(set(fired), set(kernel.AUTONOMOUS_WINDOWS_S))  # 三档都会出场
+        for kind, ats in fired.items():
+            lo = kernel.AUTONOMOUS_WINDOWS_S[kind][0]
+            for a, b in zip(ats, ats[1:]):
+                self.assertGreaterEqual(b - a, lo, kind)   # 同类间隔 ≥ 窗口下限
+        self.assertLessEqual(total / 10.0, 120.0)          # 合计 ≤120 次/时（好奇档上限）
+
+    def test_first_due_ask_schedules_without_firing(self):
+        """首次询问只排班不出场：启动后先自然待机一个窗口（真机矩阵第 1 条）。"""
+        with _always_fire():
+            self.assertEqual(self.core.due_behaviors(), [])
+            scheduled = dict(self.core._next_autonomous_at)
+            self.assertEqual(set(scheduled), set(kernel.AUTONOMOUS_WINDOWS_S))
+            for kind, at in scheduled.items():
+                lo, hi = kernel.AUTONOMOUS_WINDOWS_S[kind]
+                self.assertGreaterEqual(at - self.clock.t, lo, kind)
+                self.assertLessEqual(at - self.clock.t, hi, kind)
+
+    def test_each_tier_fires_within_window(self):
+        """三档自主行为都在自己的窗口（+询问粒度容差）内首次出场，不互相饿死。"""
+        with _always_fire():
+            self.assertEqual(self.core.due_behaviors(), [])    # 首问只排班
+            seen: dict = {}
+            t0 = self.clock.t
+            for _ in range(200):                               # 最多 100 分钟
+                self.clock.advance(30.0)
+                for d in self.core.due_behaviors():
+                    seen.setdefault(d.kind, d.created_at - t0)
+                if len(seen) == len(kernel.AUTONOMOUS_WINDOWS_S):
+                    break
+            self.assertEqual(len(seen), len(kernel.AUTONOMOUS_WINDOWS_S))
+            for kind, at in seen.items():
+                lo, hi = kernel.AUTONOMOUS_WINDOWS_S[kind]
+                self.assertGreaterEqual(at, lo - 30.0, kind)   # 询问粒度 30s 容差
+                self.assertLessEqual(at, hi + 90.0, kind)      # 每轮至多让位给两个欠账类
+
+    def test_due_respects_same_kind_cooldown_after_event(self):
+        """事件路径刚出过 curious，询问路径的同类冷却照旧压住（两类门取与）。"""
+        with _always_fire():
+            self.assertEqual(self.core.due_behaviors(), [])    # 先排班
+            self.core.on_event(_evt(source="agent", kind="agent.turn"))
+            self.clock.advance(1.0)
+            self.assertEqual(self.core.due_behaviors(), [])    # curious 冷却 30s 内不出
 
     def test_seed_reproducibility(self):
         """同种子 + 同事件序列 + 同时间步 → 逐字段相同的决策序列（规范 §9）。"""
@@ -431,8 +477,9 @@ class MatrixTests(_Base):
                     kinds.add(d.kind)
                 for d in self.core.due_behaviors():
                     kinds.add(d.kind)
-        self.assertTrue(kinds <= {BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_IDLE_VARIATION},
-                        f"出现了预期外的行为：{kinds}")
+        self.assertTrue(kinds <= {BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_IDLE_VARIATION,
+                                  BEHAVIOR_CURIOUS, BEHAVIOR_REST},
+                        f"出现了预期外的行为：{kinds}")   # G2.2 T2：自主好奇/放松也属预期
         for v in (self.core.emotions.valence, self.core.emotions.arousal,
                   self.core.emotions.comfort):
             self.assertGreaterEqual(v, -1.0)

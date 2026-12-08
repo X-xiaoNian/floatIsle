@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                30 个 unittest 文件，602 个用例
+├─ tests\                31 个 unittest 文件，643 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -182,7 +182,7 @@ D:\wisland-src\
 
 | 模块 | 职责 |
 | --- | --- |
-| `ui/theme.py` | `class G`（Segoe Fluent Icons 码位）、5 套配色 `PALETTES` + `THEME_NAMES`、字体 `ui_font` / `icon_font`、取色 API（`text` / `text2` / `text3` / `card` / `track` / `fill` / `accent` / `on_color` / `on_fg` / `qss_color` / `menu_qss`）、`KIND_COLORS` |
+| `ui/theme.py` | `class G`（Segoe Fluent Icons 码位）、8 套配色 `PALETTES` + 10 项 `THEME_NAMES`（含 auto/custom）、字体 `ui_font` / `icon_font`、取色 API（`text` / `text2` / `text3` / `card` / `track` / `fill` / `accent` / `on_color` / `on_fg` / `qss_color` / `menu_qss`）、`KIND_COLORS` |
 | `ui/widgets.py` | 全部自绘控件：`Hoverable IconButton PillButton Label Slider Tile Segmented Sparkline Card ScrollArea LineEdit TextEdit` + `hbox/vbox/rounded_pixmap/glyph_pixmap/fmt_bytes/fmt_time` |
 | `ui/island.py` | 主窗口：贴边与吸附、弹簧动画、`Backdrop` 组装、拖拽、命中测试、`paintEvent`、热键、页面栈、`locks` |
 | `ui/nav.py` | 展开态左侧导航栏（图标 + 徽标 + 长按拖动） |
@@ -288,6 +288,7 @@ D:\wisland-src\
 | `EDGE_MARGIN` | `ui/island.py:41` | 6 | 贴边留白 |
 | `H_IDLE` / `H_MEDIA` / `H_ACT` / `H_SUB` / `W_TEXT` | `ui/compact.py:18-23` | 34 / 36 / 40 / 60 / 640 | 收起态四种高度 / 文本展开宽度 |
 | `SUB_HOLD_S` | `ui/compact.py:22` | 7.0 | 字幕结束后多久回原视图 |
+| `LEADS_NOTICE_S` / `LEADS_NOTICE_MEDIA_S` / `LEADS_REVEAL_S` / `ACTIVITY_ANIM_S` | `ui/compact.py` | 0.20 / 0.50 / 0.30 / 0.8 | Life Leads 察觉期（轻视图 / 播放条来源） / 拉出滑入 / 静态气泡入场帧预算（G2.2 T3） |
 | `ICON_W` / `GAP` / `LONG_PRESS_MS` | `ui/nav.py:21-23` | 34.0 / 16.0 / 380 | 导航图标宽 / 间距 / 长按拖动阈值 |
 | `DOWN` / `HALFTONE` | `ui/glass.py:18` / `:39` | 12 / 4 | 模糊降采样级别 / 半调采样步长 |
 | `CTRL_W` | `ui/pages/settings.py:109` | 240 | 设置页右侧控件统一宽度 |
@@ -309,7 +310,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**602 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_life_host` 64 / `test_weather_geo` 44 / `test_life_kernel` 41 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36 秒。
+当前基线：**643 个用例全过**（`test_agent_page` 70 / `test_agent_providers` 64 / `test_life_host` 84 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
 
 测试五条纪律：
 
@@ -339,7 +340,7 @@ cd D:\wisland-src
 | `tests/test_codex_process.py` | 2 | `services/usage.py` 里解析 codex 进程命令行 |
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
 | `tests/test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村 / 山）、Photon 摊平与 503 降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、查询缓存、页面候选面板回归、候选面板底色跟随主题（四套色板实测像素）、`add_place` 判重、`relocate()` 覆写坐标 |
-| `tests/test_life_host.py` | 64 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（CompactView 借形象视图演完即还、滚轮转走不拉回、最短借时） |
+| `tests/test_life_host.py` | 84 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（CompactView 借形象视图演完即还、滚轮转走不拉回、最短借时）；G2.2 T1 情绪调制（候选池分布 / 时长调制与夹紧 / 固定种子可复现 / 无快照回退 G2 映射 / 候选全在 flash 白名单）、T4 A1 人格默认与传参覆盖、系统提醒交互感池与吞噬情绪池分档、eager/down 入池 |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。
 

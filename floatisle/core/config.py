@@ -57,6 +57,7 @@ DEFAULTS: dict = {
             },
             "life": {               # 生命感（docs/架构/life-core.md，G2 表现适配）
                 "enabled": False,   # 通知/邮件/切歌等事件喂本地内核，偶尔眨眼好奇打哈欠
+                "reduce_motion": False,  # 减少动态（G2.2 T3）：消息直显不播 Life Leads 动画
             },
         },
     },

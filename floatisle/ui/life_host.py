@@ -20,8 +20,9 @@
   是 mailcheck 转发出去的同一件事，LifeHost 在那边跳过，防止同一封邮件双喂。
 
 本模块四段：事件转换纯函数（evt_* / media_key）→ 合并窗 RecentGate →
-行为→表现映射（BEHAVIOR_FACES / pick_idle_mood / apply_decision）→
-宿主外壳 LifeHost（接信号、喂内核、30s 问一次自主行为、把决策演出来）。
+行为→表现映射（BEHAVIOR_FACES / 情绪调制 expression_for / apply_decision，
+G2.2 T1 起表情与时长按内核快照调制）→ 宿主外壳 LifeHost（接信号、喂内核、
+30s 问一次自主行为、把决策演出来）。
 """
 from __future__ import annotations
 
@@ -35,9 +36,10 @@ from ..core.config import cfg
 from ..core.life.kernel import LifeCore
 from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                 BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
-                                BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, SOURCE_AGENT,
-                                SOURCE_ENVIRONMENT, SOURCE_MEDIA, SOURCE_SYSTEM,
-                                SOURCE_USER, BehaviorDecision, LifeEvent)
+                                BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, PRIORITY_IDLE,
+                                PRIORITY_SYSTEM, SOURCE_AGENT, SOURCE_ENVIRONMENT,
+                                SOURCE_MEDIA, SOURCE_SYSTEM, SOURCE_USER,
+                                BehaviorDecision, LifeEvent, LifeSnapshot, Personality)
 
 # ------------------------------------------------ 事件类型（稳定命名，"来源.名词"，规范 §3.1）
 KIND_NOTIFY = "notify.arrived"          # 系统通知到达
@@ -205,9 +207,11 @@ class RecentGate:
         return True
 
 
-# ------------------------------------------------ 行为 → 表现（规范 §7；本提交 T2）
-# 映射表只挑现有表情池里的稳态表情；yawn 在 REST_MOODS 白名单里，flash() 认。
+# ------------------------------------------------ 行为 → 表现（规范 §7；G2.2 T1 起情绪调制）
+# 映射表只挑现有表情池里的稳态表情；yawn/stretch 在 REST_MOODS 白名单里，flash() 认。
 # Living 侧只保留 celebrate→bump 一条映射（规范 §7.2：不把行为都映射成窗口变形）。
+# G2.2 T1：BEHAVIOR_FACES 退化为「中性情绪的基准时长 + 快照缺失时的兜底」；
+# 实际表情由 mood_candidates / expression_for 按情绪快照调制（见下）。
 BEHAVIOR_FACES = {
     BEHAVIOR_ACKNOWLEDGE: ("wink", 1.2),      # 轻量回应：眨个眼
     BEHAVIOR_CURIOUS: ("curious", 1.6),       # 表达关注：探头看
@@ -231,6 +235,8 @@ def pick_idle_mood(face, rng: random.Random | None = None) -> str:
 
     rng 可注入（LifeHost 传自己的随机源）；face 只要长得像 PetFace
     （有 MOODS / flash_mood / mood 属性），测试用替身即可。
+    G2.2 T1：有内核快照时走 expression_for 的加权池，本函数退化为
+    「无快照时的兜底」。
     """
     r = rng if rng is not None else random
     current = str(getattr(face, "flash_mood", "") or getattr(face, "mood", "") or "")
@@ -238,8 +244,183 @@ def pick_idle_mood(face, rng: random.Random | None = None) -> str:
     return r.choice(pool) if pool else "wink"
 
 
+def _face_moods(face) -> tuple:
+    """PetFace 的可闪表情池（测试替身没有 MOODS 属性时为空元组）。"""
+    return tuple(getattr(face, "MOODS", ()) or ())
+
+
+def _face_current(face) -> str:
+    """当前瞬态/常态表情：IDLE_VARIATION 抽选要避开它（不与上次重复）。"""
+    return str(getattr(face, "flash_mood", "") or getattr(face, "mood", "") or "")
+
+
+# ------------------------------------------------ 情绪调制（G2.2 T1：情绪-表现映射矩阵）
+# 原则（G2.2 规范 §4）：情绪只推候选权重与时长，不引入白名单外的表情、
+# 不逐帧重抽（每次决策只抽一次）、不接管用户交互/吞噬等高优先级路径
+# （那些仍走 react() / FLASH_MOODS，后到者赢）。基准表情在中性情绪下恒占
+# 主导（≈0.5 起步）：情绪是「同一件事在不同心情下的不同表达」，不是换剧本。
+
+_IDLE_UPBEAT = frozenset({"happy", "love", "star", "laugh", "excited",
+                          "playful", "smug", "wink"})
+_IDLE_CALM = frozenset({"sleep", "bored", "squint", "content", "relieved",
+                        "shy", "bashful"})
+_IDLE_TENSE = frozenset({"confused", "pout", "cry", "angry", "pleading", "dizzy",
+                         "down"})
+_IDLE_IMPISH = frozenset({"playful", "smug", "wink"})   # 顽皮人格把待机往调皮推
+
+
+def mood_candidates(kind: str, snap: LifeSnapshot,
+                    priority: int = PRIORITY_IDLE) -> list[tuple[str, float]]:
+    """行为 × 情绪快照 × 优先级 → 候选表情权重表（纯函数，可离线穷举）。
+
+    valence+ → 开心系；arousal+ → 活跃系、− → 安静系；comfort− → 谨慎系；
+    人格四维小幅加权（curiosity 推 curious、playfulness 推 playful、
+    sociability 推回应系）。全部候选都在 PetFace 可闪白名单（MOODS ∪
+    REST_MOODS）内，flash() 全都认。
+
+    G2.2 真机反馈（2026-12-08）：系统级提醒（PRIORITY_SYSTEM，通知/邮件/
+    股票）走「交互感」池——探头看你、眼睛亮、来劲，不再套害羞/嘟嘴这类
+    情绪脸；精确匹配 PRIORITY_SYSTEM，吞噬（PRIORITY_USER）保持情绪池。
+    """
+    v = max(-1.0, min(1.0, float(snap.valence)))
+    a = max(-1.0, min(1.0, float(snap.arousal)))
+    c = max(-1.0, min(1.0, float(snap.comfort)))
+    p = snap.personality
+    pos_v, neg_v = max(0.0, v), max(0.0, -v)
+    hi_a, lo_a = max(0.0, a), max(0.0, -a)
+    hi_c, lo_c = max(0.0, c), max(0.0, -c)
+    if kind == BEHAVIOR_ACKNOWLEDGE:
+        if priority == PRIORITY_SYSTEM:
+            return [("curious", 0.30 + 0.12 * p.curiosity + 0.08 * hi_a),
+                    ("star", 0.22 + 0.14 * pos_v),
+                    ("happy", 0.15 + 0.12 * pos_v),
+                    ("playful", 0.12 + 0.12 * p.playfulness),
+                    ("wink", 0.12 + 0.08 * p.sociability),
+                    ("love", 0.09 + 0.10 * pos_v * p.sociability)]
+        return [("wink", 0.50 + 0.10 * p.sociability),
+                ("happy", 0.06 + 0.22 * pos_v),
+                ("love", 0.04 + 0.12 * pos_v * p.sociability),
+                ("star", 0.05 + 0.12 * hi_a),
+                ("shy", 0.05 + 0.15 * lo_c),
+                ("relieved", 0.04 + 0.12 * hi_c),
+                # 效价门：明显愉悦（v ≥ 0.6）时嘟嘴整体剔除——开心的时候不闹别扭
+                ("pout", (0.03 + 0.10 * neg_v) if v < 0.6 else 0.0)]
+    if kind == BEHAVIOR_CURIOUS:
+        return [("curious", 0.50 + 0.18 * p.curiosity + 0.10 * hi_a),
+                ("star", 0.08 + 0.14 * hi_a + 0.06 * p.curiosity),
+                ("confused", 0.05 + 0.14 * lo_c),
+                ("playful", 0.04 + 0.12 * p.playfulness),
+                ("eager", 0.10 + 0.08 * p.curiosity + 0.06 * pos_v),
+                ("squint", 0.04 + 0.08 * lo_a),
+                ("shy", 0.03 + 0.08 * lo_c)]
+    if kind == BEHAVIOR_CELEBRATE:
+        return [("excited", 0.40 + 0.18 * hi_a),
+                ("laugh", 0.10 + 0.22 * pos_v),
+                ("star", 0.10 + 0.16 * pos_v + 0.06 * hi_a),
+                ("love", 0.08 + 0.14 * pos_v * p.sociability),
+                ("playful", 0.06 + 0.14 * p.playfulness),
+                ("happy", 0.06 + 0.10 * pos_v)]
+    if kind == BEHAVIOR_COMFORT:
+        # 「down」是低舒适时的短暂失落（规范 §4.3：不自动演成强烈负面表情）
+        return [("content", 0.50 + 0.16 * hi_c),
+                ("relieved", 0.10 + 0.16 * hi_c + 0.06 * pos_v),
+                ("happy", 0.08 + 0.10 * pos_v),
+                ("wink", 0.06 + 0.08 * p.sociability),
+                ("down", 0.05 + 0.12 * lo_c),
+                ("shy", 0.04 + 0.10 * lo_c),
+                ("sleep", 0.03 + 0.10 * lo_a)]
+    if kind == BEHAVIOR_REST:
+        return [("yawn", 0.45 + 0.20 * lo_a),
+                ("sleep", 0.15 + 0.18 * lo_a),
+                ("stretch", 0.12 + 0.12 * lo_a + 0.06 * p.calmness),
+                ("content", 0.08 + 0.12 * hi_c),
+                ("bored", 0.04 + 0.10 * neg_v * lo_a)]
+    return []                       # 未知行为：无候选 → expression_for 走兜底
+
+
+def _weighted_pick(pairs: list[tuple[str, float]], rng) -> str:
+    """按权重挑一个；权重全非正时返回空串（调用方兜底）。"""
+    total = sum(w for _, w in pairs if w > 0.0)
+    if total <= 0.0:
+        return ""
+    x = rng.random() * total
+    for mood, w in pairs:
+        if w <= 0.0:
+            continue
+        x -= w
+        if x < 0.0:
+            return mood
+    return pairs[-1][0]
+
+
+def modulated_duration(kind: str, snap: LifeSnapshot, intensity: float = 0.5) -> float:
+    """瞬态表情时长：兴奋更轻快（短）、低唤醒与平静人格更绵长、强度略拉长。
+
+    中性快照（arousal=0, calmness=0.5, intensity=0.5）恰好回到基准时长；
+    结果夹在 [0.6, 3.2] 秒。
+    """
+    if kind == BEHAVIOR_IDLE_VARIATION:
+        base = IDLE_FACE_S
+    else:
+        base = BEHAVIOR_FACES.get(kind, ("", IDLE_FACE_S))[1]
+    a = max(-1.0, min(1.0, float(snap.arousal)))
+    k = ((1.0 - 0.22 * max(0.0, a) + 0.16 * max(0.0, -a))
+         * (1.0 + 0.24 * (float(snap.personality.calmness) - 0.5))
+         * (0.90 + 0.20 * max(0.0, min(1.0, float(intensity)))))
+    return round(min(3.2, max(0.6, base * k)), 2)
+
+
+def expression_for(dec: BehaviorDecision, snap: LifeSnapshot | None, rng=None,
+                   moods: tuple = (), current_mood: str = "") -> tuple[str, float]:
+    """情绪适配层主入口（G2.2 T1）：决策 × 内核快照 → (表情, 时长)。
+
+    - 固定种子 + 相同输入 ⇒ 相同输出（rng 注入；同一次决策只抽选一次）；
+    - 快照缺失（snap=None）回退 G2 固定映射，行为与 G2 完全一致；
+    - IDLE_VARIATION 需要 moods（PetFace.MOODS）并避开 current_mood；
+    - 快照字段异常（理论上内核已夹紧）也安全回退，不让表现路径抛异常。
+    """
+    r = rng if rng is not None else random
+    try:
+        if snap is None:
+            if dec.kind == BEHAVIOR_IDLE_VARIATION:
+                return "", IDLE_FACE_S
+            return BEHAVIOR_FACES.get(dec.kind, ("", IDLE_FACE_S))
+        if dec.kind == BEHAVIOR_IDLE_VARIATION:
+            pairs = []
+            for m in moods:
+                if m == current_mood:
+                    continue
+                w = 1.0
+                if m in _IDLE_UPBEAT:
+                    w += 1.2 * max(0.0, float(snap.valence)) \
+                        + 0.6 * max(0.0, float(snap.arousal))
+                if m in _IDLE_CALM:
+                    w += 1.0 * max(0.0, -float(snap.arousal)) \
+                        + 0.6 * max(0.0, float(snap.comfort))
+                if m in _IDLE_TENSE:
+                    w += 0.9 * max(0.0, -float(snap.comfort))
+                if m in _IDLE_IMPISH:
+                    w += 0.9 * float(getattr(snap.personality, "playfulness", 0.5))
+                pairs.append((m, w))
+            mood = _weighted_pick(pairs, r)
+            if not mood:
+                return "wink", IDLE_FACE_S
+            return mood, modulated_duration(dec.kind, snap)
+        mood = _weighted_pick(mood_candidates(dec.kind, snap, int(dec.priority)), r)
+        if not mood:
+            base, _d = BEHAVIOR_FACES.get(dec.kind, ("", IDLE_FACE_S))
+            return (base, IDLE_FACE_S) if base else ("", IDLE_FACE_S)
+        return mood, modulated_duration(dec.kind, snap, float(dec.intensity))
+    except Exception:                                # noqa: BLE001 — 异常快照回退 G2 映射
+        if dec.kind == BEHAVIOR_IDLE_VARIATION:
+            return "", IDLE_FACE_S
+        return BEHAVIOR_FACES.get(dec.kind, ("", IDLE_FACE_S))
+
+
 def apply_decision(dec: BehaviorDecision, face=None, living=None,
-                   allow_face: bool = True, rng: random.Random | None = None) -> bool:
+                   allow_face: bool = True, rng: random.Random | None = None,
+                   snap: LifeSnapshot | None = None, moods: tuple = (),
+                   current_mood: str = "") -> bool:
     """把一个决策演出来，返回是否真的动了表现。
 
     拒绝与隔离（规范 §7.3 / §8）：
@@ -247,6 +428,8 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
       （岛体动画不依赖形象可见）；
     - living 与 face 各自独立 try：任一适配器抛异常只让「自己这一半」落空，
       另一半照常执行——单适配器失效不影响另一适配器（规范 §8）。
+    - G2.2 T1：传 snap（内核快照）时表情与时长按情绪调制（expression_for）；
+      不传或快照异常保持 G2 固定映射，行为不变。
     """
     acted = False
     if dec.kind == BEHAVIOR_CELEBRATE and living is not None:
@@ -257,17 +440,22 @@ def apply_decision(dec: BehaviorDecision, face=None, living=None,
             _diag_side("living", exc)
     if allow_face and face is not None:
         try:
-            if dec.kind == BEHAVIOR_IDLE_VARIATION:
-                face.flash(pick_idle_mood(face, rng), IDLE_FACE_S)
+            mood, dur = expression_for(dec, snap, rng, moods, current_mood)
+            if dec.kind == BEHAVIOR_IDLE_VARIATION and not mood:
+                mood, dur = pick_idle_mood(face, rng), IDLE_FACE_S
+            if mood:
+                face.flash(mood, dur)
                 acted = True
-            else:
-                mapping = BEHAVIOR_FACES.get(dec.kind)
-                if mapping is not None:
-                    face.flash(mapping[0], mapping[1])
-                    acted = True
         except Exception as exc:                     # noqa: BLE001 — 表情失败不影响岛体
             _diag_side("face", exc)
     return acted
+
+
+# A1 元气可爱型初始倾向（life-expression.md §4.2）：中等主动性——有明显自主
+# 表达，也有足够安静时段。人格影响倾向与概率，不直接指定情绪或表情；内核
+# 默认（全 0.5）保持不动，宿主构造处覆盖，后续校准只改这里。
+A1_PERSONALITY = Personality(sociability=0.75, curiosity=0.80,
+                             calmness=0.45, playfulness=0.70)
 
 
 class LifeHost(QtCore.QObject):
@@ -284,15 +472,18 @@ class LifeHost(QtCore.QObject):
     """
 
     def __init__(self, living=None, face=None, home_face=None, island=None,
-                 clock=time.monotonic, seed=None, parent=None):
+                 clock=time.monotonic, seed=None, personality=None, parent=None):
         super().__init__(parent)
         self._living = living
         self._face = face
         self._home_face = home_face
         self._island = island
         self._clock = clock
-        self._core = LifeCore(clock=clock, seed=seed)
-        self._rng = random.Random()          # 只挑待机表情，不进内核决策路径
+        # A1 人格（G2.2 T4）：不传参时用 A1 初始倾向；显式传 Personality() 可回到中性
+        self._core = LifeCore(clock=clock, seed=seed,
+                              personality=personality if personality is not None
+                              else A1_PERSONALITY)
+        self._rng = random.Random(seed)      # 表情抽选随机源（与内核同种子 ⇒ 全链可复现）
         self._gate = RecentGate()
         self._seq = 0
         self._track_key: tuple[str, str] | None = None   # 上一首在播曲目
@@ -447,7 +638,8 @@ class LifeHost(QtCore.QObject):
         self._note_errors()
 
     def _tick(self):
-        """30s 一问「该不该来个自主行为」。真决策节奏由内核自己的门控制。"""
+        """30s 一问「该不该来个自主行为」。真决策节奏由内核自己的门控制
+        （按类节奏窗 + 同类冷却 + 人格概率门 + 用户抢占，G2.2 T2）。"""
         if not self.enabled():
             return
         try:
@@ -460,18 +652,31 @@ class LifeHost(QtCore.QObject):
         self._note_errors()
 
     def _act(self, dec: BehaviorDecision):
-        """把决策演到两处形象；细边（全屏压条）时只保留 celebrate 的鼓起。"""
+        """把决策演到两处形象；细边（全屏压条）时只保留 celebrate 的鼓起。
+
+        G2.2 T1：每次决策拍一次内核快照，两张脸共用同一情绪背景（同一件事
+        不该在两处演成两种心情）；快照失败回退 G2 固定映射，不拖表现。
+        """
         allow = True
         if self._living is not None:
             try:
                 allow = not self._living.wants_strip()
             except Exception:                        # noqa: BLE001
                 allow = True
+        try:
+            snap = self._core.snapshot()
+        except Exception:                            # noqa: BLE001 — 快照失败不拖表现
+            snap = None
         acted = apply_decision(dec, face=self._face, living=self._living,
-                               allow_face=allow, rng=self._rng)
+                               allow_face=allow, rng=self._rng, snap=snap,
+                               moods=_face_moods(self._face),
+                               current_mood=_face_current(self._face))
         if allow and self._home_face is not None:
             apply_decision(dec, face=self._home_face, allow_face=True,
-                           rng=self._rng)            # 不传 living：celebrate 不双鼓
+                           rng=self._rng, snap=snap,
+                           moods=_face_moods(self._home_face),
+                           current_mood=_face_current(self._home_face))
+                       # 不传 living：celebrate 不双鼓
         if allow and acted:
             self._peek(flash_duration(dec) + PEEK_TAIL_S)
 

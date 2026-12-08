@@ -23,6 +23,14 @@ H_SUB = 60          # 实时字幕：上源语言、下译文两行
 SUB_HOLD_S = 7.0    # 最后一句字幕之后保留多久再回到原来的视图
 W_TEXT = 640        # 显示歌词 / 实时字幕时的胶囊宽度（约为普通收起态的 3 倍）
 
+# Life Leads（G2.2 T3，规范 §6.2）：消息到达先让生命察觉（脸先演一小段），
+# 再把气泡从脸旁拉出来。察觉 120–220ms、拉出 220–420ms、全程 ≤0.5–0.8s。
+LEADS_NOTICE_S = 0.20    # 察觉期（时钟等轻视图）：胶囊保持原视图，脸在演
+LEADS_NOTICE_MEDIA_S = 0.50  # 察觉期（播放条/满横条来源）：真机反馈形变吃掉察觉，
+                         # 加长让「收条探头」看得见（规范允许真机校准上调）
+LEADS_REVEAL_S = 0.30    # 拉出期：标题/副标题从小脸旁滑入的时长
+ACTIVITY_ANIM_S = 0.8    # 静态气泡（无脸）的入场动画预算；过后释放帧请求
+
 # 吸入结果（拖进来的东西被吞掉之后，结果直接摊在岛上）
 H_RES = 60          # 和字幕同高：上面一行原文、下面一行结果，右侧一排工具按钮
 RES_HOLD_S = 14.0   # 结果自己停留多久；点关闭或再吞一次会提前结束
@@ -49,12 +57,13 @@ class PetFace:
     鼠标靠近时随机换一种表情（不与上次重复）：
       原有：开心 · 眨眼 · 爱心 · 星星眼 · 害羞 · 嘟嘴 · 眯眼
       日常组与互动组：由 MOOD_SETS 分组管理，统一参与随机轮换
+      G2.2 T4 补缺：期待（眼巴巴望上来）· 失落（眼神垂下）
     s 为缩放（灵动岛上 1.0，主页上更大）。"""
 
     BASE_MOODS = ("happy", "wink", "love", "star", "shy", "pout", "squint")
     MOOD_SETS = {
-        "daily": ("curious", "cry", "laugh", "angry", "confused", "relieved", "moved", "smug"),
-        "interactive": ("sleep", "dizzy", "playful", "bashful", "excited", "bored", "pleading", "content"),
+        "daily": ("curious", "cry", "laugh", "angry", "confused", "relieved", "moved", "smug", "down"),
+        "interactive": ("sleep", "dizzy", "playful", "bashful", "excited", "bored", "pleading", "content", "eager"),
     }
     # 原有表情与两组新增表情共同参与随机轮换。
     MOODS = [*BASE_MOODS, *MOOD_SETS["daily"], *MOOD_SETS["interactive"]]
@@ -155,6 +164,10 @@ class PetFace:
             tx, ty = tx * 0.2, 0.82
         elif m == "confused":
             tx, ty = tx * 0.45 + 0.18, -0.12
+        elif m == "eager":
+            tx, ty = tx * 0.2, -0.55              # 期待：眼巴巴望向上方
+        elif m == "down":
+            tx, ty = tx * 0.3 - 0.15, 0.6         # 失落：眼神垂下、微微避开
         elif m == "devour":
             tx, ty = tx * 0.25, -0.45         # 眼睛往上让位，把下半张脸留给嘴
         elif m == "chew":
@@ -173,15 +186,16 @@ class PetFace:
                     "relieved": 1, "content": 1, "wink": 1, "playful": 1,
                     "stretch": 1,
                     "devour": 0.22, "chew": 0.18}.get(m, 0))
-        self.tired.to({"sleep": 1.0, "bored": 0.62, "yawn": 0.85}.get(
+        self.tired.to({"sleep": 1.0, "bored": 0.62, "yawn": 0.85, "down": 0.45}.get(
             m, 0.55 if (now - self.last_attention > 60 and m == "default") else 0.0))
         self.wide.to({"star": 0.3, "surprise": 0.35, "curious": 0.18,
                       "excited": 0.58, "pleading": 0.24, "yawn": 0.25,
+                      "eager": 0.26,
                       "devour": 0.55, "chew": 0.3, "spit": 0.3}.get(m, 0.0))
         self.morph.to(1.0 if m in ("love", "squint", "pout", "dizzy", "spit") else 0.0)
         self.blush.to({"shy": 1.0, "bashful": 1.0, "love": 0.8, "happy": 0.5,
                        "laugh": 0.6, "wink": 0.5, "moved": 0.72,
-                       "pleading": 0.62, "relieved": 0.25}.get(m, 0.0))
+                       "pleading": 0.62, "relieved": 0.25, "eager": 0.3}.get(m, 0.0))
         for sp in (self.ex, self.ey, self.lh, self.rh, self.tired, self.wide, self.morph, self.blush):
             sp.step(dt)
         # 眨眼（特殊表情时不眨）
@@ -405,7 +419,7 @@ class PetFace:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(mc)
             p.drawPath(path)
-        elif m in ("star", "surprise", "excited"):
+        elif m in ("star", "surprise", "excited", "eager"):
             p.setPen(pen)
             p.drawEllipse(QtCore.QPointF(mx, my + 1.5 * s), 2.4 * s, 2.8 * s)
         elif m == "devour":
@@ -426,7 +440,7 @@ class PetFace:
             self._paint_stretch(p, mx, my, s, a, now, mc)
         elif m == "yawn":
             self._paint_yawn(p, mx, my, s, a, now, mc)
-        elif m in ("pout", "angry", "bored", "confused", "sleep", "cry"):
+        elif m in ("pout", "angry", "bored", "confused", "sleep", "cry", "down"):
             p.setPen(pen)
             if m == "confused":
                 path = QtGui.QPainterPath()
@@ -442,6 +456,12 @@ class PetFace:
                 path = QtGui.QPainterPath()
                 path.moveTo(mx - 3.0 * s, my - 0.5 * s)
                 path.quadTo(mx, my + 3.5 * s, mx + 3.0 * s, my - 0.5 * s)
+                p.drawPath(path)
+            elif m == "down":
+                # 失落：比 angry 温和的浅弧，配上垂下的眼皮（tired）读作蔫
+                path = QtGui.QPainterPath()
+                path.moveTo(mx - 3.0 * s, my + 1.2 * s)
+                path.quadTo(mx, my - 1.0 * s, mx + 3.0 * s, my + 1.2 * s)
                 p.drawPath(path)
             else:
                 p.drawLine(QtCore.QPointF(mx - 3 * s, my + 1.5 * s), QtCore.QPointF(mx + 3 * s, my + 1.5 * s))
@@ -619,6 +639,10 @@ class CompactView:
         # 活岛（Living Island）：运行中的 Agent 数量 + 调试角标，由 living 每次变化时推过来
         self.agent_count = 0
         self.debug_text = ""
+        # Life Leads（G2.2 T3）：气泡过期时的补一帧回调（岛注入 _kick）；
+        # 静态气泡释放帧之后，靠这个一次性 singleShot 保证过期时切回原视图有重绘
+        self.kick = None                 # callable | None，island.__init__ 注入
+        self._expiry_token = 0           # 每次 show/merge 递增，作废旧 singleShot
 
     # --- 数据 ---
     def set_media(self, m: dict):
@@ -669,11 +693,55 @@ class CompactView:
     def set_cover(self, img):
         self.cover = rounded_pixmap(img, 26, 7) if img is not None else None
 
-    def show_activity(self, act: dict, duration: float = 2.4):
+    def show_activity(self, act: dict, duration: float = 2.4, leads: bool = False):
+        """收起态消息气泡。leads=True 走 Life Leads（G2.2 T3）：先察觉（脸借视图
+        演一小段），再从脸旁拉出气泡；进行中的 leads 气泡遇到新消息走 MERGED
+        （只加计数换内容，不重播察觉）。volume/brightness 与普通直显气泡的
+        行为与 G2 之前完全一致。"""
+        now = time.monotonic()
         a = dict(act)
-        a["until"] = time.monotonic() + duration
-        a["start"] = time.monotonic()
+        prev = self.activity
+        # MERGED：同类（都无 type，即消息样式）且至少一方是 leads，才合并计数；
+        # 普通气泡保持原有「直接覆盖刷新」的行为，默认路径零变化。
+        merging = (prev is not None and now < prev.get("until", 0.0)
+                   and not prev.get("type") and not a.get("type")
+                   and (prev.get("leads") or leads))
+        if merging:
+            a["count"] = int(prev.get("count", 1)) + 1
+            a["start"] = prev.get("start", now)
+            a["leads"] = bool(prev.get("leads") or leads)
+            a["notice_until"] = prev.get("notice_until", 0.0)   # 不重播察觉
+        else:
+            a["count"] = 1
+            a["start"] = now
+            a["leads"] = bool(leads)
+            if leads:
+                # 播放条（满横条）来源的察觉期加长：形变收条本身要 ~0.4s，
+                # 太短脸还没露脸就被拉出吞掉（2026-12-08 真机反馈）
+                prev_view = self.view if self.view in self.views else "clock"
+                notice_s = LEADS_NOTICE_MEDIA_S if prev_view == "music" else LEADS_NOTICE_S
+                a["notice_until"] = now + notice_s
+                # 察觉期把形象视图借出来（原本就在 pet 视图 = noop），气泡接管后自动还
+                self.peek_pet(notice_s + LEADS_REVEAL_S + 0.3)
+            else:
+                a["notice_until"] = 0.0
+        a["until"] = now + duration
         self.activity = a
+        self._arm_expiry_kick(a["until"])
+
+    def _arm_expiry_kick(self, until: float):
+        """气泡到期补一帧（一次性 singleShot，非常驻 timer）：静态气泡释放帧之后，
+        没有它就没有下一次重绘把视图切回去。新气泡/合并会作废上一个（token）。"""
+        if self.kick is None:
+            return
+        self._expiry_token += 1
+        token = self._expiry_token
+        delay_ms = max(0, int((until - time.monotonic()) * 1000) + 60)
+        QtCore.QTimer.singleShot(delay_ms, lambda: self._expiry_fire(token))
+
+    def _expiry_fire(self, token: int):
+        if token == self._expiry_token and self.kick is not None:
+            self.kick()
 
     # --- 拖入结果（就地显示） ---
     def show_result(self, info: dict, duration: float = RES_HOLD_S):
@@ -757,7 +825,16 @@ class CompactView:
     def mode(self) -> str:
         self._peek_tick()
         now = time.monotonic()
-        if self.activity and now < self.activity["until"]:
+        act = self.activity
+        if act and now < act["until"] and now < act.get("notice_until", 0.0):
+            # Life Leads 察觉期：气泡还没拉出，先让原视图的脸演（activity 保留，
+            # 也不清 result/subtitle 状态——察觉只有 0.2s，让它们等一下）
+            m = {"music": "media", "pet": "pet"}.get(self.view, "idle")
+            if m != self._mode:
+                self._mode = m
+                self._mode_t = now
+            return m
+        if act and now < act["until"]:
             m = "activity"
         elif self.result and now < self.result["until"]:
             m = "result"              # 吞进来的结果优先于字幕：用户刚拖完，先让他看见结果
@@ -777,8 +854,19 @@ class CompactView:
         return m
 
     def busy(self) -> bool:
-        """是否需要持续动画帧。"""
-        return self.mode() in ("media", "activity", "pet", "subtitle", "result") or time.monotonic() - self._view_t < 1.4
+        """是否需要持续动画帧。
+
+        leads 气泡（有脸陪伴）与音量/亮度条全程要帧；其余静态气泡只保入场
+        动画预算（~0.8s），过后释放——过期重绘由 _arm_expiry_kick 的一次性
+        singleShot 兜底（G2.2 D3：present 稳定期不再常驻 60fps）。"""
+        act = self.activity
+        now = time.monotonic()
+        if act and now < act["until"]:
+            if act.get("leads") or act.get("type") in ("volume", "brightness"):
+                return True
+            return (now < act.get("start", 0.0) + ACTIVITY_ANIM_S
+                    or now - self._view_t < 1.4)
+        return self.mode() in ("media", "pet", "subtitle", "result") or now - self._view_t < 1.4
 
     # --- 尺寸 ---
     def size_hint(self) -> tuple[float, float]:
@@ -1229,28 +1317,39 @@ class CompactView:
         cy = r.center().y()
         t = act.get("type")
         enter = ease_out((time.monotonic() - act.get("start", 0)) / 0.35)
-        color = act.get("color")
-        # 左侧图标圆
-        d = 26
-        cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
-        if color is not None:
-            c = QtGui.QColor(color)
-            c.setAlphaF(a)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(c)
-            p.drawEllipse(cr)
-            p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+        leads = bool(act.get("leads"))
+        text_a = a
+        if leads:
+            # Life Leads：小脸站图标位（消息不盖脸的红线），标题/副标题从脸旁滑入。
+            # 脸给到接近气泡满高（真机反馈：太挤太小），与文本留足呼吸位
+            reveal_at = float(act.get("notice_until") or act.get("start") or 0.0)
+            slide = ease_out(clamp((time.monotonic() - reveal_at) / LEADS_REVEAL_S, 0.0, 1.0))
+            self.pet.paint(p, r.x() + 27, cy, 1.1, a)
+            x = r.x() + 54 + (1.0 - slide) * 12.0
+            text_a = a * (0.35 + 0.65 * slide)
         else:
-            p.setPen(theme.text(a))
-        img = act.get("icon")
-        if isinstance(img, QtGui.QPixmap):
-            p.setOpacity(a)
-            p.drawPixmap(cr.toRect(), img)
-            p.setOpacity(1)
-        else:
-            p.setFont(icon_font(13 if color is not None else 16))
-            p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
-        x = cr.right() + 10
+            color = act.get("color")
+            # 左侧图标圆
+            d = 26
+            cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
+            if color is not None:
+                c = QtGui.QColor(color)
+                c.setAlphaF(a)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(c)
+                p.drawEllipse(cr)
+                p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+            else:
+                p.setPen(theme.text(a))
+            img = act.get("icon")
+            if isinstance(img, QtGui.QPixmap):
+                p.setOpacity(a)
+                p.drawPixmap(cr.toRect(), img)
+                p.setOpacity(1)
+            else:
+                p.setFont(icon_font(13 if color is not None else 16))
+                p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
+            x = cr.right() + 10
         if t in ("volume", "brightness"):
             v = clamp(act.get("value", 0.0), 0, 1)
             bw = r.right() - 52 - x
@@ -1266,21 +1365,30 @@ class CompactView:
                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                        "静音" if act.get("muted") else f"{round(v * 100)}")
             return
+        n = int(act.get("count", 1))
         title = act.get("title", "")
         sub = act.get("sub", "")
         p.setFont(ui_font(13, W.DemiBold))
         fm = QtGui.QFontMetrics(p.font())
         tw = fm.horizontalAdvance(title)
-        avail = r.right() - 14 - x
+        right_pad = 30 if n > 1 else 14          # 右侧留出 +N 计数的位置
+        avail = r.right() - right_pad - x
         tc = act.get("title_color")
-        p.setPen(QtGui.QColor(tc) if tc else theme.text(a))
+        p.setPen(QtGui.QColor(tc) if tc else theme.text(text_a))
         p.drawText(QtCore.QRectF(x, r.y(), min(tw + 2, avail), r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    fm.elidedText(title, Qt.TextElideMode.ElideRight, int(avail)))
         if sub and tw + 10 < avail:
             p.setFont(ui_font(12))
             fm2 = QtGui.QFontMetrics(p.font())
             sc = act.get("sub_color")
-            p.setPen(QtGui.QColor(sc) if sc else theme.text2(a))
+            p.setPen(QtGui.QColor(sc) if sc else theme.text2(text_a))
             sw = avail - tw - 10
             p.drawText(QtCore.QRectF(x + tw + 10, r.y(), sw, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                        fm2.elidedText(sub, Qt.TextElideMode.ElideRight, int(sw)))
+        if n > 1:
+            # MERGED（G2.2 T3）：同一轮呈现里又到了几条，只加计数不连播
+            p.setFont(ui_font(11, W.DemiBold, num=True))
+            p.setPen(theme.text2(text_a))
+            p.drawText(QtCore.QRectF(r.right() - 30, r.y(), 24, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                       f"+{n - 1}")

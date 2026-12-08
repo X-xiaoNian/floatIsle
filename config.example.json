@@ -36,7 +36,8 @@
         "snooze_min": 10
       },
       "life": {
-        "enabled": false
+        "enabled": false,
+        "reduce_motion": false
       }
     }
   },
