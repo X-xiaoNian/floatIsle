@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**87 个 .py、约 32 532 行**。
+规模基线（统计方法见 8.2）：**87 个 .py、约 33 025 行**。
 
-按包：`ui/` 15 501（25 文件） · `services/` 9 214（23 = 顶层 18 + `agent/` 5） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 036（10） · 根 `app.py` + `__init__.py` 1 025（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 15 535（25 = 顶层 16 + `pages/` 9） · `services/` 9 666（23 = 顶层 18 + `agent/` 5，agent 子包 1 608） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 041（10 = 顶层 7 + `life/` 3） · 根 `app.py` + `__init__.py` 1 027（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                31 个 unittest 文件，677 个用例
+├─ tests\                31 个 unittest 文件，678 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -104,21 +104,21 @@ D:\wisland-src\
 
 `.gitattributes` 定了换行：`*.py` / `*.txt` 强制 `eol=lf`，`*.bat` 用 `crlf`，`*.vbs` 当二进制。**新加的脚本按这个走**，别让 `core.autocrlf` 把整文件标成改动。
 
-最大的几个文件（行数为 2026-11-30 实测，会随改动浮动）：
+最大的几个文件（行数为 2026-12-08 实测，会随改动浮动）：
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
-| `ui/pages/agent.py` | 1558 | Agent 页：会话仪表盘（KPI 概览 / 搜索与 Provider 筛选 / 会话列表 / 详情面板，页内自建 `AgentService`） |
-| `ui/island.py` | 1410 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
-| `ui/pages/tools.py` | 915 | 剪贴板页 + 翻译页（含实时字幕视图） |
-| `services/system.py` | 1077 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
-| `app.py` | 737 | 装配、菜单、热键、自启、崩溃提示 |
-| `ui/widgets.py` | 728 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit`…） |
-| `ui/compact.py` | 719 | 收起态三视图（时钟 / 形象 / 音乐）与表情 |
-| `snip/overlay.py` | 702 | 截图覆盖层与标注 |
-| `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
-| `ui/pages/home.py` | 679 | 主页 + 消息页 |
-| `ui/pages/settings.py` | 647 | 设置页（外观 / 服务 / 高级三组，`Row` 统一右对齐） |
+| `ui/pages/home.py` | 1895 | 主页 + 消息页（含 Life Leads 消息牵引的直显降级渲染） |
+| `ui/island.py` | 1862 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
+| `ui/pages/agent.py` | 1591 | Agent 页：会话仪表盘（KPI 概览 / 搜索与 Provider 筛选 / 会话列表 / 详情面板，页内自建 `AgentService`） |
+| `ui/pages/settings.py` | 1283 | 设置页（外观 / 服务 / 高级三组，`Row` 统一右对齐，含活岛效果与生命感开关） |
+| `ui/pages/tools.py` | 1239 | 剪贴板页 + 翻译页（含实时字幕视图） |
+| `services/system.py` | 1239 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
+| `ui/compact.py` | 1394 | 收起态三视图（时钟 / 形象 / 音乐）+ `PetFace` 表情 + 活动气泡与 Life Leads |
+| `snip/overlay.py` | 829 | 截图覆盖层与标注 |
+| `ui/widgets.py` | 803 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit`…） |
+| `ui/pages/info.py` | 908 | 股票页 + 天气页（含候选地点列表） |
+| `app.py` | 1018 | 装配、菜单、热键、自启、崩溃提示、G2 生命感接线 |
 
 完整模块清单（想找东西先看这张表，别猜文件名）：
 
@@ -126,7 +126,7 @@ D:\wisland-src\
 | --- | --- |
 | `core/` | `bg config crash langs life ocr plugin __init__`（`life/` 是 G1 数字生命内核子包，纯标准库） |
 | `services/` | `audio clash clipboard favicon feishu feishu_calendar lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` + `agent/` 子包（`model providers service watch`） |
-| `ui/` | `anim compact glass island life_host lookup nav shape theme widgets __init__` |
+| `ui/` | `absorb anim compact dragghost glass icons island life_host living lookup nav rest shape theme widgets __init__` |
 | `ui/pages/` | `agent base home info settings shots system tools __init__` |
 | `live/` | `asr audio download http_util models paths pipeline segment service translate __init__` |
 | `snip/` | `annotate capture filing hotkey overlay pin service __init__` |
@@ -188,7 +188,12 @@ D:\wisland-src\
 | `ui/widgets.py` | 全部自绘控件：`Hoverable IconButton PillButton Label Slider Tile Segmented Sparkline Card ScrollArea LineEdit TextEdit` + `hbox/vbox/rounded_pixmap/glyph_pixmap/fmt_bytes/fmt_time` |
 | `ui/island.py` | 主窗口：贴边与吸附、弹簧动画、`Backdrop` 组装、拖拽、命中测试、`paintEvent`、热键、页面栈、`locks` |
 | `ui/nav.py` | 展开态左侧导航栏（图标 + 徽标 + 长按拖动） |
-| `ui/compact.py` | 收起态三视图（`clock` / `pet` / `music`）+ `PetFace` 表情 |
+| `ui/living.py` | Living Island 状态机：**唯一**允许判断前台窗口、唯一持有活岛状态（尺寸倍数 / 形变 / 染色 / 细边），`context_changed` 信号给生命感与收起态脉搏 |
+| `ui/rest.py` | 休息教练 `RestCoach`（ctx.rest）：GetLastInputInfo 量输入空闲，连续工作过久用气泡 + 表情提醒 |
+| `ui/absorb.py` | 可吞噬：文本→翻译 / 图片→识别+翻译 / 程序→启动器的落点映射（拖动走 dragghost，不走 OLE） |
+| `ui/dragghost.py` | 拖拽幽灵：分层窗口上 OLE 不可靠，用普通鼠标事件跟手预览 |
+| `ui/icons.py` | 启动器图标统一取图（本地 / 程序 / favicon；下载落盘在 `services/favicon.py`） |
+| `ui/compact.py` | 收起态三视图（`clock` / `pet` / `music`）+ `PetFace` 表情 + 活动气泡与 Life Leads 牵引动画 |
 | `ui/glass.py` | 桌面取背景（离屏 DIB 抓屏 + 高斯模糊）、`exclude_from_capture`、`Backdrop` 节流 |
 | `ui/shape.py` | 液态外形几何：`body_path/body_points/deform/poly_path/neck_path/drip_path` |
 | `ui/anim.py` | 只有 `class Spring`（欠阻尼弹簧），所有动画都靠它 |
@@ -291,6 +296,9 @@ D:\wisland-src\
 | `H_IDLE` / `H_MEDIA` / `H_ACT` / `H_SUB` / `W_TEXT` | `ui/compact.py:18-23` | 34 / 36 / 40 / 60 / 640 | 收起态四种高度 / 文本展开宽度 |
 | `SUB_HOLD_S` | `ui/compact.py:22` | 7.0 | 字幕结束后多久回原视图 |
 | `LEADS_NOTICE_S` / `LEADS_NOTICE_MEDIA_S` / `LEADS_REVEAL_S` / `ACTIVITY_ANIM_S` | `ui/compact.py` | 0.20 / 0.50 / 0.30 / 0.8 | Life Leads 察觉期（轻视图 / 播放条来源） / 拉出滑入 / 静态气泡入场帧预算（G2.2 T3） |
+| `NEAR_MOOD_GAP_S` | `ui/compact.py` | 6.0 | 靠近换表情最短间隔（G5 T2：鼠标晃动不变脸戏法） |
+| `GATE_POKE_S` / `AGENT_EVENT_TTL_S` | `ui/life_host.py` | 15.0 / 30.0 | 戳一下合并窗（G5 T2 连点防刷屏）/ Agent 事件过期（G4 R4） |
+| `AGENT_RHYTHM_WINDOW_S` / `AGENT_RHYTHM_MIN_TURNS` | `ui/life_host.py` | 1200.0 / 3 | G4 R3：「持续工作」一波的窗口（20 分钟）/ 达标轮数 |
 | `ICON_W` / `GAP` / `LONG_PRESS_MS` | `ui/nav.py:21-23` | 34.0 / 16.0 / 380 | 导航图标宽 / 间距 / 长按拖动阈值 |
 | `DOWN` / `HALFTONE` | `ui/glass.py:18` / `:39` | 12 / 4 | 模糊降采样级别 / 半调采样步长 |
 | `CTRL_W` | `ui/pages/settings.py:109` | 240 | 设置页右侧控件统一宽度 |
@@ -312,7 +320,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**677 个用例全过**（`test_agent_page` 76 / `test_agent_providers` 92 / `test_life_host` 84 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 12 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 7 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
+当前基线：**709 个用例全过**（`test_agent_page` 77 / `test_agent_providers` 92 / `test_life_host` 109 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 11 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
 
 测试五条纪律：
 
@@ -342,7 +350,7 @@ cd D:\wisland-src
 | `tests/test_codex_process.py` | 2 | `services/usage.py` 里解析 codex 进程命令行 |
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
 | `tests/test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村 / 山）、Photon 摊平与 503 降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、查询缓存、页面候选面板回归、候选面板底色跟随主题（四套色板实测像素）、`add_place` 判重、`relocate()` 覆写坐标 |
-| `tests/test_life_host.py` | 84 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（CompactView 借形象视图演完即还、滚轮转走不拉回、最短借时）；G2.2 T1 情绪调制（候选池分布 / 时长调制与夹紧 / 固定种子可复现 / 无快照回退 G2 映射 / 候选全在 flash 白名单）、T4 A1 人格默认与传参覆盖、系统提醒交互感池与吞噬情绪池分档、eager/down 入池 |
+| `tests/test_life_host.py` | 100 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（CompactView 借形象视图演完即还、滚轮转走不拉回、最短借时、pet 视图只记时刻不借、直显气泡期间脸站图标位陪演并与气泡联动同退场）；G2.2 T1 情绪调制（候选池分布 / 时长调制与夹紧 / 固定种子可复现 / 无快照回退 G2 映射 / 候选全在 flash 白名单）、T4 A1 人格默认与传参覆盖、系统提醒交互感池与吞噬情绪池分档、eager/down 入池；G4 事件信封（session 哈希 / 过期 / notify 不外溢）+ AgentRhythm 七例 + agent_influence 开关门 |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。
 

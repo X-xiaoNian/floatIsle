@@ -161,5 +161,66 @@ class CompactPetViewTests(unittest.TestCase):
         self.assertEqual((face._t, face._m, face.blink, face.ex.x, face.ex.v), state)
 
 
+class PetPokeTests(unittest.TestCase):
+    """G5 T2（2026-12-08 拍板）：戳一下点击回应 + 靠近换表情节流。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_poke_flashes_happy_family(self):
+        face = PetFace()
+        moods = []
+        for _ in range(12):
+            face.poke()
+            self.assertIn(face.flash_mood, ("happy", "love", "star"))
+            moods.append(face.flash_mood)
+            face.flash_mood = ""               # 清掉再戳，逼下一次重新抽
+        self.assertTrue(any(m != moods[0] for m in moods), "随机池没在轮换")
+
+    def test_poke_calls_callback_once(self):
+        face = PetFace()
+        calls = []
+
+        def _cb():                             # 回调协议无参（同 on_near）
+            calls.append(1)
+
+        face.on_poke = _cb
+        face.poke()
+        self.assertEqual(len(calls), 1)        # 恰好一次
+
+    def test_poke_callback_exception_isolated(self):
+        face = PetFace()
+
+        def _boom():
+            raise RuntimeError("回调坏了")
+
+        face.on_poke = _boom
+        face.poke()                            # 不外抛；flash 照常设上
+        self.assertIn(face.flash_mood, ("happy", "love", "star"))
+
+    def test_near_repick_throttled(self):
+        """6s 内反复靠近不换脸；拨过间隔后恢复换脸（G5 T2 D2 拍板）。"""
+        face = PetFace()
+        look = QtCore.QPointF(0, 0)
+        face.update(look, False, 1.0)          # 初始：不在近旁
+        face.update(look, True, 1.0)           # 第一次靠近：换表情
+        self.assertNotEqual(face.mood, "default")
+        face.update(look, False, 1.0)          # 离开 → default
+        self.assertEqual(face.mood, "default")
+        face._last_pick -= 1.0                 # 假装刚换过 1s
+        face.update(look, True, 1.0)           # 间隔内再靠近：不换
+        self.assertEqual(face.mood, "default", "NEAR_MOOD_GAP_S 内不该再换脸")
+        face._last_pick -= 10.0                # 拨过 6s 间隔
+        face.update(look, False, 1.0)
+        face.update(look, True, 1.0)
+        self.assertNotEqual(face.mood, "default")
+
+
 if __name__ == "__main__":
     unittest.main()

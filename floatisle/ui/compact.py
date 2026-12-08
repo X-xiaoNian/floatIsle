@@ -45,6 +45,10 @@ FLASH_MOODS = ("devour", "chew", "spit")
 # 同样不进 MOODS 随机池，只由 ui/rest.py 在提醒时触发。
 REST_MOODS = ("stretch", "yawn")
 
+# G5 T2（2026-12-08 拍板）：靠近换表情的最短间隔——鼠标在岛上晃动不再
+# 每次进入都变脸（变脸戏法）；靠近喂内核的 60s 合并窗（GATE_NEAR_S）不受影响。
+NEAR_MOOD_GAP_S = 6.0
+
 # 飞书日历条（docs/feishu-calendar/README.md）在时钟视图里占的宽度：
 # 「HH:MM 标题 · 倒计时」一段，标题超长省略。（W_ 前缀=宽度；H_* 在本文件是高度）
 W_CAL = 160
@@ -81,12 +85,14 @@ class PetFace:
         self.mood = "default"
         self._last_mood = ""
         self._near = False
+        self._last_pick = 0.0            # 上次靠近换表情的时刻（NEAR_MOOD_GAP_S 节流）
         self.blink_at = time.monotonic() + 2.5
         self.last_attention = time.monotonic()
         self.surprise_until = 0.0
         self.flash_mood = ""            # 瞬态表情（吞噬 / 吐出），由活岛触发
         self.flash_until = 0.0
         self.on_near = None             # 鼠标刚靠近时的回调（生命感 LifeHost 挂它喂内核）
+        self.on_poke = None             # 被戳一下的回调（G5 T2 点击回应，LifeHost 挂它喂内核）
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
@@ -100,6 +106,18 @@ class PetFace:
         if kind == "surprise":
             self.surprise_until = time.monotonic() + 1.4
             self.wide.v += 9.0
+
+    def poke(self):
+        """被戳一下（G5 T2 点击回应）：开心系随机短闪（happy/love/star 都在
+        白名单内），到时自动回原表情；on_poke 回调喂内核「用户在互动」。
+        回调坏了只记诊断，不拖垮绘制路径（与 on_near 同款隔离）。"""
+        import random
+        self.flash(random.choice(("happy", "love", "star")), 1.2)
+        if self.on_poke is not None:
+            try:
+                self.on_poke()
+            except Exception:              # noqa: BLE001 — 回调坏不能拖垮绘制
+                crash.warn("PetFace on_poke 回调异常")
 
     def flash(self, mood: str, duration: float = 1.2):
         """瞬态表情：吞噬 / 吐出 / 困惑 / 伸懒腰用。到时自动回到原来的表情，不改变周围模式。"""
@@ -130,7 +148,9 @@ class PetFace:
         dt = min(0.05, max(0.001, now - self._t))
         self._t = now
         if near and not self._near:
-            self._pick()                       # 鼠标刚靠近：随机换表情
+            if now - self._last_pick >= NEAR_MOOD_GAP_S:
+                self._pick()                   # 鼠标刚靠近：随机换表情（有最短间隔）
+                self._last_pick = now
             if self.on_near is not None:       # 生命感：靠近也是用户在场的证据
                 try:
                     self.on_near()
@@ -727,6 +747,11 @@ class CompactView:
                 a["notice_until"] = 0.0
         a["until"] = now + duration
         self.activity = a
+        # 联动（G4 反馈 2026-12-08）：表情时刻进行中来了一条新气泡（新弹或
+        # 合并刷新），脸跟着新气泡演到最后，不在气泡中途提前退场。只延长
+        # 不缩短：表情自己的最短寿命不被更短的气泡砍掉。
+        if now < self._peek_until < a["until"]:
+            self._peek_until = a["until"]
         self._arm_expiry_kick(a["until"])
 
     def _arm_expiry_kick(self, until: float):
@@ -798,19 +823,26 @@ class CompactView:
     def peek_pet(self, dur: float = 2.5):
         """表情时刻（生命感）：正在显示时钟 / 播放条时临时借形象视图让表情被看见，
         演完自动回原视图（实时字幕同款思路：mode() 每帧检查，不加定时器）。
-        本来就在形象视图 = 表情本来就看得见，什么都不做。"""
-        if self.view == "pet":
-            return
-        self._peek_prev = self.view if self.view in self.views else "clock"
-        self._peek_until = time.monotonic() + max(0.8, dur)
-        self.set_view("pet")
+        撞上直显气泡时与气泡联动（G4 反馈 2026-12-08）：脸陪气泡演完整场、
+        一起退场，不各自计时中途消失。本来就在形象视图也记时刻（气泡会把
+        pet 视图盖成 activity，脸要靠 _peek_until 站出来陪演）；借没借看
+        _peek_prev——没借到期就不动用户自己的视图。"""
+        if self.view != "pet":
+            self._peek_prev = self.view if self.view in self.views else "clock"
+            self.set_view("pet")
+        end = time.monotonic() + max(0.8, dur)
+        act = self.activity
+        if act and end < act.get("until", 0.0):
+            end = float(act["until"])           # 联动：陪着气泡到最后
+        self._peek_until = end
 
     def _peek_tick(self):
-        """表情时刻到期回原视图；中途被滚轮转走就不拉回（尊重用户选择）。"""
+        """表情时刻到期回原视图；没借过（_peek_prev 空，用户本来就在
+        形象视图）到期只清时刻、不动视图；中途被滚轮转走就不拉回（尊重用户选择）。"""
         if self._peek_until and time.monotonic() >= self._peek_until:
             self._peek_until = 0.0
-            if self.view == "pet":
-                self.set_view(self._peek_prev or "clock")
+            if self._peek_prev and self.view == "pet":
+                self.set_view(self._peek_prev)
             self._peek_prev = ""
 
     def cycle_view(self, d: int):
@@ -864,6 +896,8 @@ class CompactView:
         if act and now < act["until"]:
             if act.get("leads") or act.get("type") in ("volume", "brightness"):
                 return True
+            if self._peek_until > now:
+                return True                # 表情陪气泡（G4 反馈修正）：脸在演，要帧
             return (now < act.get("start", 0.0) + ACTIVITY_ANIM_S
                     or now - self._view_t < 1.4)
         return self.mode() in ("media", "pet", "subtitle", "result") or now - self._view_t < 1.4
@@ -1329,27 +1363,37 @@ class CompactView:
             text_a = a * (0.35 + 0.65 * slide)
         else:
             color = act.get("color")
-            # 左侧图标圆
-            d = 26
-            cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
-            if color is not None:
-                c = QtGui.QColor(color)
-                c.setAlphaF(a)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(c)
-                p.drawEllipse(cr)
-                p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+            # G4 反馈修正（2026-12-08）：表情时刻撞上直显气泡时，脸站到图标位
+            # 陪着气泡演。原本借视图的 peek 在气泡期间被 mode() 压制成 activity，
+            # 表情根本看不见（决策 TTL 4s < 气泡 6s，气泡结束表情已过期）。
+            # 脸的站位与 leads 一致，两种气泡的陪伴观感统一；音量/亮度条
+            # 布局敏感，不参与。
+            if (t not in ("volume", "brightness")
+                    and self._peek_until > time.monotonic()):
+                self.pet.paint(p, r.x() + 27, cy, 1.1, a)
+                x = r.x() + 54
             else:
-                p.setPen(theme.text(a))
-            img = act.get("icon")
-            if isinstance(img, QtGui.QPixmap):
-                p.setOpacity(a)
-                p.drawPixmap(cr.toRect(), img)
-                p.setOpacity(1)
-            else:
-                p.setFont(icon_font(13 if color is not None else 16))
-                p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
-            x = cr.right() + 10
+                # 左侧图标圆
+                d = 26
+                cr = QtCore.QRectF(r.x() + 9, cy - d / 2, d, d)
+                if color is not None:
+                    c = QtGui.QColor(color)
+                    c.setAlphaF(a)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(c)
+                    p.drawEllipse(cr)
+                    p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+                else:
+                    p.setPen(theme.text(a))
+                img = act.get("icon")
+                if isinstance(img, QtGui.QPixmap):
+                    p.setOpacity(a)
+                    p.drawPixmap(cr.toRect(), img)
+                    p.setOpacity(1)
+                else:
+                    p.setFont(icon_font(13 if color is not None else 16))
+                    p.drawText(cr, Qt.AlignmentFlag.AlignCenter, act.get("glyph", G.BELL))
+                x = cr.right() + 10
         if t in ("volume", "brightness"):
             v = clamp(act.get("value", 0.0), 0, 1)
             bw = r.right() - 52 - x

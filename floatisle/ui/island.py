@@ -1640,6 +1640,11 @@ class Island(QtWidgets.QWidget):
             self._press = None
             self.play_pause_requested.emit()
             return
+        if self._press is not None and e.button() == Qt.MouseButton.LeftButton \
+                and not self.expanded:
+            # G5 T2 点击回应：点了收起态的形象——先开心一下（展开等待期看得见），
+            # 拖动（_press 已被 mouseMoveEvent 清掉）与右键不会走到这。
+            self.compact.pet.poke()
         if self._press is not None and self.mode == "anchored" and not self.expanded \
                 and self.expand_mode() != "never":
             self._click_timer.start(QtWidgets.QApplication.doubleClickInterval())
@@ -1648,6 +1653,9 @@ class Island(QtWidgets.QWidget):
     def _single_click(self):
         if self.mode == "anchored" and not self.expanded and self.expand_mode() != "never":
             self.expand()
+            home = next((pg for pg in self.pages if pg.key == "home"), None)
+            if home is not None and getattr(home, "pet", None) is not None:
+                home.pet.face.poke()       # 展开动画落定后大脸也接住这一戳
             self.locks.add("pin")
             QtCore.QTimer.singleShot(600, lambda: self.locks.discard("pin"))
 

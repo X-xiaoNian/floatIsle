@@ -57,6 +57,8 @@ DEFAULTS: dict = {
             },
             "life": {               # 生命感（docs/架构/life-core.md，G2 表现适配）
                 "enabled": False,   # 通知/邮件/切歌等事件喂本地内核，偶尔眨眼好奇打哈欠
+                "agent_influence": True,  # G4：Agent 说完一轮/出错等事实喂不喂内核（关掉后守望气泡与收起态计数照常）
+                "agent_strength": 1.0,    # G4：Agent 事件的情绪强度档 0~1（1=现在的默认观感，0=安静如关）
                 "reduce_motion": False,  # 减少动态（G2.2 T3）：消息直显不播 Life Leads 动画
             },
         },

@@ -58,8 +58,8 @@
 - G1 LifeCore 核心内核 —— **通过（2026-12-07）**：T1–T6 + 复核修正已合并 main（merge commit `3f5e573`）；`core/life/` 两模块 64 例纯单测，全套 **537/537**（36s，Windows 11 本机 `.venv`）；八项复核发现全部处置（1 项 important：`due_behaviors` 补齐同类冷却）。内核不接 UI、不动现有功能，无需真机回归。
 - G2 生命输入与表现适配 —— **通过（2026-12-08）**：T1–T6 已合并 main（merge commit `126d57c`）；`ui/life_host.py` 适配层 59 例 + 内核 41 例，全套 **597/597**（36s，本机 `.venv`）；真机回归（生命感开：切歌眨眼 / 表情时刻借视图、关：彻底安静）由用户 2026-12-08 确认。实施中按使用规则修订了 life-core.md §6（系统来源拆「提醒 / 生命周期」，内核两行映射跟上）；差异备案见 ROADMAP G2 实施结果。功能默认关（`island.living.life.enabled`）。**G2.1 收尾已完成**（`54c62fb`，2026-12-08）：RecentGate 语义合并键（按应用/账号/代码/提供方分键）、表现适配器异常独立限频诊断、开关关闭即复位（重开干净新生）；全套 **602/602**（`test_life_host` 64）。
 - G2.2 元气可爱型生命表现与消息协同 —— **通过（2026-12-08，merge `c4d83bb`，分支已删）**。T0 报告 `docs/tasks/G2.2-T0-inventory.md`；T1 `docs/tasks/G2.2-T1-emotion-map.md`（表情与时长按内核快照加权，中性回归 G2 基准）；T2 `docs/tasks/G2.2-T2-autonomous.md`（life-core.md §5 修订为按类节奏窗：好奇 30–90s / 放松 2–5min / 调皮 3–8min，首问排班、一次一决策、事件-询问共用冷却）；T3 `docs/tasks/G2.2-T3-leads.md`（察觉→拉出→合并→直显降级全链；真机反馈修订：气泡脸放大留呼吸、播放条来源察觉期 0.5s、系统提醒改用交互感表情池）；T4 `docs/tasks/G2.2-T4-expression-personality.md`（P0 全覆盖零新增、补 P1 eager/down 两脸，A1 人格 `A1_PERSONALITY` 在 LifeHost 构造处覆盖、内核默认不动、传参可校准）；T5 `docs/tasks/G2.2-T5-acceptance.md`（**643/643 + 性能六项全过**：静态气泡帧请求省 ~80%、paint 无 >33ms 尖峰、100 条 MERGED 内存平坦、真机空闲 CPU 1.14%；**真机 12 场景由用户确认通过**）。功能默认开到 A1 人格（`island.living.life.enabled` 用户已开，`reduce_motion` 关）。遗留：表情/动效观感调优进 G5；`PetFace` 16ms 测量项进 G6。
-- G3 Agent Hub / Provider 插件化深化 —— **进行中（分支 `feat/agent-hub`）：G3.1–G3.6 全部落地 + Cursor 真机对拍完成（2026-12-08），全套 677/677**。契约：`BaseProvider` manifest（id/name/label/can_open/token_source）+ `events`/`is_running` 行为 hook，页面经 `service.provider_meta()` 间接取（不 import providers）；watch 只编排不分支；缓存键从注册表派生；`CursorProvider` 双布局（新版 `conversation-search.db` 清单 + `~/.cursor/projects` 正文 JSONL，turn 语义来自正文 `turn_ended` 行；旧版 `workspaceStorage` key 发现式保留），真机扫描已读出真实会话；`agent.enabled` 默认补入 cursor（CONFIG_VERSION 5 迁移）；信任模型首期只内置（用户拍板）。任务文档：`docs/tasks/G3.1-baseline.md`、`docs/tasks/G3.2-contract.md`（§7 真机对拍）。
-- G4 生命 × Agent 协作：未开始。
+- G3 Agent Hub / Provider 插件化深化 —— **通过（2026-12-08，merge `1f17176`，分支已删）**。契约：`BaseProvider` manifest（id/name/label/can_open/token_source）+ `events`/`is_running` 行为 hook，页面经 `service.provider_meta()` 间接取（不 import providers）；watch 只编排不分支；`CursorProvider` 双布局（新版 `conversation-search.db` 清单 + `~/.cursor/projects` 正文 JSONL，turn 语义来自正文 `turn_ended` 行；旧版 `workspaceStorage` key 发现式保留），真机对拍完成；`agent.enabled` 默认补 cursor（CONFIG_VERSION 5 迁移）；Agent 页筛选胶囊四枚（写死三元组漏加第四枚的教训：**新 Provider 进 manifest 后页面胶囊那一行仍要跟**）；守望事件落 crash 日志。信任模型首期只内置（用户拍板）。全套 **678/678**（providers 92 / page 77）。用户真机确认：胶囊 / 列表 / 收起态「说完了」气泡。任务文档：`docs/tasks/G3.1-baseline.md`、`docs/tasks/G3.2-contract.md`（§7 真机对拍）。
+- G4 生命 × Agent 协作：未开始（分支 `feat/g4-life-agent` 已建，规则见 ROADMAP G4 节）。
 - G5 视觉与交互成熟：未开始。
 - G6 性能、稳定性与可维护性：持续阶段。
 - G7 发布流程：持续阶段。
@@ -70,9 +70,9 @@
 
 **G2.2 已通过并合并 main（`c4d83bb`）**：全套 **643/643**（`test_life_host` 84 / 内核 44 / leads 18），性能六项与真机 12 场景均通过（`docs/tasks/G2.2-T5-acceptance.md`）。设计遗留（观感调优进 G5、PetFace 16ms 进 G6）已备案在 T5 报告 §4。
 
-**G3 进行中（分支 `feat/agent-hub`）**：G3.1 现状基线（`docs/tasks/G3.1-baseline.md`，含 AGENTS.md 文档漂移修正）与 G3.2–G3.6 契约落地（`docs/tasks/G3.2-contract.md`）已完成；Cursor 真机对拍已完成（§7）——发现新版 Cursor 换存储布局后重写 `CursorProvider` 为双布局，turn_done / is_running 升级为真信号（正文 `turn_ended` 行），`agent.enabled` 默认补 cursor（CONFIG_VERSION 5），全套 **677/677**（providers 92 / page 76），浮屿已重启生效。
+**G3 已通过并合并 main（`1f17176`）**：契约 + Cursor 双布局真机对拍 + 收尾验收全部完成（`docs/tasks/G3.2-contract.md` §7），全套 **678/678**（providers 92 / page 77）。用户真机确认通过（2026-12-08）。
 
-下一步唯一动作：**用户真机确认 Agent 页**——①Provider 筛选里出现 Cursor，列表读出真实会话（Greeting conversation 等）；②Claude/DSH 列表与守望事件照常；③确认后质量门已绿，合并 main。Cursor 已装但没在 Cursor 里开过几个会话时列表少是正常的（清单里只有真实用过的会话）。
+下一步唯一动作：**进入 G4 生命 × Agent 协作**（分支 `feat/g4-life-agent` 已建）。规则见 `docs/ROADMAP.md` G4 节——Agent Hub 只发布事实事件，LifeCore 可忽略/合并/延迟/降权；同一会话高频变动必须聚合为低频活动摘要；事件带来源/时间戳/强度/会话标识/过期时间；用户可单独关闭 Agent 对生命系统的影响（关闭后 Agent Hub 本身照常）。起步动作：只读盘点现有事件桥（`ui/life_host.py` 的 `on_agent` / `evt_agent` / GATE_AGENT_S 合并窗）对照 G4 规则出缺口清单。遗留备案：Phase 1 §14.2 的 Q5/Q7/Q8 归 G6；`data/plugins` 第三方 Provider 加载推 G4+ 再议；Cursor `composer.thinkTime.turnEnds` 可与正文 turn_ended 交叉验证（暂不用）。
 
 G2.2 验收通过后，按原计划进入 G3：只读复核 `services/agent/` 与 `ui/pages/agent.py`，优先 Claude Code、DeepSeek Harness；G3 的目标和优先级不变。
 
