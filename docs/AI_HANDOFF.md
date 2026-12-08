@@ -60,17 +60,17 @@
 - G2.2 元气可爱型生命表现与消息协同 —— **通过（2026-12-08，merge `c4d83bb`，分支已删）**。T0 报告 `docs/tasks/G2.2-T0-inventory.md`；T1 `docs/tasks/G2.2-T1-emotion-map.md`（表情与时长按内核快照加权，中性回归 G2 基准）；T2 `docs/tasks/G2.2-T2-autonomous.md`（life-core.md §5 修订为按类节奏窗：好奇 30–90s / 放松 2–5min / 调皮 3–8min，首问排班、一次一决策、事件-询问共用冷却）；T3 `docs/tasks/G2.2-T3-leads.md`（察觉→拉出→合并→直显降级全链；真机反馈修订：气泡脸放大留呼吸、播放条来源察觉期 0.5s、系统提醒改用交互感表情池）；T4 `docs/tasks/G2.2-T4-expression-personality.md`（P0 全覆盖零新增、补 P1 eager/down 两脸，A1 人格 `A1_PERSONALITY` 在 LifeHost 构造处覆盖、内核默认不动、传参可校准）；T5 `docs/tasks/G2.2-T5-acceptance.md`（**643/643 + 性能六项全过**：静态气泡帧请求省 ~80%、paint 无 >33ms 尖峰、100 条 MERGED 内存平坦、真机空闲 CPU 1.14%；**真机 12 场景由用户确认通过**）。功能默认开到 A1 人格（`island.living.life.enabled` 用户已开，`reduce_motion` 关）。遗留：表情/动效观感调优进 G5；`PetFace` 16ms 测量项进 G6。
 - G3 Agent Hub / Provider 插件化深化 —— **通过（2026-12-08，merge `1f17176`，分支已删）**。契约：`BaseProvider` manifest（id/name/label/can_open/token_source）+ `events`/`is_running` 行为 hook，页面经 `service.provider_meta()` 间接取（不 import providers）；watch 只编排不分支；`CursorProvider` 双布局（新版 `conversation-search.db` 清单 + `~/.cursor/projects` 正文 JSONL，turn 语义来自正文 `turn_ended` 行；旧版 `workspaceStorage` key 发现式保留），真机对拍完成；`agent.enabled` 默认补 cursor（CONFIG_VERSION 5 迁移）；Agent 页筛选胶囊四枚（写死三元组漏加第四枚的教训：**新 Provider 进 manifest 后页面胶囊那一行仍要跟**）；守望事件落 crash 日志。信任模型首期只内置（用户拍板）。全套 **678/678**（providers 92 / page 77）。用户真机确认：胶囊 / 列表 / 收起态「说完了」气泡。任务文档：`docs/tasks/G3.1-baseline.md`、`docs/tasks/G3.2-contract.md`（§7 真机对拍）。
 - G4 生命 × Agent 协作 —— **通过（2026-12-08，merge `718f8c5`，`feat/g4-life-agent` 分支已删）**。交付：工作节奏摘要 `AgentRhythm`（20min 窗 ≥3 轮「持续工作」一波至多一条，**按「提供方+会话」分账**——复审修正：三会话各一轮不算持续工作）；事件信封 R4（会话匿名 = 本机密钥 HMAC-SHA256 前 16 位 64-bit，密钥落 `data/agent_anon.key` 跨重启稳定——复审修正：原 sha1[:8] 32-bit 无密钥；30s 过期）；独立开关 R5 `agent_influence` + 强度滑杆 `agent_strength`（0~1，逐事件现读）；原始事件合并键带会话；`island.living.life.*` 三新键 deep-merge 免迁移。随同一线合入 G5 前段（见下）。全套 **709/709**（life_host 109 / agent_watch 14）。用户真机验收确认（含三轮反馈修正：设置页子开关随父显隐、直显气泡脸陪伴与联动退场、滑杆 setText float 污染修复）。任务文档：`docs/tasks/G4.1-baseline.md`、`docs/tasks/G4.2-rhythm.md`（§0 复审修订）。
-- G5 交互与视觉成熟 —— **开发中**（分支 `feat/g5-interaction`）。已完成：G5.0 只读盘点（`docs/tasks/G5.0-inventory.md`，缺口 D1–D5 用户拍板：加点击回应 / 靠近换脸 6s 节流 / 保持品牌粉 / 双脸保持独立）；T1 表情体系成文（`docs/架构/expression-matrix.md`）；T2 互动反馈（poke 点击回应全链路 + `NEAR_MOOD_GAP_S`，随 G4 线已在 main）。**剩余：真机回归**（五套主题 / DPI / 多屏 / 细边 + 表情观感）→ 验收审查与交接。
-- G6 性能、稳定性与可维护性：持续阶段。
+- G5 交互与视觉成熟 —— **通过（2026-12-08）**。G5.0 只读盘点（`docs/tasks/G5.0-inventory.md`，D1–D5 用户拍板：点击回应 / 靠近换脸 6s 节流 / 保持品牌粉 / 双脸保持独立）；T1 表情体系成文（`docs/架构/expression-matrix.md`）；T2 互动反馈（poke 点击回应全链路 + `NEAR_MOOD_GAP_S`，随 G4 线 merge `718f8c5` 在 main）；T4/T5 真机回归与验收通过（`docs/tasks/G5.1-acceptance.md`：完成门五项对照 + 拍板备案 + G6 遗留清单）。全套 **709/709**。用户真机确认（2026-12-08）。
+- G6 性能、稳定性与可维护性：持续阶段，**下一步入口**——按 ROADMAP §G6 建立基线测量（启动耗时 / 稳态 CPU / 内存 / 线程句柄 / 长稳），收编遗留：`PetWidget` 固定 16ms、Q5/Q7/Q8。
 - G7 发布流程：持续阶段。
 
 阶段定义与退出条件以 `docs/ROADMAP.md` 为准。
 
 ## 5. 下一步唯一建议动作
 
-**G4 已通过并合并 main（`718f8c5`）**：节奏摘要 / 事件信封 / 独立开关与强度滑杆全部落地并经用户复审修订（会话分账 + HMAC 匿名），全套 **709/709**，用户真机验收确认（2026-12-08）。设计细节见 `docs/tasks/G4.2-rhythm.md`。
+**G4、G5 均已通过**（G4 merge `718f8c5`、G5 验收备案 `docs/tasks/G5.1-acceptance.md`，2026-12-08，用户真机确认；全套 **709/709**）。
 
-下一步唯一动作：**完成 G5 剩余验收**（分支 `feat/g5-interaction`）——G5.0 盘点 / T1 表情文档 / T2 点击回应与靠近节流已合入 main，剩**真机回归**：五套主题、DPI、多屏、细边场景 + 点击回应/靠近节流/表情观感用户确认 → T5 验收审查（对照 ROADMAP G5 完成门五项）→ 交接备案。遗留备案：Q5/Q7/Q8 归 G6；`data/plugins` 第三方 Provider 加载仍推 G4+ 再议；Cursor `composer.thinkTime.turnEnds` 交叉验证暂不用；`PetWidget` 16ms 测量项归 G6。
+下一步唯一动作：**进入 G6 性能、稳定性与可维护性**（持续阶段）。起步动作：按 ROADMAP §G6「必须测量」清单建可复现基线——测试环境 / 硬件 / 口径先定稿（完成门第 1 项），再跑启动耗时、稳态 CPU、工作集内存、线程句柄、Inactive/Low/Normal/Interactive 四档刷新与 CPU；收编遗留：`PetWidget` 固定 16ms PreciseTimer（`ui/pages/home.py`）、Q5/Q7/Q8。对照 G0 基线解释每项显著回归（完成门第 2 项）。
 
 ## 6. 每次交接必须更新的内容
 
