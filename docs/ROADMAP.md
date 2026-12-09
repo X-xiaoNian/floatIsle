@@ -395,7 +395,8 @@ PR / 提交说明必须报告实际测试结果和环境。若未执行，明确
 | 2026-12-09 | G6 | 完成门第 2 项收口：终态回归对照（§6.8，G0 `e47361e` vs 终态 `c25c4a7` 同一套协议）——收起静置 **9.41 → 3.47 单核（−63%，地板 4.66 → 0.0）**、展开静置 **2.02 → 0.99（−51%，峰 34.36 → 3.11）**、WS 与私有提交 ≈0 差、线程 +2 与句柄 +20~32 判为跨会话噪声（两次同协议差值符号相反，GDI/USER 逐拍一致、TCP 均 6 条）；纠正 WS 旧口径（~198MB = 扫描未跑态，含扫描稳态 ~217MB，G0 与终态一致，+33MB 台阶归因 `ClaudeProvider` 全量 `rows`）；异常注入（§6.9）六类全过（非法 JSON / 根非对象 / 类型全错 / 真 ACL 会话目录局部与根不可读 / 依赖全缺），机制层证「目录不存在 → ok=True/installed=False」「未知 id → provider_meta=None」；长稳 **用户裁定不测**，从待办移除；`compileall` 0、**767/767** | `feat/g6-perf`（G6.0-baseline.md §6.8 / §6.9） |
 | 2026-12-09 | G6 | 用户真机确认观感**通过** → 阶段标记**通过**；长稳豁免关闭（用户裁定）；scratch 一次性脚本全清（留 7 个复用工具 + 索引）；`feat/g6-perf` 合回 main（merge `392e1d1`）并删除，合前门全绿 **767/767** | main `392e1d1`；G6.0-baseline.md 全套 |
 | 2026-12-09 | G7 | 发版 **1.6.0**：CHANGELOG 补齐 G1–G6、`__version__` 前移、本地出包 `dist/floatisle-1.6.0-windows-x64-setup.exe`（148,566,452 字节）；用户已真机验证 | main `8cc23d3` |
-| 2026-12-09 | G7 | G7.1 Agent Provider 流式读取：`ClaudeProvider._read_one` 单遍流式（旧版攒全部 rows，42.6MB 语料峰值 **90MB ≈ 2.1×** → **4.6MB ≈ 11%**，压掉 95%），`CursorProvider._parse_transcript` 逐行化；语义逐位保真（sidechain 进估算不进计数，+1 测试钉住）+ 内存回归钉（peak < 文件大小，改回攒行必挂）；冷扫 0.53→0.45s；**769/769** | `feat/g7-agent-memory`（`docs/tasks/G7.1-agent-memory.md`） |
+| 2026-12-09 | G7 | G7.1 Agent Provider 流式读取：`ClaudeProvider._read_one` 单遍流式（旧版攒全部 rows，42.6MB 语料峰值 **90MB ≈ 2.1×** → **4.6MB ≈ 11%**，压掉 95%），`CursorProvider._parse_transcript` 逐行化；语义逐位保真（sidechain 进估算不进计数，+1 测试钉住）+ 内存回归钉（peak < 文件大小，改回攒行必挂）；冷扫 0.53→0.45s；**769/769** | `feat/g7-agent-memory`（`docs/tasks/G7.1-agent-memory.md`）→ 已合 main（`82917ef`） |
+| 2026-12-09 | G7 | 死代码清理（引用全查后删除）：未注册的 `TasksPage` + 其独占的 `WinCard`、`island.scale` 死配置、`Config.changed` / `lock_changed` / `pin_changed` 死信号（含两处 emit）；`WindowService.close()` 暂无界面用户备案；AGENTS §9.2 只余 `_set_pinned_old`；**769/769** | `feat/g7-dead-code` |
 
 ---
 

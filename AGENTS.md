@@ -178,7 +178,7 @@ D:\wisland-src\
 | `agent` | `ui/pages/agent.py:1219` `AgentPage` | Agent | 620 |
 | `cfg` | `ui/pages/settings.py` `SettingsPage` | 设置 | 380 |
 
-**死页面**（定义完整但不在 `pages` 列表里，写新页面时别照着抄）：`ui/pages/system.py:281` `TasksPage`（`tasks` / 窗口 / 300）。
+**死页面**：无（2026-12-09 已把从未注册的 `TasksPage` 连同其独占的 `WinCard` 删除，备案见 §9.2；新页面照 §2.2 页面表注册）。
 
 ### 2.3 UI 模块各自管什么
 
@@ -407,7 +407,7 @@ class XxxTests(unittest.TestCase):
   ```
 
 - 热生效 / 需重启：设置页每行都标了。真正需要重启的只有 `island.auto_cycle_s`（`QTimer` 启动时一次性算好）。
-- 已知死配置（别照着写）：`island.scale` 没人读；`Config.changed` 信号没人 emit 也没人 connect。
+- 已删的死配置 / 死信号（2026-12-09，备案 §9.2）：`island.scale`、`Config.changed`。老 `config.json` 里留着的 `island.scale` 键 `_merge` 不删、无人读，无害。
 
 ### 4.1 17 个顶层键各管什么
 
@@ -703,12 +703,9 @@ Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { (Get-Content $_
 
 | 东西 | 状态 |
 | --- | --- |
-| `ui/pages/system.py:281` `TasksPage` | 定义完整但**没进** `pages` 列表（`PerfPage`/`PerfService` 已转正，见 §2.2） |
-| `ui/island.py:1292` `_set_pinned_old()` | 遗留实现，真正的入口是 `set_pinned()` → `set_expand_mode()` |
-| `island.scale` | 配置存在，**没人读** |
-| `Config.changed` | 信号存在，无人 emit 也无人 connect |
-| `island.lock_changed` | 信号存在，无人 emit 也无人 connect |
-| `island.pin_changed` | 有 emit（`island.py:1283` / `1297`），但无人 connect |
+| `ui/island.py` `_set_pinned_old()` | 遗留实现，真正的入口是 `set_pinned()` → `set_expand_mode()` |
+
+2026-12-09 清理备案：`TasksPage`（连同只有它用的 `WinCard`）、`island.scale` 死配置、`Config.changed` / `island.lock_changed` / `island.pin_changed` 死信号已删（引用全查：零读零连才动手；`pin_changed` 仅有的两处 emit 一并删）。顺带备案：`WindowService.close(hwnd)` 因此暂无界面用户，`list_windows` / `activate` 有托盘菜单与 Agent 页在用，服务保留不动。
 
 另有 6 个文件缺 `# -*- coding: utf-8 -*-` 头（`core/__init__.py`、`services/usage.py`、`services/__init__.py`、`ui/__init__.py`、`ui/pages/usage.py`、`ui/pages/__init__.py`）——Python 3 默认 UTF-8，不影响运行，不要为这个单独改。
 

@@ -14,7 +14,6 @@
     "collapse_delay_ms": 320,
     "exclude_from_capture": false,
     "blur_fps": 12,
-    "scale": 1.0,
     "default_tab": "home",
     "expand_mode": "hover",
     "pinned": false,
