@@ -896,3 +896,127 @@ Hook 未安装时提供一个轻量配置引导区域，不要把整页变成配
 - 最终交付报告完整，未验证项如实披露。
 
 任何影响核心正确性、安全性或数据可靠性的测试失败，都不能以「后续优化」名义标记 v1 完成。
+
+## 23. v1 施工备案与验收报告（2026-12-10）
+
+按第 21 章一次性开发执行协议完成 v1 全量施工。本章是交付备案：变更清单、
+安装步骤、测试结果、与设计稿的偏差修正、已知限制。探针实测证据见
+《ClaudeCode控制面板-探针实测.md》。
+
+### 23.1 变更清单
+
+插件本体（`data/plugins/claude_panel/`，data/ 不进仓库，随工作区交付）：
+
+| 文件 | 职责 |
+| --- | --- |
+| `plugin.json` | 清单：id `claude_panel`，api_version 1，dependency_mode hybrid（python>=3.12 / PySide6-Essentials>=6.8） |
+| `__init__.py` | 插件入口：`setup/on_start/on_stop` + Panel 运行时（双服务接线、轻提示、浮窗开关） |
+| `hook.py` | Hook 独立落盘脚本（stdlib only）：stdin→校验→原子写 inbox，恒 exit 0，写侧容量保护（200+50 预留）、hook.log 限长 |
+| `events.py` | 事件解析/规范化/去重键/ignore_cwds 路径匹配（纯逻辑） |
+| `state.py` | 会话状态机：hook 状态优先、Stop 不清等待、UserPromptSubmit 清等待、扫描只给 active_recently |
+| `store.py` | state.json 原子写+损坏抢救、events.jsonl 历史（600→400 截断、7 天 TTL）、归档清理（不碰 inbox） |
+| `service.py` | ClaudeHookService（QTimer 2s 轮询消费）、NotifyGate（弹窗闸门/合并窗/snooze）、ClaudeSessionService（ClaudeProvider 扫描+代次防串台） |
+| `hookconfig.py` | Hooks 片段生成（PowerShell `&` 调用形式、matcher 键、三事件、动态路径） |
+| `terminal.py` | 终端匹配（唯一强匹配才聚焦）/ `claude --resume` 新终端兜底 |
+| `popup.py` | ClaudePopup 顶层提醒浮窗（Tool+不抢焦点、单窗轮换队列、120ms 淡入淡出） |
+| `page.py` | ClaudePanelPage 导航页（三计数 Chip、引导横幅、三组卡片、诊断卡、回复行） |
+| `paths.py` | 数据目录约定（`data/claude_panel/`，测试可注入 root） |
+
+仓库内文件：
+
+| 文件 | 变更 |
+| --- | --- |
+| `tests/test_claude_panel.py` | 新增 117 个用例（CI 无插件目录时整文件 skip） |
+| `docs/插件/ClaudeCode控制面板-探针实测.md` | 新增（探针实测证据） |
+| `docs/插件/ClaudeCode控制面板-设计.md` | 追加本章备案 |
+| `docs/插件/截图/claude面板-*.png` | 新增 12 张验收截图 |
+
+主程序**零改动**：`floatisle/` 无任何 diff，插件系统/主题/页面全部沿用现有机制。
+
+### 23.2 安装与启用步骤（本机已执行）
+
+1. 插件目录放 `data/plugins/claude_panel/`（已在）；
+2. `config.json` → `plugins.enabled` 加 `claude_panel`（已加）；
+3. 重启浮屿——PluginManager 扫描、P5 依赖检查、`setup(ctx)` 构造页面与双服务；
+4. （hooks 通道）页面「更多 → 复制 Hooks 配置」，把片段合并进
+   `~/.claude/settings.json` 的 `hooks` 对象（只添加缺的事件键，改前备份）。
+   第 4 步按设计稿 §12 明确**不做自动写入**；未合并时通道 B 独立可用，
+   页面会显示安装引导横幅。
+
+### 23.3 测试结果
+
+- `compileall -q floatisle` → 0；
+- 全量 `unittest discover --buffer`：**1050 个用例全过**（933 基线 + 117 新增），约 49 s；
+- 新增测试覆盖（对应 §20.1/§20.2）：hook 独立子进程实测（合法/非法 JSON/超长/容量
+  三档/原子性/恒 exit 0）、事件规范化与去重键、状态机正常/乱序/跨轮/缺字段、
+  store 原子写与损坏抢救与截断、轮询消费与坏事件隔离与短窗抑制、闸门
+  （合并窗/snooze/开关）、终端匹配拒绝多候选、片段动态路径与调用形式、
+  页面八态、8 套色板逐一 grab、回复失败保输入、生命周期全清、
+  真 PluginManager 门面 E2E。
+
+### 23.4 与设计稿的偏差修正（以实测为准）
+
+| 设计稿原文 | 实际 | 处理 |
+| --- | --- | --- |
+| §16/§22「五套主题」 | 代码实有 **8 套色板**（dark/light/rouge/sky/twilight/aurora/coral/ink） | 8 套全部适配并逐一渲染验证（截图 `claude面板-主题-*.png`） |
+| Notification/Stop 双事件 | 探针证实 UserPromptSubmit 是等待状态唯一可靠清除信号 | hook 片段订阅**三事件**（含 user_prompt），状态机按实测时序迁移 |
+| hook 命令直接写字符串 | 本机 hook 经 PowerShell 5.1 执行、交互 TUI 强校验 matcher | 片段用 `&` 调用形式 + `matcher: ""` 键（探针报告 §1） |
+| Stop 摘要 | 探针证实摘要在 `last_assistant_message` | hook.py 取该字段并截 160 字符，不存对话全文 |
+| UserPromptSubmit 未列字段 | 探针证实 payload 含 `prompt` 原文 | **原文不落盘**（隐私：只当信号），hook.py 置 message=None |
+
+施工中由测试揭出并当场修复的实现缺陷：
+
+- `page.py` 缺 `QtGui` 导入——权限卡描边一渲染即 NameError（连离屏 grab 都会崩）；
+- `_fill_group` 二次重建时旧 layout 未摘除——Qt 拒绝 `setLayout`，新卡片成孤儿
+  widget，页面会一直显示陈旧内容（`QWidget().setLayout(old)` 连根摘除）；
+- 浮窗高度公式 `88+msg` 低估约 42px，按钮行被裁——改为逐行 sizeHint 求和；
+- `Panel._on_event` 缺停用守卫——停用后事件仍会创建浮窗（补 `_alive` 检查）；
+- `stop()` 未刷历史——events.jsonl 只在维护任务落盘，退出前补 `flush_history()`。
+
+### 23.5 端到端实测（真实 Claude Code 会话）
+
+- 启用插件重启浮屿：PluginManager 正常加载（`data/claude_panel/{inbox,processed,failed}`
+  由插件 `start()` 创建，state.json 落盘）；
+- 真实 headless 会话（`claude -p --settings <插件生成的片段>`，只回两个字）：
+  UserPromptSubmit + Stop 两事件真实落盘 → 运行中的插件 2 s 轮询消费 →
+  `processed/` 归档 2 条、会话状态 `response_ended`、cwd `D:\wisland-src` 正确；
+- 通道 B：27 个本机历史会话扫描入库；当前活跃会话显示 `active_recently`
+  （transcript 推断），与 hook 状态互不覆盖。
+
+### 23.6 性能核查
+
+- 插件常驻开销：QTimer 2 s 扫一次 inbox（空扫为一次 listdir）；会话扫描经
+  ctx.tasks 后台池 + 5 s 节流 + 代次取消；维护任务（截断/TTL/归档）后台执行；
+  无新增高频线程、无轮询数据库；
+- 未启用时零开销：PluginManager 不 import 未启用插件（P2 机制，测试钉住）；
+- 全量测试 49 s（基线 47 s + 本插件 2.4 s），增量可接受。
+
+### 23.7 截图索引（docs/插件/截图/）
+
+| 文件 | 内容 |
+| --- | --- |
+| `claude面板-1空态引导-dark.png` | 空态：安装引导横幅 + 三计数归零 |
+| `claude面板-2等待处理-dark.png` | 权限卡（红描边）+ 输入卡（蓝描边）+ 回复行 |
+| `claude面板-3结束与活动-dark.png` | 近期活动（transcript 推断）+ 结束分组 |
+| `claude面板-4浮窗-dark.png` | 提醒浮窗：优先级 kind 着色 + 三动作 + 轮换控件 |
+| `claude面板-主题-{8 色板}.png` | 8 套色板逐一渲染 |
+
+离屏渲染说明：深色磨砂卡是低透明白洗，真实观感依赖毛玻璃桌面底衬；截图对
+画布统一填充当前色板的 menu 底色模拟衬底（浮窗与页面同机制），观感与实机一致。
+
+### 23.8 已知限制与未验证项（如实披露）
+
+1. `elicitation_dialog` / `PermissionRequest` 事件与多终端窗口命中率的交互时序
+   未在真机 TUI 完整实测（探针报告 §5 已注明）；等待类提醒的字段与触发时机
+   （idle≈60s、权限≈10s）已实测覆盖；
+2. headless（`claude -p`）会话 Notification 不触发是 Claude Code 官方行为——
+   等待类提醒只在交互会话出现；Stop/UserPromptSubmit 两通道已实测；
+3. 回复通道是「剪贴板 + 聚焦」：不做跨进程 stdin 注入、不模拟回车（§8.2）；
+   送达以剪贴板回读 + 终端聚焦双成功为准，任一失败输入保留；
+4. 终端匹配是启发式：标题含 cwd 尾段且唯一才自动聚焦，标题恰为「claude」
+   只作候选不自动选择，其余走 `claude --resume` 新终端兜底；
+5. hooks 片段需手动合并进用户 `~/.claude/settings.json`（设计稿 §12 禁止
+   插件运行时改写用户配置）；本机该文件已有其他工具的 hooks，合并时只加
+   缺的事件键；
+6. 探针遗留（scratch/hook-probe/）已清理；临时截图脚本 scratch/shots_claude_panel.py
+   按 AGENTS 约定留待收尾删除。
