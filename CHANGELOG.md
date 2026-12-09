@@ -9,6 +9,13 @@
 
 ## [未发布]
 
+### 移除
+
+- **死代码清理（引用全查后删除）**：从未注册进导航的窗口页 `TasksPage`（连同只有它在用的
+  `WinCard`）、没人读的配置键 `island.scale`、没人监听的信号 `Config.changed` /
+  `island.lock_changed` / `island.pin_changed`（后者的两处 emit 一并删）。老
+  `config.json` 里留着的 `island.scale` 键无人读、无害。
+
 ### 优化
 
 - **Agent 会话扫描内存收口**：Claude 会话文件改为单遍流式解析（旧版把整个文件

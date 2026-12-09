@@ -72,7 +72,7 @@
 
 核心成果：展开静置 36.9~40.3 → **0.99 单核**（脏标记跳帧 `AMBIENT_MS=100` + `PetFace.snapshot()` 指纹门控三档 16/50/100ms + 玻璃淡化归常态档）、收起静置 9.41 → **3.47（地板 0.0）**；异常注入六类全过；config 三级防御（坏根抢救 / 类型闸门 / 迁移健壮）与 live 依赖缺失友好降级合入；feishu / feishu_calendar 共享 httpx 客户端。
 
-下一步唯一动作：**G7 持续迭代**（1.6.0 已发版并经用户真机验证；G7.1 Agent 内存收口已合入）。已知候选清单：① 死代码清理（`ui/pages/system.py:281` TasksPage / `island.scale` 死配置 / `Config.changed`·`lock_changed`·`pin_changed` 死信号，见 AGENTS §9.2）；② docs/ 截图重拍（外观动画变化静态截图体现不出，已备案）；③ 表情时刻 face-aware busy（G5 已验收观感，当时裁定暂不动）。
+下一步唯一动作：**G7 持续迭代**（1.6.0 已发版并经用户真机验证；G7.1 Agent 内存收口已合入；死代码清理已做——`TasksPage`/`WinCard`/`island.scale`/三个死信号引用全查后删除，AGENTS §9.2 只余 `_set_pinned_old`）。剩余候选：② docs/ 截图重拍（外观动画变化静态截图体现不出，已备案）；③ 表情时刻 face-aware busy（G5 已验收观感，当时裁定暂不动）。
 
 ## 6. 每次交接必须更新的内容
 

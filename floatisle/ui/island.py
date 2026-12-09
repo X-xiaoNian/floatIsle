@@ -218,9 +218,7 @@ class Island(QtWidgets.QWidget):
     flash = QtCore.Signal(int)
     wheel_compact = QtCore.Signal(int)
     menu_requested = QtCore.Signal(QtCore.QPoint)
-    lock_changed = QtCore.Signal(bool)
     passthrough_changed = QtCore.Signal(bool)
-    pin_changed = QtCore.Signal(bool)
     mode_changed = QtCore.Signal(str)
 
     play_pause_requested = QtCore.Signal()      # 收起态音乐视图的播放 / 暂停键
@@ -1801,7 +1799,6 @@ class Island(QtWidgets.QWidget):
             if not self._inside(QtGui.QCursor.pos()):
                 self.collapse()
         self.mode_changed.emit(mode)
-        self.pin_changed.emit(mode == "always")
 
     def pinned(self) -> bool:
         return self.expand_mode() == "always"
@@ -1815,7 +1812,6 @@ class Island(QtWidgets.QWidget):
         cfg.set("island.pinned", bool(on))
         if on and not self.expanded:
             self.expand()
-        self.pin_changed.emit(bool(on))
 
     def wheelEvent(self, e):
         if not self.expanded:

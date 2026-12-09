@@ -35,7 +35,6 @@ DEFAULTS: dict = {
         "collapse_delay_ms": 320,
         "exclude_from_capture": False,  # False = 灵动岛出现在截图 / 录屏里（取背景时只临时排除自己）
         "blur_fps": 12,             # 毛玻璃取背景帧率（设置页「毛玻璃帧率」）；越高越顺滑也越费电
-        "scale": 1.0,
         "default_tab": "home",
         "expand_mode": "hover",     # hover = 悬停展开 / always = 常驻展开 / never = 保持收起
         "pinned": False,            # 旧版"保持展开"（兼容）
@@ -295,8 +294,6 @@ def expand(path: str) -> str:
 
 
 class Config(QtCore.QObject):
-    changed = QtCore.Signal()
-
     def __init__(self):
         super().__init__()
         self._lock = threading.RLock()
