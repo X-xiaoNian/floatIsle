@@ -41,6 +41,7 @@ import sys
 import threading
 import time
 import traceback
+from copy import deepcopy
 from pathlib import Path
 
 from . import crash
@@ -111,9 +112,16 @@ class PluginConfigStore:
 
     复用主配置的原子写模式（`.tmp` + `os.replace`）与 RLock（对齐
     `core/config.py` `Config.save`）。惰性加载：没有插件碰配置就零 IO、不建
-    文件（接口规范 §8）。异常策略（施工单 P2 §4）：文件缺失按空配置；读取
-    失败、JSON 损坏、根非对象、命名空间非字典——原文另存
-    `plugins_config.broken-<时间戳>.json` 后按空/清洗继续，绝不拖累启动。
+    文件（接口规范 §8）。异常策略（施工单 P2 §4 / 复审修正）：
+
+    - 整文件缺失按空配置；
+    - 整文件读不动 / JSON 损坏 / 根非对象——原文另存
+      `plugins_config.broken-<时间戳>[-N].json` 后按空继续；
+    - **部分命名空间损坏**（值非字典）——原文同样另存留档，丢弃坏命名空间、
+      保留其余，并把清洗后的状态写回盘上自愈；
+    - 任何一种都不拖累启动；
+    - `set` / `delete` **先原子落盘、成功才提交内存**——写入失败时磁盘与内存
+      都停在旧值（复审修正 2）。
     """
 
     def __init__(self, path: Path | None = None):
@@ -123,7 +131,7 @@ class PluginConfigStore:
 
     # ------------------------------------------------------------ 加载与抢救
     def _ensure(self) -> None:
-        """锁内惰性加载；任何读不动的情况都降级为空配置并留诊断。"""
+        """锁内惰性加载；损坏按上面分级策略降级，绝不抛出拖累调用方。"""
         if self._data is not None:
             return
         try:
@@ -144,19 +152,31 @@ class PluginConfigStore:
             self._rescue(raw, f"根不是对象（{type(parsed).__name__}）")
             return
         clean: dict = {}
+        bad: list = []
         for pid, ns in parsed.items():
             if isinstance(pid, str) and isinstance(ns, dict):
                 clean[pid] = ns
             else:
-                crash.warn(f"plugin-config 丢弃损坏命名空间 {pid!r}（类型 {type(ns).__name__}）")
-        self._data = clean
+                bad.append(pid)
+        if not bad:
+            self._data = clean
+            return
+        saved = self._save_broken(raw)
+        dropped = ", ".join(repr(p) for p in bad)
+        if saved:
+            crash.warn(f"plugin-config 部分命名空间损坏（{dropped}），已丢弃并保留"
+                       f"其余命名空间；原文另存 {saved}")
+        else:
+            crash.warn(f"plugin-config 部分命名空间损坏（{dropped}），已丢弃并保留"
+                       "其余命名空间（原文另存失败）")
+        self._data = clean                   # 正常命名空间不受连坐
+        try:
+            self._flush_data(clean)          # 自愈：盘上换成清洗后的有效状态
+        except OSError as e:
+            crash.warn(f"plugin-config 清洗后写回失败（下次保存会再试）：{e!r}")
 
-    def _rescue(self, text: str, reason: str) -> None:
-        """读不动的原文另存一份再按空继续（对齐主配置 `_rescue` 的策略）。
-
-        秒级时间戳撞名（同秒两次损坏）时加 `-1` / `-2` 后缀续位，不覆盖历次
-        抢救；另存失败不炸启动，只在诊断里说清。
-        """
+    def _save_broken(self, text: str) -> str | None:
+        """损坏原文另存 `broken-<时间戳>[-N].json`；返回文件名，失败返回 None。"""
         stamp = time.strftime("%Y%m%d-%H%M%S")
         path = self._path.with_name(f"{self._path.stem}.broken-{stamp}.json")
         n = 1
@@ -165,10 +185,15 @@ class PluginConfigStore:
             path = self._path.with_name(f"{self._path.stem}.broken-{stamp}-{n - 1}.json")
         try:
             path.write_text(text, encoding="utf-8")
-            saved = f"，原文另存 {path.name}"
+            return path.name
         except Exception:  # noqa: BLE001
-            saved = "（原文另存失败，只能放弃）"
-        crash.warn(f"plugin-config 损坏已按空配置继续（{reason}）{saved}")
+            return None                       # 抢救失败也只能放弃，不能炸启动
+
+    def _rescue(self, text: str, reason: str) -> None:
+        """整文件读不动：原文另存一份再按空继续（对齐主配置 `_rescue` 的策略）。"""
+        saved = self._save_broken(text)
+        note = f"，原文另存 {saved}" if saved else "（原文另存失败，只能放弃）"
+        crash.warn(f"plugin-config 损坏已按空配置继续（{reason}）{note}")
         self._data = {}
 
     # ------------------------------------------------------------ 读写（锁内）
@@ -176,25 +201,36 @@ class PluginConfigStore:
         with self._lock:
             self._ensure()
             ns = self._data.get(plugin_id)
-            return default if ns is None else ns.get(key, default)
+            if ns is None or key not in ns:
+                return default
+            return deepcopy(ns[key])          # 独立副本：调用方改返回值不碰存储（复审修正 1）
 
     def set(self, plugin_id: str, key: str, value) -> None:
         with self._lock:
             self._ensure()
-            self._data.setdefault(plugin_id, {})[key] = value
-            self._flush()
+            ns = dict(self._data.get(plugin_id) or {})
+            ns[key] = value
+            new_data = dict(self._data)
+            new_data[plugin_id] = ns
+            self._flush_data(new_data)        # 先落盘……
+            self._data = new_data             # ……成功才提交内存（复审修正 2）
 
     def delete(self, plugin_id: str, key: str) -> None:
         with self._lock:
             self._ensure()
             ns = self._data.get(plugin_id)
-            if ns is not None and key in ns:
-                del ns[key]
-                self._flush()                 # 键本来就不存在：不动文件
+            if ns is None or key not in ns:
+                return                        # 键本来就不存在：不动文件
+            new_ns = dict(ns)
+            del new_ns[key]
+            new_data = dict(self._data)
+            new_data[plugin_id] = new_ns
+            self._flush_data(new_data)
+            self._data = new_data
 
-    def _flush(self) -> None:
-        """锁内调用：全量原子写盘。失败向上抛（PluginConfig 记诊断后再抛）。"""
-        text = json.dumps(self._data, ensure_ascii=False, indent=2)
+    def _flush_data(self, data: dict) -> None:
+        """把给定快照原子写盘（不碰内存状态；set / delete 在成功后才提交）。"""
+        text = json.dumps(data, ensure_ascii=False, indent=2)
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, self._path)
@@ -207,9 +243,11 @@ class PluginConfig:
     - 键必须是非空 str；值必须 JSON 兼容（dict / list / str / bool / int /
       有限 float / None，嵌套同理，≤32 层），越界当场 TypeError / ValueError，
       不悄悄转字符串（施工单 P2 §3）。
-    - `get` 缺键返回调用方 default；`set` / `delete` 立即原子落盘，键不变时
-      `delete` 不动文件；落盘失败先记 crash 诊断再向调用方抛 OSError——
-      不静默假成功。
+    - `get` 缺键返回调用方 default；**存取双方都是深拷贝**（复审修正 1）——
+      改 `get` 返回的嵌套对象、或 `set` 之后再改原对象，都不影响已持久化的值。
+      `set` / `delete` 立即原子落盘，**先落盘成功才提交内存**（复审修正 2），
+      落盘失败保留原值；键不变时 `delete` 不动文件；落盘失败先记 crash 诊断
+      再向调用方抛 OSError——不静默假成功。
     - 实例只读：身份与仓引用不可替换（防线同 PluginContext）。
     """
 
@@ -258,6 +296,7 @@ class PluginConfig:
     def set(self, key: str, value) -> None:
         self._key(key)
         self._check_value(value)
+        value = deepcopy(value)               # 独立副本：之后改原对象不影响存储
         try:
             self._store.set(self._pid, key, value)
         except OSError as e:

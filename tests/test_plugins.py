@@ -525,11 +525,74 @@ class PluginConfigTests(unittest.TestCase):
         h = self.handle("hello")
         h.set("k", 1)
         with patch.object(crash_mod, "warn") as warn, \
-                patch.object(PluginConfigStore, "_flush", side_effect=OSError("盘满")):
+                patch.object(PluginConfigStore, "_flush_data", side_effect=OSError("盘满")):
             with self.assertRaises(OSError):
                 h.set("k2", 2)                                     # 明确报错，不假成功
         self.assertTrue(any("配置写入失败" in c.args[0] for c in warn.call_args_list))
         self.assertEqual(self.handle("hello").get("k"), 1)         # 原值仍在，进程活着
+
+    # ---- 复审修正 2：写入失败磁盘与内存都停在旧值（覆盖已有键 / 删除）
+    def test_overwrite_write_failure_keeps_old_value(self):
+        h = self.handle("hello")
+        h.set("k", 1)
+        with patch.object(PluginConfigStore, "_flush_data", side_effect=OSError("盘满")):
+            with self.assertRaises(OSError):
+                h.set("k", 2)
+        self.assertEqual(h.get("k"), 1)                            # 内存回滚
+        disk = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["hello"]["k"], 1)                    # 磁盘原值
+        self.assertNotIn("k2", disk["hello"])
+
+    def test_delete_write_failure_keeps_value(self):
+        h = self.handle("hello")
+        h.set("k", 1)
+        with patch.object(PluginConfigStore, "_flush_data", side_effect=OSError("盘满")):
+            with self.assertRaises(OSError):
+                h.delete("k")
+        self.assertEqual(h.get("k"), 1)                            # 内存没删
+        disk = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["hello"]["k"], 1)                    # 磁盘也没删
+
+    # ---- 复审修正 1：存取双方独立副本，嵌套结构一并隔离
+    def test_get_returns_independent_copy(self):
+        h = self.handle("hello")
+        h.set("conf", {"a": [1, 2]})
+        got = h.get("conf")
+        got["a"].append(999)
+        got["new"] = "x"
+        self.assertEqual(h.get("conf"), {"a": [1, 2]})             # 内存存储未被改
+        self.assertEqual(self.handle("hello", self.store()).get("conf"), {"a": [1, 2]})
+        disk = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["hello"]["conf"], {"a": [1, 2]})     # 磁盘未被改
+
+    def test_set_stores_independent_copy(self):
+        h = self.handle("hello")
+        original = {"a": [1, 2]}
+        h.set("conf", original)
+        original["a"].append(999)                                  # 写入后改原对象
+        original["b"] = "later"
+        self.assertEqual(h.get("conf"), {"a": [1, 2]})
+        self.assertEqual(self.handle("hello", self.store()).get("conf"), {"a": [1, 2]})
+        disk = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(disk["hello"]["conf"], {"a": [1, 2]})
+
+    # ---- 复审修正 3：混合正常与损坏命名空间——原文件留档、好的保留、盘上自愈
+    def test_partial_corruption_saves_original_and_keeps_good(self):
+        raw = json.dumps({"good": {"k": 1}, "bad": "文本", "bad2": [1, 2]},
+                         ensure_ascii=False)
+        self.cfg_path.write_text(raw, encoding="utf-8")
+        with patch.object(crash_mod, "warn") as warn:
+            self.assertEqual(self.handle("good").get("k"), 1)      # 正常命名空间保留
+            self.assertIsNone(self.handle("bad").get("anything"))  # 坏命名空间按空
+            self.assertIsNone(self.handle("bad2").get("anything"))
+        warns = [c.args[0] for c in warn.call_args_list]
+        self.assertTrue(any("部分命名空间损坏" in t and "另存" in t for t in warns))
+        self.assertTrue(any("'bad'" in t and "'bad2'" in t for t in warns))
+        broken = list(self.base.glob("plugins_config.broken-*.json"))
+        self.assertEqual(len(broken), 1)
+        self.assertEqual(broken[0].read_text(encoding="utf-8"), raw)   # 原始损坏文件留档
+        data = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(data, {"good": {"k": 1}})                     # 盘上自愈为清洗态
 
     # ---- 9 类型闸门：不支持类型明确报错，不悄悄转换
     def test_unsupported_types_rejected_cleanly(self):
