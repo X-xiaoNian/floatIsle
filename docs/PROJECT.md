@@ -344,7 +344,7 @@ cd D:\wisland-src
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
 | `test_agent_watch.py` | 14 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移；G4 复审：HMAC 匿名（同 id 稳定 / 16 位 / 密钥落盘复用） |
 | `test_feishu_calendar.py` | 14 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
-| `test_plugins.py` | 17 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删；P1 上下文门面：`plugin_id` / `api_version` 只读、日志带 `plugin/{id}` 前缀（note/warn 分档、exception 带栈）、日志设施炸掉不影响加载、宿主属性透传含后挂的 `ctx.island`、包目录插件同样拿到门面、上下文错误逐插件隔离 |
+| `test_plugins.py` | 18 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删；P1 上下文门面：`plugin_id` / `api_version` 只读、日志带 `plugin/{id}` 前缀（note/warn 分档、exception 带栈）、日志设施炸掉不影响加载、宿主属性透传含后挂的 `ctx.island`、包目录插件同样拿到门面、上下文错误逐插件隔离、setup 写自定义属性经门面落到宿主且页面读回（写透传，身份字段仍拒写） |
 | `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
 | `test_petface.py` | 11 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |

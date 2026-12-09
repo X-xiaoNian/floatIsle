@@ -88,6 +88,10 @@ class PluginLog:
         self._emit(message, is_warn=True, tb=traceback.format_exc())
 
 
+#: PluginContext 上禁止插件赋值 / 删除的名字：身份字段与内部槽位（含日志）。
+_LOCKED_ATTRS = frozenset({"plugin_id", "api_version", "_pid", "_host", "log"})
+
+
 class PluginContext:
     """每插件一个的上下文门面（P1 公共 API，见接口规范 §5）。
 
@@ -96,10 +100,13 @@ class PluginContext:
     - 其余属性一律 `__getattr__` 动态透传宿主 ctx——`ctx.island` / `ctx.pages`
       都是插件加载**之后**才挂上（app.py），必须透传引用，不能做属性快照。
 
-    实例只读：`__setattr__` / `__delattr__` 一律拒写，`_host` / `_pid` / `log`
-    槽位与身份字段同样封死——插件不能改身份、不能换宿主引用、不能替换日志
-    （施工单验收「插件 ID 不可由插件代码覆盖」落到普通赋值层面；`object.__setattr__`
-    级伪造不在防线内，同进程无沙箱是规范 §1 的前提）。
+    写入分类（复审二次修正）：
+    - `_LOCKED_ATTRS` 里的身份字段与内部槽位只读，赋值 / 删除一律
+      AttributeError——插件不能改身份、换宿主引用或替换日志（施工单验收
+      「插件 ID 不可由插件代码覆盖」；`object.__setattr__` 级伪造不在防线内，
+      同进程无沙箱是规范 §1 的前提）；
+    - **其余属性赋值 / 删除原样透传宿主**，保持 P1 前旧共享命名空间行为：
+      `ctx.foo = 1` 后宿主与所有门面都可见，`del ctx.foo` 同理。
 
     透传属于兼容层，不是插件稳定 API（规范 §5.1）：插件页面按旧方式读
     `ctx.media` 等继续工作，但新插件代码应只依赖上面三样与规范后续正式化的分组。
@@ -113,10 +120,14 @@ class PluginContext:
         object.__setattr__(self, "log", PluginLog(plugin_id))
 
     def __setattr__(self, name, value):
-        raise AttributeError(f"PluginContext 是只读门面，拒绝写入 {name!r}")
+        if name in _LOCKED_ATTRS:
+            raise AttributeError(f"PluginContext 身份字段只读，拒绝写入 {name!r}")
+        setattr(self._host, name, value)      # 其余属性：保持旧宿主共享行为
 
     def __delattr__(self, name):
-        raise AttributeError(f"PluginContext 是只读门面，拒绝删除 {name!r}")
+        if name in _LOCKED_ATTRS:
+            raise AttributeError(f"PluginContext 身份字段只读，拒绝删除 {name!r}")
+        delattr(self._host, name)
 
     @property
     def plugin_id(self) -> str:

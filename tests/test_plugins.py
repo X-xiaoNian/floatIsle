@@ -133,6 +133,24 @@ def setup(ctx):
     return []
 '''
 
+NOTE_PAGE = '''
+from floatisle.ui.pages.base import Page
+
+
+class NotePage(Page):
+    key = "note"
+    glyph = "N"
+    title = "便签"
+    height = 40
+
+
+def setup(ctx):
+    ctx.plugin_note = "setup 写入"          # 非身份属性：写透传宿主
+    page = NotePage(ctx)
+    page.note_seen = ctx.plugin_note        # 页面经同一门面读回
+    return [page]
+'''
+
 
 class Ctx:
     def __init__(self):
@@ -279,6 +297,14 @@ class PluginTests(unittest.TestCase):
             with self.assertRaises(AttributeError):
                 delattr(pc, name)
         self.assertEqual(pc.plugin_id, "hello")       # 折腾一轮后身份未动
+        # 复审二次修正：其余属性写 / 删恢复旧宿主行为——写进门面落到宿主命名空间
+        pc.plugin_note = "hi"
+        self.assertEqual(self.ctx.plugin_note, "hi")           # 宿主可见（共享）
+        self.assertEqual(pc.plugin_note, "hi")                 # 门面读回
+        delattr(pc, "plugin_note")
+        self.assertFalse(hasattr(self.ctx, "plugin_note"))
+        with self.assertRaises(AttributeError):
+            delattr(pc, "plugin_note")                         # 宿主上也没了
         # 宿主属性透传：读得到、宿主缺失时 AttributeError
         self.assertEqual(pc.host_marker, "host-ok")
         with self.assertRaises(AttributeError):
@@ -343,6 +369,17 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(page.ctx.host_marker, "host-ok")    # 页面持有门面后仍透传
         self.ctx.island = "late-bound"                       # 宿主后挂属性也能看到
         self.assertEqual(page.ctx.island, "late-bound")
+
+    def test_setup_write_reaches_host_and_page_reads_back(self):
+        # 复审二次修正：setup 里写自定义属性，页面经同一个门面仍能读取
+        self._put(self.builtin, "notepg", NOTE_PAGE)
+        cfg.data["plugins"] = {"enabled": ["notepg"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual(len(pages), 1)
+        page = pages[0]
+        self.assertEqual(page.note_seen, "setup 写入")          # setup 期读回
+        self.assertEqual(page.ctx.plugin_note, "setup 写入")    # 页面持有门面再读
+        self.assertEqual(self.ctx.plugin_note, "setup 写入")    # 落到宿主（共享可见）
 
     def test_disabled_plugin_creates_no_context(self):
         self._put(self.builtin, "hello", IDENT)              # 身份写在 setup 里
