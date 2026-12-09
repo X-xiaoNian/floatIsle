@@ -14,7 +14,6 @@ import json
 import os
 import tempfile
 import threading
-import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -227,6 +226,7 @@ def setup(ctx):
 
 def on_stop(ctx):
     time.sleep(0.05)
+    ctx.hook_log.append("stop:" + ctx.plugin_id)
 '''
 
 
@@ -850,19 +850,21 @@ class PluginLifecycleTests(unittest.TestCase):
         self.assertNotIn(":quiet", "".join(self.ctx.hook_log))
         self.assertEqual(m.states()["quiet"], "disabled")
 
-    # ---- 10：清理有界——多个慢钩子全部执行完、总耗时有宽松上界
-    def test_stop_completes_bounded(self):
+    # ---- 10：有限慢钩子全部执行完、按逆序清理。注意口径：本测试只证明
+    #      「有限工作量的钩子会被完整执行」；管理器**不能**限制任意插件的
+    #      执行时长——阻塞限制是契约约束（on_stop 必须快速返回，违约仍可能
+    #      阻塞退出），见 stop_all docstring 与接口规范 §4.2。
+    def test_stop_runs_all_slow_hooks_in_reverse(self):
         self._put("a", SLOWSTOP)
         self._put("b", SLOWSTOP)
         cfg.data["plugins"] = {"enabled": ["a", "b"]}
         m = self.mgr()
         m.load_enabled({"home"})
         m.start_all()
-        t0 = time.monotonic()
         m.stop_all()
-        elapsed = time.monotonic() - t0
+        self.assertEqual([l for l in self.ctx.hook_log if l.startswith("stop:")],
+                         ["stop:b", "stop:a"])         # 慢钩子全执行 + 逆序清理
         self.assertEqual(m.states(), {"a": "stopped", "b": "stopped"})
-        self.assertLess(elapsed, 5.0)                  # 0.1s 实际工作 vs 5s 宽松上界
 
     # ---- 簿记卫生：states() 是副本；list_all 的 loaded / state 字段与真实一致
     def test_states_snapshot_and_list_all_fields(self):
