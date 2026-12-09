@@ -1601,9 +1601,11 @@ class SettingsPage(Page):
             card = self._card(
                 "service", "插件", *rows,
                 Label("开关只写 config.json，不会热加载：任何加载 / 卸载都要重启浮屿。"
-                      "状态是上一次启动的真实结果，「已启用 · 待重启生效」表示开关已打开、"
-                      "还没尝试加载。把插件（.py 文件或带 __init__.py 的目录）丢进上面的目录，"
-                      "点「重新扫描」只会重新读目录，不会执行插件代码。", 10.5, level=3, wrap=True))
+                      "状态是当前进程的真实结果——「已启用 · 待重启生效」表示开关已打开、"
+                      "还没尝试加载；「当前仍在运行 · 重启后停用」表示开关已关掉，但插件在这个"
+                      "进程里还跑着（关开关不会当场卸载）。把插件（.py 文件或带 __init__.py "
+                      "的目录）丢进上面的目录，点「重新扫描」只会重新读目录，不会执行插件代码。",
+                      10.5, level=3, wrap=True))
             self._fill_plugins()
             return card
 
@@ -1842,6 +1844,10 @@ class SettingsPage(Page):
             if pm is not None:
                 pm.set_enabled(_name, bool(on))
             self._applied(f"插件 {_name} 已{'启用' if on else '停用'}（重启后生效）")
+            # 开关只写配置，运行状态不会跟着变——但「已启用 / 当前仍在运行」这行字
+            # 必须立刻跟上开关，否则用户以为点了没用。延到下一轮事件循环重建列表：
+            # 此刻正站在这个 Switch 的 toggled 里，就地拆掉它自己不安全。
+            QtCore.QTimer.singleShot(0, self._fill_plugins)
 
         sw.toggled.connect(on_toggled)
         text = self._plugin_status_text(info)

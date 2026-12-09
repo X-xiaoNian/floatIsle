@@ -29,7 +29,7 @@ from floatisle.core.config import cfg  # noqa: E402
 from floatisle.core.plugin import (  # noqa: E402
     STAGE_DEPS, STAGE_IMPORT, STAGE_METADATA, STAGE_SETUP,
     UI_BLOCKED_DEPS, UI_BLOCKED_META, UI_DISABLED, UI_FAILED, UI_LOADED,
-    UI_PENDING, UI_STARTED, UI_STOPPED, plugin_status,
+    UI_PENDING, UI_RUNNING_DISABLED, UI_STARTED, UI_STATUS_LABELS, UI_STOPPED, plugin_status,
 )
 from floatisle.core.plugin import PluginManager  # noqa: E402
 from floatisle.ui.pages.settings import SettingsPage, Switch  # noqa: E402
@@ -355,6 +355,100 @@ class PluginLoadStateTests(unittest.TestCase):
         pm.set_enabled("hello", True)                       # 幂等
         self.assertEqual(cfg.get("plugins.enabled"), ["hello"])
 
+    # ------------------------------------------------- 复审单（2026-12-09）
+    def test_disabling_a_running_plugin_keeps_it_running(self):
+        """插件跑着的时候关开关：生命周期不动，界面说「重启后停用」。
+
+        开关只写 `plugins.enabled`，卸载要等重启——这是 P6 的既有契约。界面若
+        跟着开关显示「未启用」，用户就以为它已经停了，而它其实还在发事件、还占
+        着页面。所以这两个状态必须分开说。
+        """
+        self._put(self.external, "hello", PLAIN)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        pm.start_all()
+        self.assertEqual(pm.states()["hello"], "started")
+
+        pm.set_enabled("hello", False)                    # 只是写配置
+        info = self._one(pm, "hello")
+        self.assertEqual(pm.states()["hello"], "started",
+                         "关开关不许改生命周期簿记——它确实还在跑")
+        self.assertFalse(info["enabled"])
+        self.assertTrue(info["loaded"])
+        self.assertEqual(info["state"], "started")
+        self.assertEqual(info["status"], UI_RUNNING_DISABLED)
+        self.assertEqual(info["status_label"], "当前仍在运行 · 重启后停用")
+
+    def test_never_enabled_plugin_still_reads_disabled(self):
+        """从没启用过的插件不能因为新增了一档就改口。"""
+        self._put(self.external, "idle", PLAIN)
+        cfg.data["plugins"] = {"enabled": ["other"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        info = self._one(pm, "idle")
+        self.assertEqual(info["state"], "disabled")       # load_enabled 记的「没参与」
+        self.assertEqual(info["status"], UI_DISABLED)
+        self.assertEqual(info["status_label"], "未启用")
+        self.assertFalse(self._flag(self.external, "idle").exists())
+
+    def test_enabled_but_unloaded_still_says_restart(self):
+        """开关开了但本次进程没加载过：不能被新分支吞成「仍在运行」。"""
+        self._put(self.external, "late", PLAIN)
+        cfg.data["plugins"] = {"enabled": ["late"]}
+        pm = self.mgr()
+        pm.rescan()
+        info = self._one(pm, "late")
+        self.assertEqual(info["state"], "")
+        self.assertEqual(info["status"], UI_PENDING)
+        self.assertEqual(info["status_label"], "已启用 · 待重启生效")
+
+    def test_reenabling_restores_the_real_running_label(self):
+        """关了又开：状态跟着开关回到当前真实运行状态，而不是卡在停用文案上。"""
+        self._put(self.external, "hello", PLAIN)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        pm.start_all()
+
+        pm.set_enabled("hello", False)
+        self.assertEqual(self._one(pm, "hello")["status"], UI_RUNNING_DISABLED)
+        pm.set_enabled("hello", True)
+        info = self._one(pm, "hello")
+        self.assertEqual(info["status"], UI_STARTED)
+        self.assertEqual(info["status_label"], "已启动")
+        self.assertEqual(pm.states()["hello"], "started")
+
+    def test_disabled_before_stopping_reads_running_then_disabled(self):
+        """关开关后停掉进程：`stop_all()` 之后才允许说「未启用」。"""
+        self._put(self.external, "hello", PLAIN)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        pm.start_all()
+        pm.set_enabled("hello", False)
+        self.assertEqual(self._one(pm, "hello")["status"], UI_RUNNING_DISABLED)
+        pm.stop_all()
+        self.assertEqual(pm.states()["hello"], "stopped")
+        info = self._one(pm, "hello")
+        # 已经退出钩子跑完、不在跑：这时说「当前仍在运行」就是谎报，退回未启用。
+        self.assertFalse(info["enabled"])
+        self.assertEqual(info["status"], UI_DISABLED)
+        self.assertEqual(info["status_label"], "未启用")
+
+    def test_disabling_a_failed_plugin_does_not_claim_it_runs(self):
+        """失败过的插件关开关：本来就没跑，不能借新状态说自己「仍在运行」。"""
+        self._put(self.external, "bad", BAD_SETUP)
+        cfg.data["plugins"] = {"enabled": ["bad"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        self.assertEqual(self._one(pm, "bad")["status"], UI_FAILED)
+        pm.set_enabled("bad", False)
+        info = self._one(pm, "bad")
+        self.assertEqual(info["state"], "failed")         # 簿记照旧
+        self.assertEqual(info["status"], UI_DISABLED)
+        self.assertEqual(info["status_label"], "未启用")
+
     # ---------------------------------------------------------------- 8
     def test_dependency_failure_is_diagnosed(self):
         self._put(self.external, "needy", PLAIN)
@@ -512,14 +606,19 @@ class PluginSettingsCardTests(unittest.TestCase):
     def _plugin_rows(self, page, mgr):
         names = {i["name"] for i in mgr.list_all()}
         out = {}
+        # 按标题精确度加权：插件行标题是「名字」或「标题（名字）」；忽略行标题是
+        # 「hello.flag」这种带后缀的文件名，也会包含插件名，不能让它抢走真行。
         for r in page.findChildren(QtWidgets.QWidget):
             if not (hasattr(r, "note_text") and hasattr(r, "title_text")):
                 continue
             text = r.title_text
             for name in names:
-                if name in text:
-                    out[name] = r
-        return out
+                if name not in text:
+                    continue
+                rank = 2 if text == name else 1 if text.endswith(f"（{name}）") else 0
+                if name not in out or rank > out[name][0]:
+                    out[name] = (rank, r)
+        return {k: v[1] for k, v in out.items()}
 
     # ---------------------------------------------------------------- 11
     def test_switch_toggles_config_and_says_restart(self):
@@ -544,6 +643,44 @@ class PluginSettingsCardTests(unittest.TestCase):
         rows = self._plugin_rows(page, mgr)
         sw = rows["hello"].findChildren(Switch)
         self.assertTrue(sw[0].on, "配置里启用的插件，开关要开着")
+
+    # ------------------------------------------------- 复审单（2026-12-09）
+    def test_switch_off_a_running_plugin_says_restart_to_stop(self):
+        """设置页上关掉已启动插件：行文立刻改成「当前仍在运行」，不谎报已停用。"""
+        self._put(self.external, "hello", PLAIN)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        page, mgr = self.page()
+        mgr.load_enabled({"home"})
+        mgr.start_all()
+        page._fill_plugins()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("已启动", rows["hello"].note_text)
+
+        sw = rows["hello"].findChildren(Switch)[0]
+        sw.set_on(False, emit=True)
+        self.assertEqual(cfg.get("plugins.enabled"), [])
+        self.assertEqual(mgr.states()["hello"], "started", "关开关不动生命周期")
+        # 列表重建被延到下一轮事件循环（不能就地拆掉正在发信号的开关）
+        QtWidgets.QApplication.processEvents()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("当前仍在运行", rows["hello"].note_text)
+        self.assertIn("重启后停用", rows["hello"].note_text)
+
+        # 再打开：回到真实运行状态，不卡在停用文案上
+        sw = rows["hello"].findChildren(Switch)[0]
+        sw.set_on(True, emit=True)
+        QtWidgets.QApplication.processEvents()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("已启动", rows["hello"].note_text)
+        self.assertNotIn("重启后停用", rows["hello"].note_text)
+
+    def test_switch_off_a_never_enabled_plugin_still_says_disabled(self):
+        """没启用过的插件开关还是 off：行文仍是「未启用」，不能被新状态吞掉。"""
+        self._put(self.external, "idle", PLAIN)
+        page, mgr = self.page()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("未启用", rows["idle"].note_text)
+        self.assertNotIn("当前仍在运行", rows["idle"].note_text)
 
     # ---------------------------------------------------------------- 10
     def test_status_line_is_readable_in_every_palette(self):

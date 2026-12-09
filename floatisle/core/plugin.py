@@ -130,7 +130,8 @@ STAGE_LABELS = {
 #: 界面状态码（P6）。全部由真实簿记推出：开关读 `cfg`，加载结果读 `_states`，
 #: 失败阶段读 `_stages`，元信息错误读 `read_manifest()`。没有后端事实的状态
 #: （「热重载中」「已卸载」这类）不在这张表里，界面也不许自己编。
-UI_DISABLED = "disabled"              # 开关未开
+UI_DISABLED = "disabled"              # 开关未开，本次进程也没有加载过
+UI_RUNNING_DISABLED = "running_disabled"   # 开关已关，但本次进程仍在跑（重启后停用）
 UI_PENDING = "pending"                # 开关开了，但本次进程还没尝试加载（重启后生效）
 UI_LOADED = "loaded"                  # import + setup 成功
 UI_STARTED = "started"                # on_start 也过了
@@ -141,6 +142,7 @@ UI_BLOCKED_META = "blocked_meta"      # plugin.json 读不出来或结构非法
 
 UI_STATUS_LABELS = {
     UI_DISABLED: "未启用",
+    UI_RUNNING_DISABLED: "当前仍在运行 · 重启后停用",
     UI_PENDING: "已启用 · 待重启生效",
     UI_LOADED: "已加载",
     UI_STARTED: "已启动",
@@ -151,24 +153,40 @@ UI_STATUS_LABELS = {
 }
 
 
+#: 生命周期上「此刻确实在这个进程里跑着」的状态。关掉开关不会让它们退回去——
+#: 加载与卸载都只在启动时发生，`_states` 必须照实记，界面不许替它改口。
+_UI_RUNNING_STATES = ("loaded", "started", "stopping")
+
+
 def plugin_status(*, enabled: bool, state: str = "", stage: str = "",
                   manifest_problem: str = "") -> tuple[str, str]:
     """把「开关 + 生命周期状态 + 失败阶段」压成一个状态码与中文名。
 
     优先级说明：`manifest_problem` 是**文件层面**的缺陷（JSON 坏了 / 字段类型不对），
-    与启不启用无关，所以它压在开关之上；其余一律先看开关——开关没开的插件根本没参与
-    过加载，把它标成「启动失败」是凭空造状态（施工单 P6 §4/§5）。
+    与启不启用无关，所以它压在开关之上；其余先看「此刻是否真在跑」，再看开关——
+    开关只写配置、卸载要等重启，所以「已加载 / 已启动 + 开关已关」是一个真实且
+    常见的中间态，必须自成一档，不能跟「从没启用过」混成一句话（复审单 2026-12-09）。
+    从没参与过加载的插件（`state` 为空或 `disabled`）开关没开才说「未启用」，
+    把它标成「启动失败」是凭空造状态（施工单 P6 §4/§5）。
 
     返回 `(code, label)`：`code` 供界面挑颜色，`label` 直接显示，界面不做二次翻译。
     """
     if manifest_problem:
         return UI_BLOCKED_META, UI_STATUS_LABELS[UI_BLOCKED_META]
+    if state in _UI_RUNNING_STATES:
+        # 跑着就是跑着。开关关了只表示「下次启动不加载」，不是「现在已停用」。
+        if not enabled:
+            return (UI_RUNNING_DISABLED,
+                    UI_STATUS_LABELS[UI_RUNNING_DISABLED])
+        if state == "loaded":
+            return UI_LOADED, UI_STATUS_LABELS[UI_LOADED]
+        if state == "started":
+            return UI_STARTED, UI_STATUS_LABELS[UI_STARTED]
+        return UI_STOPPED, UI_STATUS_LABELS[UI_STOPPED]
     if not enabled:
+        # 这里只剩「本次进程没跑起来」的那批：没启用、导入/setup 失败、依赖被拦。
+        # 失败过的插件关掉开关后如实显示未启用——它本来也没在跑。
         return UI_DISABLED, UI_STATUS_LABELS[UI_DISABLED]
-    if state == "loaded":
-        return UI_LOADED, UI_STATUS_LABELS[UI_LOADED]
-    if state == "started":
-        return UI_STARTED, UI_STATUS_LABELS[UI_STARTED]
     if state in ("stopping", "stopped"):
         return UI_STOPPED, UI_STATUS_LABELS[UI_STOPPED]
     if state == "failed":
@@ -180,6 +198,7 @@ def plugin_status(*, enabled: bool, state: str = "", stage: str = "",
     # 开关开了但还没有加载结果：本次进程启动时它还不存在（手动重扫才发现的），
     # 或者 `load_enabled()` 尚未跑过。这张表里唯一诚实的说法就是「待重启生效」。
     return UI_PENDING, UI_STATUS_LABELS[UI_PENDING]
+
 
 #: 全部插件配置共用的落盘文件（P2）。与主程序 config.json 物理隔离，data/ 不进仓库。
 _PLUGIN_CONFIG_FILE = DATA_DIR / "plugins_config.json"
