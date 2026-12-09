@@ -46,8 +46,10 @@ P4（施工单-P4-事件与后台任务.md）：门面新增 `ctx.events` / `ctx
   分发永远在 Qt 主线程（跨线程发射经 bg.ui 投递），载荷按订阅者各给独立
   深拷贝；回调异常逐个隔离；同名递归发布拒绝、嵌套超限拒绝。
 - 后台任务：复用 `core/bg.py` 的共享线程池（`submit_bg`），不另建线程设施；
-  句柄给状态 / 协作取消请求 / 结果与异常读取；单插件在册任务有上限（拒绝
-  策略可观测）；取消是**协作式**语义——不宣称可强杀线程。stop_all 顺序：
+  句柄给状态 / 协作取消请求 / 结果与异常读取；工作函数签名 `fn(task, *args)`
+  （第一个参数即句柄，开局可读取消状态）；单插件在册任务有上限（拒绝
+  策略可观测）；提交与关闸同锁协调（close 后必拒新任务、提交失败不留登记）；
+  取消是**协作式**语义——不宣称可强杀线程。stop_all 顺序：
   先拒新任务提交，再请求取消在册任务，最后释放订阅，然后才跑 on_stop 钩子
   （钩子在一个不再收事件、任务已被请求停止的安静环境里清理）。
 """
@@ -398,6 +400,8 @@ class PluginEventHub:
 
     惰性接线：某事件第一个订阅出现才 connect 主程序信号，最后一个订阅取消
     即 disconnect——无订阅时对主程序零连接、零回调（接口规范 §8 空载成本）。
+    接线失败（来源服务缺失 / connect 抛错）时本次订阅**整体回滚**——不留无效
+    订阅、不留残留 `_slots`，异常向调用方明确抛出；修复来源后重新订阅即恢复。
     """
 
     def __init__(self, host):
@@ -420,11 +424,13 @@ class PluginEventHub:
         for sub in self._subs.get(event, {}).values():
             if sub._plugin == plugin_id and sub._cb is callback:
                 return sub                   # 重复订阅去重：返回既有句柄
+        if event in _PLUGIN_EVENTS and event not in self._slots:
+            self._wire(event)                # 先接线（复审修正）：失败即整体抛出，
+                                             # 不登记无效订阅、不留残留 _slots；
+                                             # 修复来源后重新订阅即恢复
         self._sid_seq += 1
         sub = _Subscription(self, self._sid_seq, plugin_id, event, callback)
         self._subs.setdefault(event, {})[sub._sid] = sub
-        if event in _PLUGIN_EVENTS and event not in self._slots:
-            self._wire(event)
         return sub
 
     def publish(self, plugin_id: str, event: str, payload=None) -> None:
@@ -525,8 +531,9 @@ class PluginTask:
 
     - `cancel()`：queued 任务真取消（工作函数不再执行，返回 True）；已在运行
       或已结束的任务只记录**协作式取消请求**（返回 False）——Python 无法安全
-      终止线程，是否响应、何时响应由工作函数自行决定（轮询 `cancel_requested`）。
-      不宣称可强杀任意线程（施工单 P4 §4）。
+      终止线程，是否响应、何时响应由工作函数自行决定：句柄经 `submit` 作为
+      **第一个参数**传给工作函数（`fn(task, *args)`），从开始执行起即可读
+      `cancel_requested`。不宣称可强杀任意线程（施工单 P4 §4）。
     - `result(timeout=None)`：阻塞至结束后取值，失败重抛任务异常，被取消抛
       concurrent.futures.CancelledError。**勿在主线程不限时调用**（会卡 UI）。
     - `exception()`：结束后返回任务异常（未失败为 None），不阻塞。
@@ -611,18 +618,27 @@ class PluginTasksHub:
         self._closed = False
 
     def submit(self, plugin_id: str, fn, *args) -> PluginTask:
-        if self._closed:
-            raise RuntimeError("任务设施已随插件系统退出关闭，拒绝新任务")
+        """提交后台任务；池线程执行 `fn(task, *args)`——`task` 是本任务句柄，
+        工作函数**从第一条指令起**即可读 `cancel_requested` 协作响应取消
+        （复审修正：不依赖 submit 返回之后才赋值的外部闭包变量）。
+
+        关闸与登记共用 `self._lock`（复审修正）：closed 检查、上限检查、
+        Future 获取与在册登记在同一锁段内完成——close() 与 submit() 并发时，
+        要么本任务整体被拒（什么都不登记），要么 close 看到它时 Future 已在册
+        可真取消；submit_bg 失败发生在登记之前，不遗留占名额的在册记录。
+        """
         if not callable(fn):
             raise TypeError("后台任务必须可调用")
         with self._lock:
+            if self._closed:
+                raise RuntimeError("任务设施已随插件系统退出关闭，拒绝新任务")
             if len(self._active.get(plugin_id, ())) >= _TASK_ACTIVE_MAX:
                 raise RuntimeError(
                     f"plugin/{plugin_id} 在册任务已达上限 {_TASK_ACTIVE_MAX}，"
                     "新任务被拒绝（等待已有任务完成或清理后再试）")
             task = PluginTask(self, plugin_id)
+            task._future = submit_bg(self._run, task, fn, args)
             self._active.setdefault(plugin_id, []).append(task)
-        task._future = submit_bg(self._run, task, fn, args)
         return task
 
     # ------------------------------------------------------------ 池线程侧
@@ -630,7 +646,7 @@ class PluginTasksHub:
         with task._lock:
             task._state = "running"
         try:
-            result = fn(*args)
+            result = fn(task, *args)          # 句柄作第一个参数：开局即可读取消状态
         except Exception as e:  # noqa: BLE001
             with task._lock:
                 task._state = "failed"
@@ -640,7 +656,8 @@ class PluginTasksHub:
             with task._lock:
                 task._state = "done"
                 task._result = result
-        self._retire(task)
+        finally:
+            self._retire(task)                # 无论成败（含取消请求后自行退出）都在册清零
 
     def _retire(self, task: PluginTask) -> None:
         with self._lock:
@@ -661,7 +678,10 @@ class PluginTasksHub:
             t.cancel()
 
     def close(self) -> None:
-        self._closed = True
+        """退出关闸：先与 submit 同锁置 closed（此后提交必被拒），再请求取消
+        全部在册任务（queued 真取消、running 记协作请求）——不 join、不等待。"""
+        with self._lock:
+            self._closed = True
         self.cancel_all()
 
 
@@ -684,8 +704,10 @@ class PluginEventsView:
 class PluginTasksView:
     """`ctx.tasks`：绑定单个插件的后台任务提交视图（P4 公共 API）。
 
-    任务在共享池线程执行 `fn(*args)`；要更新 UI，把回调经 `bg.ui`（或 Qt
-    信号）投递回主线程——不要在池线程碰 Qt 控件（接口规范 §5）。
+    任务在共享池线程执行 `fn(task, *args)`——第一个参数是本任务句柄，工作
+    函数从第一条指令起即可读 `cancel_requested`（不依赖 submit 返回后才赋值
+    的外部闭包变量）；要更新 UI，把回调经 `bg.ui`（或 Qt 信号）投递回主
+    线程——不要在池线程碰 Qt 控件（接口规范 §5）。
     """
 
     __slots__ = ("_hub", "_pid")

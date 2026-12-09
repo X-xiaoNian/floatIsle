@@ -26,6 +26,7 @@ from PySide6 import QtCore, QtWidgets
 
 from floatisle.core import bg as bg_mod
 from floatisle.core import crash as crash_mod
+from floatisle.core import plugin as plugin_mod
 from floatisle.core.config import cfg
 from floatisle.core.plugin import (
     PLUGIN_API_VERSION, _EVENT_RECURSION_MAX, _TASK_ACTIVE_MAX, PluginConfig,
@@ -903,14 +904,14 @@ import time
 
 
 def setup(ctx):
-    def runner():
-        while not ctx.task.cancel_requested:
+    def runner(task):
+        while not task.cancel_requested:
             time.sleep(0.01)
         return "cooperative"
 
     ctx.task = ctx.tasks.submit(runner)
 
-    def followup():
+    def followup(task):
         return "queued-done"
 
     ctx.task2 = ctx.tasks.submit(followup)
@@ -1100,6 +1101,49 @@ class PluginEventsTests(unittest.TestCase):
         self.assertEqual(got, list(range(_EVENT_RECURSION_MAX)))   # 8 层后拒绝
         self.assertTrue(any("嵌套" in c.args[0] for c in warn.call_args_list))
 
+    # ---- 复审修正 3：接线失败（来源服务缺失）整体回滚，修复后重新订阅成功
+    def test_subscribe_wire_failure_rollback_recovers(self):
+        bare = Ctx()
+        hub = PluginEventHub(bare)                     # 没有任何来源服务
+        view = PluginEventsView(hub, "a")
+        with self.assertRaises(RuntimeError):
+            view.subscribe("media.changed", lambda d: None)
+        self.assertEqual(hub._subs, {})                # 不留无效订阅
+        self.assertEqual(hub._slots, {})               # 不留错误接线记录
+        bare.media = FakeSvc()                         # 修复：补上来源服务
+        got = []
+        sub = view.subscribe("media.changed", lambda d: got.append(d))
+        bare.media.changed.emit({"title": "曲一"})
+        self.assertEqual(got, [{"title": "曲一"}])     # 重新订阅可用
+        sub.cancel()
+
+    # ---- 复审修正 3：connect 抛错回滚，不残留 _slots；其他事件既有订阅不受影响
+    def test_subscribe_connect_failure_rolls_back_and_others_unaffected(self):
+        class BoomSig:
+            def connect(self, slot):
+                raise RuntimeError("connect 炸了")
+
+            def disconnect(self, slot):
+                pass
+
+        class BoomSvc:
+            changed = BoomSig()
+
+        self.ctx.media = BoomSvc()                     # 接线必炸的假服务
+        got_other = []
+        self.view("b").subscribe("notify.notified", lambda d: got_other.append(d))
+        with self.assertRaises(RuntimeError):
+            self.view("a").subscribe("media.changed", lambda d: None)
+        self.assertIsNone(self.hub._subs.get("media.changed"))    # 无效订阅已回滚
+        self.assertNotIn("media.changed", self.hub._slots)        # 无残留 _slots
+        self.ctx.media = FakeSvc()                     # 修复后重新订阅成功
+        got = []
+        self.view("a").subscribe("media.changed", lambda d: got.append(d))
+        self.ctx.media.changed.emit({"title": "曲一"})
+        self.assertEqual(got, [{"title": "曲一"}])
+        self.ctx.notify.notified.emit({"app": "x"})    # b 的既有订阅不受影响
+        self.assertEqual(got_other, [{"app": "x"}])
+
     # ---- 3：stop_all 自动退订并关闸（插件没手动取消也清干净）
     def test_stop_all_cancels_subscriptions_and_closes_facilities(self):
         self._put("a", EVT_SUB)
@@ -1118,7 +1162,7 @@ class PluginEventsTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             facade.events.publish("plugin.a.x", {})
         with self.assertRaises(RuntimeError):
-            facade.tasks.submit(lambda: None)
+            facade.tasks.submit(lambda task: None)
         self.assertEqual(m.states(), {"a": "stopped"})
 
 
@@ -1155,9 +1199,9 @@ class PluginTasksTests(unittest.TestCase):
             time.sleep(0.005)
         return task.state
 
-    # ---- 6：执行、完成、结果读取
+    # ---- 6：执行、完成、结果读取（工作函数签名 fn(task, *args)）
     def test_submit_result_and_state(self):
-        t = self.view.submit(lambda x, y: x + y, 1, 2)
+        t = self.view.submit(lambda task, x, y: x + y, 1, 2)
         self.assertEqual(t.result(10), 3)
         self.assertEqual(t.state, "done")
         self.assertTrue(t.done)
@@ -1168,7 +1212,7 @@ class PluginTasksTests(unittest.TestCase):
     def test_cancel_queued_never_runs(self):
         gate = self._block_pool(8)                     # 8 个 worker 全占住
         ran = []
-        t = self.view.submit(lambda: ran.append(1))
+        t = self.view.submit(lambda task: ran.append(1))
         self.assertEqual(self._wait_state(t, "queued"), "queued")
         self.assertTrue(t.cancel())                    # 排队中：真取消
         self.assertEqual(t.state, "cancelled")
@@ -1178,14 +1222,17 @@ class PluginTasksTests(unittest.TestCase):
         time.sleep(0.2)                                # worker 释放后也不会跑它
         self.assertEqual(ran, [])
 
-    # ---- 7（运行中）：协作式取消——请求记上，是否响应由工作函数决定
+    # ---- 7（运行中）+ 复审修正：协作式取消——句柄经第一个参数传入，工作函数
+    #      从第一条指令就能读取消状态（不依赖 submit 返回后才赋值的闭包变量）
     def test_cancel_running_requests_cooperation(self):
-        def worker():
-            for _ in range(2000):
-                if t.cancel_requested:
-                    return "stopped"
+        seen = []
+
+        def worker(task):
+            seen.append((isinstance(task, PluginTask), task.cancel_requested))
+            deadline = time.monotonic() + 10
+            while not task.cancel_requested and time.monotonic() < deadline:
                 time.sleep(0.01)
-            return "never-cancelled"
+            return "stopped"
 
         t = self.view.submit(worker)
         self.assertEqual(self._wait_state(t, "running"), "running")
@@ -1193,10 +1240,11 @@ class PluginTasksTests(unittest.TestCase):
         self.assertTrue(t.cancel_requested)
         self.assertEqual(t.result(10), "stopped")      # 工作函数自行响应退出
         self.assertEqual(t.state, "done")
+        self.assertEqual(seen, [(True, False)])        # 开局即拿到句柄、开局未请求取消
 
     # ---- 8：任务异常被隔离并记录，其他任务不受影响
     def test_task_failure_isolated_and_diagnosed(self):
-        def boom():
+        def boom(task):
             raise RuntimeError("任务炸了")
 
         with patch.object(crash_mod, "warn") as warn:
@@ -1208,23 +1256,23 @@ class PluginTasksTests(unittest.TestCase):
         self.assertTrue(t.done)
         texts = [c.args[0] for c in warn.call_args_list]
         self.assertTrue(any("plugin/a" in x and "RuntimeError" in x for x in texts))
-        t2 = self.view.submit(lambda: "ok")            # 别的任务照常
+        t2 = self.view.submit(lambda task: "ok")       # 别的任务照常
         self.assertEqual(t2.result(10), "ok")
 
     # ---- 11：在册（排队+运行）超上限 → 当场拒绝，可观测；插件间上限互相独立
     def test_per_plugin_cap_rejects_and_isolates(self):
         gate = self._block_pool(8)                     # 池全占住：提交即排队
-        tasks = [self.view.submit(lambda: None) for _ in range(_TASK_ACTIVE_MAX)]
+        tasks = [self.view.submit(lambda task: None) for _ in range(_TASK_ACTIVE_MAX)]
         self.assertTrue(all(x.state == "queued" for x in tasks))
         with self.assertRaises(RuntimeError):
-            self.view.submit(lambda: None)             # 第 17 个被拒
-        other = PluginTasksView(self.hub, "b").submit(lambda: None)   # b 不受 a 上限牵连
+            self.view.submit(lambda task: None)        # 第 17 个被拒
+        other = PluginTasksView(self.hub, "b").submit(lambda task: None)   # b 不受 a 上限牵连
         self.assertEqual(other.state, "queued")
         gate.set()
         for x in tasks:
             x.result(10)                               # 放行后排队的全部跑完
         other.result(10)
-        t = self.view.submit(lambda: "again")          # 在册清空后可再提交
+        t = self.view.submit(lambda task: "again")     # 在册清空后可再提交
         self.assertEqual(t.result(10), "again")
 
     # ---- 9 + 12：stop_all 请求取消（queued 真取消 / running 协作请求）、
@@ -1244,7 +1292,7 @@ class PluginTasksTests(unittest.TestCase):
         self.assertEqual(self.ctx.hook_log[-1], ("stop", True, "cancelled"))
         self.assertEqual(self.ctx.task2.state, "cancelled")
         with self.assertRaises(RuntimeError):          # 退出后拒绝新任务
-            m._facades["a"].tasks.submit(lambda: None)
+            m._facades["a"].tasks.submit(lambda task: None)
         self.assertEqual(self.ctx.task.result(10), "cooperative")  # 协作退出后取值
         gate.set()
 
@@ -1252,7 +1300,7 @@ class PluginTasksTests(unittest.TestCase):
     def test_exit_does_not_wait_for_stuck_task(self):
         gate = threading.Event()
         self.addCleanup(gate.set)
-        t = self.view.submit(lambda: gate.wait(10))    # 卡住的任务
+        t = self.view.submit(lambda task: gate.wait(10))   # 卡住的任务
         self.assertEqual(self._wait_state(t, "running"), "running")
         t0 = time.monotonic()
         self.hub.close()                               # stop_all 内的同一逻辑
@@ -1261,6 +1309,50 @@ class PluginTasksTests(unittest.TestCase):
         self.assertEqual(t.state, "running")           # 无强杀：仍在跑
         gate.set()
         t.result(10)                                   # 放行后自然完成
+
+    # ---- 复审修正 1：submit 与 close 并发——close 后必拒新任务、已接受的
+    #      任务全部可取消（排队真取消）、无遗留在册、无重复登记
+    def test_submit_close_race_no_leak(self):
+        gate = self._block_pool(8)                     # 池占住：任务全部排队，状态可断言
+        accepted, refused = [], []
+        stop_flag = threading.Event()
+
+        def hammer():
+            for _ in range(60):
+                if stop_flag.is_set():
+                    break
+                try:
+                    accepted.append(self.view.submit(lambda task: None))
+                except RuntimeError:
+                    refused.append(1)
+
+        th = threading.Thread(target=hammer)
+        th.start()
+        time.sleep(0.05)                               # 让提交先跑一小段
+        self.hub.close()                               # 与提交并发关闸
+        stop_flag.set()
+        th.join(5)
+        with self.assertRaises(RuntimeError):          # close 之后必然拒绝
+            self.view.submit(lambda task: None)
+        self.assertGreaterEqual(len(refused), 1)       # 上限或关闸至少拒了一个
+        self.assertLessEqual(len(accepted), _TASK_ACTIVE_MAX)
+        ids = [id(t) for t in accepted]
+        self.assertEqual(len(ids), len(set(ids)))      # 无重复登记
+        for t in accepted:                             # 池被占住：close 时全在排队 → 真取消
+            self.assertEqual(t.state, "cancelled")
+            self.assertTrue(t.done)
+        self.assertFalse(self.hub._active.get("a"))    # 无遗留在册名额
+        gate.set()
+
+    # ---- 复审修正 1：提交失败（池拒绝）不遗留占名额的在册登记
+    def test_submit_failure_rolls_back_registration(self):
+        with patch.object(plugin_mod, "submit_bg", side_effect=RuntimeError("池炸了")):
+            with self.assertRaises(RuntimeError):
+                self.view.submit(lambda task: None)
+        self.assertEqual(self.hub._active, {})         # 登记已回滚
+        t = self.view.submit(lambda task: "ok")        # 恢复后正常提交
+        self.assertEqual(t.result(10), "ok")
+        self.assertEqual(self.hub._active, {})         # 跑完即在册清零
 
     # ---- 13：空插件系统不新增线程或定时器
     def test_empty_plugin_system_no_new_threads(self):
