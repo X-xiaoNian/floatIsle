@@ -7,6 +7,7 @@ __pycache__/
 config.json
 config.backup.json
 config.before-v*.json
+config.broken-*.json
 data/
 
 # 调试脚本与截图（含屏幕内容）

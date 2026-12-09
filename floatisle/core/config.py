@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 from PySide6 import QtCore
@@ -225,14 +226,68 @@ DEFAULTS: dict = {
 }
 
 
+def _kind(value) -> str:
+    return "array" if isinstance(value, list) else type(value).__name__
+
+
+def _compatible(want, value) -> bool:
+    """用户值能否盖到默认值上。默认是 None 的键（weather.lat / lon）放行一切。
+
+    只看顶层类型，不查列表元素——目标是「手改坏一个值别让岛起不来」，
+    不是做完整 schema 校验。数值类互通（int ↔ float），bool 单独算一类
+    （Python 里 bool 是 int 子类，不排掉会把 true 当成 1 喂给帧率）。
+    """
+    if want is None:
+        return True
+    if isinstance(want, bool):
+        return isinstance(value, bool)
+    if isinstance(want, (int, float)):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(want, str):
+        return isinstance(value, str)
+    if isinstance(want, list):
+        return isinstance(value, list)
+    return True
+
+
 def _merge(base: dict, over: dict) -> dict:
+    """把用户配置盖到默认值上。类型对不上的覆盖值一律丢弃、保默认。
+
+    手改 config.json 写坏一个键（`"island": 5` / `"blur_fps": "x"`）不该让整个岛
+    起不来：默认值是对象的键只接受对象，默认值是数字的键只接受数字。默认值里没有的
+    键照旧原样保留（用户自己加的字段不能丢）。
+    """
     out = copy.deepcopy(base)
-    for k, v in (over or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("alerts",):
-            out[k] = _merge(out[k], v)
-        else:
+    if not isinstance(over, dict):
+        return out
+    for k, v in over.items():
+        if k not in out:
             out[k] = v
+            continue
+        want = out[k]
+        if isinstance(want, dict):
+            if not isinstance(v, dict):
+                _warn_bad_key(k, v, "object")
+            else:
+                out[k] = v if k == "alerts" else _merge(want, v)
+        elif _compatible(want, v):
+            out[k] = v
+        else:
+            _warn_bad_key(k, v, _kind(want))
     return out
+
+
+def _warn_bad_key(key: str, value, want: str) -> None:
+    """配置键类型不符时留痕；不 import crash（它自己用 config，别绕成环）。"""
+    print(f"config.json 里 {key!r} 的类型不对（{type(value).__name__}，应为 {want}），已忽略该项")
+
+
+def _version_of(user: dict) -> int:
+    """`_version` 被手改成 "abc" / [1] 时算作 0（当老配置重新迁移），绝不抛。"""
+    try:
+        return int((user or {}).get("_version") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def expand(path: str) -> str:
@@ -249,22 +304,44 @@ class Config(QtCore.QObject):
         self.load()
 
     def load(self):
-        user = {}
+        user: dict = {}
         original = ""
+        broken = False
         if CONFIG_PATH.exists():
             try:
                 original = CONFIG_PATH.read_text(encoding="utf-8")
                 user = json.loads(original)
             except Exception as e:  # noqa: BLE001
                 print("config.json 解析失败，使用默认值：", e)
-                original = ""
+                user, broken = {}, True
+            if not broken and not isinstance(user, dict):
+                # 合法 JSON 但根不是对象（[1,2,3] / "x" / 42 / null）：与解析失败同等对待。
+                # 不这么判的话，后面 _merge / _migrate 会在这个 import 期直接抛出去，岛起不来。
+                print("config.json 的根不是对象，使用默认值")
+                user, broken = {}, True
         with self._lock:
             self.data = _merge(DEFAULTS, user)
             migrated = self._migrate(user)
-        if migrated and original:
-            self._backup(original, int(user.get("_version") or 0))
-        if migrated or not CONFIG_PATH.exists():
+        if broken and original:
+            self._rescue(original)
+        elif migrated and original:
+            self._backup(original, _version_of(user))
+        if migrated or broken or not CONFIG_PATH.exists():
             self.save()
+
+    def _rescue(self, text: str):
+        """读不动的 config.json 原样另存一份再覆盖成默认值。
+
+        坏文件照样可能含用户的 Key / 账号，直接冲掉就没第二份可查。带时间戳，
+        不覆盖历次抢救，也不参与读取（`config.broken-*.json` 不进仓库）。
+        """
+        path = CONFIG_PATH.with_name(f"config.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
+        try:
+            if not path.exists():
+                path.write_text(text, encoding="utf-8")
+                print("原 config.json 已另存为", path.name)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _backup(self, text: str, version: int):
         """升版本写回之前，先把原文件另存一份。
@@ -284,7 +361,7 @@ class Config(QtCore.QObject):
 
         只处理「字段还在用旧默认值」的情况：用户自己改过的值一律不动。
         """
-        if int(user.get("_version") or 0) >= CONFIG_VERSION:
+        if _version_of(user) >= CONFIG_VERSION:
             return False
         island = self.data.get("island") or {}
         # v1：毛玻璃帧率默认 8 -> 30（仍停在 8 的旧配置跟着升级）
