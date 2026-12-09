@@ -62,7 +62,7 @@
 - G4 生命 × Agent 协作 —— **通过（2026-12-08，merge `718f8c5`，`feat/g4-life-agent` 分支已删）**。交付：工作节奏摘要 `AgentRhythm`（20min 窗 ≥3 轮「持续工作」一波至多一条，**按「提供方+会话」分账**——复审修正：三会话各一轮不算持续工作）；事件信封 R4（会话匿名 = 本机密钥 HMAC-SHA256 前 16 位 64-bit，密钥落 `data/agent_anon.key` 跨重启稳定——复审修正：原 sha1[:8] 32-bit 无密钥；30s 过期）；独立开关 R5 `agent_influence` + 强度滑杆 `agent_strength`（0~1，逐事件现读）；原始事件合并键带会话；`island.living.life.*` 三新键 deep-merge 免迁移。随同一线合入 G5 前段（见下）。全套 **709/709**（life_host 109 / agent_watch 14）。用户真机验收确认（含三轮反馈修正：设置页子开关随父显隐、直显气泡脸陪伴与联动退场、滑杆 setText float 污染修复）。任务文档：`docs/tasks/G4.1-baseline.md`、`docs/tasks/G4.2-rhythm.md`（§0 复审修订）。
 - G5 交互与视觉成熟 —— **通过（2026-12-08）**。G5.0 只读盘点（`docs/tasks/G5.0-inventory.md`，D1–D5 用户拍板：点击回应 / 靠近换脸 6s 节流 / 保持品牌粉 / 双脸保持独立）；T1 表情体系成文（`docs/架构/expression-matrix.md`）；T2 互动反馈（poke 点击回应全链路 + `NEAR_MOOD_GAP_S`，随 G4 线 merge `718f8c5` 在 main）；T4/T5 真机回归与验收通过（`docs/tasks/G5.1-acceptance.md`：完成门五项对照 + 拍板备案 + G6 遗留清单）。全套 **709/709**。用户真机确认（2026-12-08）。
 - G6 性能、稳定性与可维护性 —— **通过（2026-12-09，merge `392e1d1`，`feat/g6-perf` 分支已删；观感用户确认，长稳用户裁定豁免）**：`docs/tasks/G6.0-baseline.md` 全套——终态回归对照（§6.8，G0 `e47361e` vs 终态 `c25c4a7` 同一套协议）：收起静置 **9.41 → 3.47 单核（−63%，地板 4.66 → 0.0）**、展开静置 **2.02 → 0.99（−51%，峰 34.36 → 3.11）**、WS 末值 217.1/215.7 → 217.4/218.1、私有提交两边 ≈642MB、线程 +2 与句柄 +20~32 判**跨会话噪声**（两次同协议逐拍账本差值符号相反；GDI/USER 逐拍完全一致，TCP 两边均 6 条）；异常注入（§6.9）六类全过（非法 JSON / 根非对象 / 类型全错 / 真 `icacls` 会话目录局部与根不可读 / 依赖全缺），机制层证「目录不存在 → `ok=True/installed=False`」「未知 Provider id → `provider_meta=None`」；`PetWidget` 16ms 已修（§6.6：14.09% → ~1.2%）；隐藏场景 ≤0.5s 进出（§6.7）、启动 p95 n=6 = 3410ms。**纠正一处旧口径**：§3 的 WS ~198MB 是「Agent 扫描未跑/已回收」态，含扫描稳态 ~217MB（G0 同曲线，+33MB 台阶归因 `ClaudeProvider` 文件级增量 + `_read_one` 全量攒 `rows`，非 G6 回归）。方法论教训：宿主窗口固定 900×720 物理，**窗口矩形 ≠ 岛状态**，状态判定用 PrintWindow 内容；**后台进程抢前台先 keybd_event 赚前台权**；**凡拿脚本输出当判据必须同时看 stdout/stderr 与退出码**（本轮 `wait_title` 只看 stdout 把「没起来」误判成「0.1s 起来」）。观感（呼吸/底边光带/形象静止降帧/淡化 10fps）用户 2026-12-09 真机确认**通过**；长稳 30min+24h 用户裁定不测（豁免关闭）。scratch 一次性探针已清（留 7 个复用工具，索引在 `scratch/README.md`）。**流光已替换**（2026-12-08 晚用户裁定 → 底边渐变呼吸光带，G6.0 §6.5）。
-- G7 发布流程：持续阶段。
+- G7 发布流程：**进行中（2026-12-09）**——1.6.0 已发版（CHANGELOG 补齐 G1–G6、本地出包 `dist/floatisle-1.6.0-windows-x64-setup.exe`，用户真机验证通过）；G7.1 Agent Provider 流式读取完成（`feat/g7-agent-memory`，`docs/tasks/G7.1-agent-memory.md`：Claude 扫描峰值内存 90→4.6MB 压掉 95%、冷扫 0.53→0.45s、语义逐位保真、**769/769**）。下一候选：死代码清理（TasksPage / `island.scale` / 三个死信号）。
 
 阶段定义与退出条件以 `docs/ROADMAP.md` 为准。
 
@@ -72,7 +72,7 @@
 
 核心成果：展开静置 36.9~40.3 → **0.99 单核**（脏标记跳帧 `AMBIENT_MS=100` + `PetFace.snapshot()` 指纹门控三档 16/50/100ms + 玻璃淡化归常态档）、收起静置 9.41 → **3.47（地板 0.0）**；异常注入六类全过；config 三级防御（坏根抢救 / 类型闸门 / 迁移健壮）与 live 依赖缺失友好降级合入；feishu / feishu_calendar 共享 httpx 客户端。
 
-下一步唯一动作：**G7 发布**（版本验收、CHANGELOG、`packaging/build_installer.py` 出 installer；2026-12-09 用户已要求出包）。版本与发版清单见 `docs/PROJECT.md` 与 AGENTS §9.1。
+下一步唯一动作：**G7 持续迭代**（1.6.0 已发版并经用户真机验证；G7.1 Agent 内存收口已合入）。已知候选清单：① 死代码清理（`ui/pages/system.py:281` TasksPage / `island.scale` 死配置 / `Config.changed`·`lock_changed`·`pin_changed` 死信号，见 AGENTS §9.2）；② docs/ 截图重拍（外观动画变化静态截图体现不出，已备案）；③ 表情时刻 face-aware busy（G5 已验收观感，当时裁定暂不动）。
 
 ## 6. 每次交接必须更新的内容
 
