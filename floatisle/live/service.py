@@ -7,6 +7,7 @@ import os
 
 from PySide6 import QtCore
 
+from ..core import crash
 from ..core.config import cfg, expand
 
 
@@ -124,7 +125,14 @@ class LiveService(QtCore.QObject):
         if not ok:
             self.error.emit(msg)
             return
-        from .pipeline import Pipeline       # 重依赖（numpy / sherpa-onnx）用到时才导入
+        try:
+            # 重依赖（numpy / sherpa-onnx）用到时才导入。装漏了模块级 import 会炸在这里，
+            # 而这是「开始聆听」按钮直连的槽——抛出去就是一条未捕获异常，界面没反应。
+            from .pipeline import Pipeline
+        except Exception as exc:  # noqa: BLE001
+            crash.warn("live 依赖缺失: %r" % (exc,))
+            self.error.emit(f"实时字幕依赖缺失（{type(exc).__name__}），请重跑 setup.bat 装依赖")
+            return
         p = Pipeline(_LiveConfig())
         p.sig_status.connect(self.status)
         p.sig_error.connect(self.error)

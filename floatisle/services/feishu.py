@@ -228,6 +228,8 @@ class FeishuService(QtCore.QObject):
         self._lock = threading.Lock()
         self._authing = False
         self._server: http.server.HTTPServer | None = None
+        self._client: httpx.Client | None = None
+        self._http_lock = threading.Lock()
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(POLL_DEFAULT_S * 1000)
         self._timer.timeout.connect(self._tick)
@@ -255,6 +257,24 @@ class FeishuService(QtCore.QObject):
         self._running = False
         self._timer.stop()
         self._stop_server()
+        c, self._client = self._client, None
+        if c is not None:
+            try:
+                c.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _http(self) -> httpx.Client:
+        """共享长连接客户端（G6 T2：原先四处每请求新建，SSL 证书每次重载 ~0.16s）。
+
+        httpx.Client 跨线程共享请求是安全的（轮询 / 授权线程并发复用）；个别调用点
+        用 per-request timeout 覆盖默认 20s。stop() 关闭，之后再调惰性重建。
+        """
+        if self._client is None:
+            with self._http_lock:
+                if self._client is None:
+                    self._client = httpx.Client(timeout=20.0, follow_redirects=True)
+        return self._client
 
     def rearm(self):
         """设置改过之后重新起定时器（间隔 / 开关 / 凭据都可能变了）。"""
@@ -336,15 +356,15 @@ class FeishuService(QtCore.QObject):
         finally:
             self._stop_server()
 
-        with httpx.Client(timeout=20.0, follow_redirects=True) as c:
-            r = c.post(TOKEN_URL, json={
-                "grant_type": "authorization_code",
-                "client_id": self._app_id(),
-                "client_secret": self._secret(),
-                "code": code,
-                "redirect_uri": self._redirect(),
-            })
-            d = r.json()
+        c = self._http()
+        r = c.post(TOKEN_URL, json={
+            "grant_type": "authorization_code",
+            "client_id": self._app_id(),
+            "client_secret": self._secret(),
+            "code": code,
+            "redirect_uri": self._redirect(),
+        })
+        d = r.json()
         if not d.get("access_token"):
             raise RuntimeError(d.get("error_description") or d.get("msg") or str(d)[:300])
         return d
@@ -406,14 +426,14 @@ class FeishuService(QtCore.QObject):
             rt = self._refresh
         if not rt:
             raise PermissionError("没有 refresh_token，需要重新授权")
-        with httpx.Client(timeout=20.0, follow_redirects=True) as c:
-            r = c.post(TOKEN_URL, json={
-                "grant_type": "refresh_token",
-                "client_id": self._app_id(),
-                "client_secret": self._secret(),
-                "refresh_token": rt,
-            })
-            d = r.json()
+        c = self._http()
+        r = c.post(TOKEN_URL, json={
+            "grant_type": "refresh_token",
+            "client_id": self._app_id(),
+            "client_secret": self._secret(),
+            "refresh_token": rt,
+        })
+        d = r.json()
         if not d.get("access_token"):
             # refresh_token 是一次性的：这次失败往往意味着它已经被用过或过期
             raise PermissionError(d.get("error_description") or d.get("msg") or "续期失败")
@@ -443,57 +463,57 @@ class FeishuService(QtCore.QObject):
         page_token = ""
         pages = 0
         truncated = False
-        with httpx.Client(timeout=25.0, follow_redirects=True) as c:
-            while pages < PAGE_MAX:
-                pages += 1
-                params = {"page_size": 30}
-                if page_token:
-                    params["page_token"] = page_token
-                r = c.post(
-                    f"{API}/im/v1/messages/search",
-                    params=params,
-                    headers={**h, "Content-Type": "application/json; charset=utf-8"},
-                    json={"query": "", "filter": {"time_range": {
-                        "start_time": _iso(start), "end_time": _iso(now)}}},
-                )
-                d = r.json()
-                if d.get("code") != 0:
-                    raise RuntimeError(f"search 失败 {d.get('code')}: {d.get('msg')}")
-                data = d.get("data") or {}
-                found.extend(data.get("items") or [])
-                page_token = str(data.get("page_token") or "")
-                if not data.get("has_more") or not page_token:
-                    break
-            else:
-                truncated = True       # while 正常走完 = 还有下一页没取
+        c = self._http()
+        while pages < PAGE_MAX:
+            pages += 1
+            params = {"page_size": 30}
+            if page_token:
+                params["page_token"] = page_token
+            r = c.post(
+                f"{API}/im/v1/messages/search",
+                params=params,
+                headers={**h, "Content-Type": "application/json; charset=utf-8"},
+                json={"query": "", "filter": {"time_range": {
+                    "start_time": _iso(start), "end_time": _iso(now)}}},
+                timeout=25.0,
+            )
+            d = r.json()
+            if d.get("code") != 0:
+                raise RuntimeError(f"search 失败 {d.get('code')}: {d.get('msg')}")
+            data = d.get("data") or {}
+            found.extend(data.get("items") or [])
+            page_token = str(data.get("page_token") or "")
+            if not data.get("has_more") or not page_token:
+                break
+        else:
+            truncated = True       # while 正常走完 = 还有下一页没取
 
-            # 新消息才去取正文：一次几百条全拉正文会把配额和延迟都吃掉
-            fresh = [x for x in found if self._is_new(x)]
-            bodies: dict[str, str] = {}
-            for it in fresh[:40]:
-                mid = str(((it.get("meta_data") or {}).get("message_id")) or "")
-                if not mid:
-                    continue
-                try:
-                    rb = c.get(f"{API}/im/v1/messages/{urllib.parse.quote(mid, safe='')}",
-                               headers=h, params={"user_id_type": "open_id"})
-                    db = rb.json()
-                    if db.get("code") == 0:
-                        body = (db.get("data") or {}).get("items") or []
-                        if body:
-                            b = body[0].get("body") or {}
-                            bodies[mid] = _text_of(str(body[0].get("msg_type") or ""),
-                                                   str(b.get("content") or ""))
-                except Exception:  # noqa: BLE001
-                    continue
+        # 新消息才去取正文：一次几百条全拉正文会把配额和延迟都吃掉
+        fresh = [x for x in found if self._is_new(x)]
+        bodies: dict[str, str] = {}
+        for it in fresh[:40]:
+            mid = str(((it.get("meta_data") or {}).get("message_id")) or "")
+            if not mid:
+                continue
+            try:
+                rb = c.get(f"{API}/im/v1/messages/{urllib.parse.quote(mid, safe='')}",
+                           headers=h, params={"user_id_type": "open_id"}, timeout=25.0)
+                db = rb.json()
+                if db.get("code") == 0:
+                    body = (db.get("data") or {}).get("items") or []
+                    if body:
+                        b = body[0].get("body") or {}
+                        bodies[mid] = _text_of(str(body[0].get("msg_type") or ""),
+                                               str(b.get("content") or ""))
+            except Exception:  # noqa: BLE001
+                continue
 
         me = ""
         try:
-            with httpx.Client(timeout=10.0, follow_redirects=True) as c:
-                r = c.get(f"{API}/authen/v1/user_info", headers=h)
-                d = r.json()
-                if d.get("code") == 0:
-                    me = str((d.get("data") or {}).get("open_id") or "")
+            r = self._http().get(f"{API}/authen/v1/user_info", headers=h, timeout=10.0)
+            d = r.json()
+            if d.get("code") == 0:
+                me = str((d.get("data") or {}).get("open_id") or "")
         except Exception:  # noqa: BLE001
             pass
 

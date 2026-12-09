@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                31 个 unittest 文件，709 个用例
+├─ tests\                34 个 unittest 文件，767 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -184,7 +184,7 @@ D:\wisland-src\
 
 | 模块 | 职责 |
 | --- | --- |
-| `ui/theme.py` | `class G`（Segoe Fluent Icons 码位）、8 套配色 `PALETTES` + 10 项 `THEME_NAMES`（含 auto/custom）、字体 `ui_font` / `icon_font`、取色 API（`text` / `text2` / `text3` / `card` / `track` / `fill` / `accent` / `on_color` / `on_fg` / `qss_color` / `menu_qss`）、`KIND_COLORS` |
+| `ui/theme.py` | `class G`（Segoe Fluent Icons 码位）、8 套配色 `PALETTES` + 10 项 `THEME_NAMES`（含 auto/custom）、字体 `ui_font` / `icon_font`、取色 API（`text` / `text2` / `text3` / `card` / `track` / `fill` / `accent` / `on_color` / `on_fg` / `glow` 呼吸灯 / `qss_color` / `menu_qss`）、`KIND_COLORS` |
 | `ui/widgets.py` | 全部自绘控件：`Hoverable IconButton PillButton Label Slider Tile Segmented Sparkline Card ScrollArea LineEdit TextEdit` + `hbox/vbox/rounded_pixmap/glyph_pixmap/fmt_bytes/fmt_time` |
 | `ui/island.py` | 主窗口：贴边与吸附、弹簧动画、`Backdrop` 组装、拖拽、命中测试、`paintEvent`、热键、页面栈、`locks` |
 | `ui/nav.py` | 展开态左侧导航栏（图标 + 徽标 + 长按拖动） |
@@ -291,6 +291,8 @@ D:\wisland-src\
 | `DRAFT_CPU_BUDGET` / `LIVE_DUTY_GAP` | `live/pipeline.py:25` / `:27` | 0.5 / 1.2 | 草稿线程 CPU 占空比 / 连续实时翻译的最小间隔 |
 | `KEEP` / `HEARTBEAT_S` / `ALIVE_S` / `QT_QUIET_CAP` | `core/crash.py:26-29` | 40 / 60.0 / 5.0 / 400 | 崩溃日志保留数 / 心跳 / alive 刷新 / Qt 消息洪泛上限 |
 | `EXP_W` / `PAD` / `NAV_H` | `ui/island.py:35-37` | 640 / 12 / 36 | 展开态宽度 / 内边距 / 导航栏高 |
+| `AMBIENT_MS` | `ui/island.py:46` | 100 | 纯常态重绘心跳（G6 跳帧）：收起时钟静置 / 展开静置按它节流 `update()`，硬动画照画 16ms；改小费电、改大呼吸光带变顿 |
+| `PET_FRAME_MS` / `PET_DRIFT_MS` / `PET_IDLE_MS` | `ui/pages/home.py:28-30` | 16 / 50 / 100 | 主页形象绘制三档（G6 §6.6）：动 / 东张西望漂移 / 静止心跳；配套 `PetFace.snapshot()` 指纹与 `activity_level()` 分档 |
 | `FILLET` / `BREAK` / `JOIN` | `ui/island.py:38-40` | 13.0 / 64.0 / 30.0 | 液态外形：内圆角 / 断开距离 / 聚并距离 |
 | `EDGE_MARGIN` | `ui/island.py:41` | 6 | 贴边留白 |
 | `H_IDLE` / `H_MEDIA` / `H_ACT` / `H_SUB` / `W_TEXT` | `ui/compact.py:18-23` | 34 / 36 / 40 / 60 / 640 | 收起态四种高度 / 文本展开宽度 |
@@ -320,7 +322,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**709 个用例全过**（`test_agent_page` 77 / `test_agent_providers` 92 / `test_life_host` 109 / `test_weather_geo` 44 / `test_life_kernel` 44 / `test_life_leads` 18 / `test_custom_theme` 39 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_feishu_calendar` 14 / `test_agent_watch` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_petface` 11 / `test_usage` 6 / `test_desktop` 4 / `test_island_schedule` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 36~46 秒。
+当前基线：**767 个用例全过**（`test_life_host` 109 / `test_agent_providers` 92 / `test_agent_page` 77 / `test_custom_theme` 49 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_life_leads` 18 / `test_config` 16 / `test_mail_accounts` 16 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_petface` 14 / `test_settings_page` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_resilience` 11 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 9 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_desktop` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 43 秒。
 
 测试五条纪律：
 

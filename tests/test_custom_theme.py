@@ -250,5 +250,68 @@ class ThemeGradientTests(unittest.TestCase):
         self.assertTrue(T.theme.dark)
 
 
+class GlowTests(unittest.TestCase):
+    """呼吸灯光带颜色（G6.0 §6.5）：内置色板各带 glow；自定义默认跟渐变起点，
+    island.custom_palette 写 "glow" 键可单独覆盖，坏值退白。"""
+
+    def test_every_builtin_palette_has_valid_glow(self):
+        for name, pal in T.PALETTES.items():
+            g = pal.get("glow")
+            self.assertIsInstance(g, tuple, name)
+            self.assertEqual(len(g), 3, name)
+            for v in g:
+                self.assertTrue(0 <= v <= 255, name)
+
+    def test_light_palettes_glow_is_not_white(self):
+        # 浅色玻璃上白光不可见——这正是流光被换掉的原因（用户实测）
+        for name in ("light", "sky", "aurora", "coral"):
+            self.assertNotEqual(tuple(T.PALETTES[name]["glow"]), (255, 255, 255), name)
+
+    def test_glow_reads_rgb_list(self):
+        from PySide6 import QtGui
+        with patch.object(T.theme, "pal", {"glow": [50, 171, 253]}):
+            self.assertEqual(T.theme.glow(), QtGui.QColor(50, 171, 253))
+
+    def test_glow_reads_hex_string(self):
+        from PySide6 import QtGui
+        with patch.object(T.theme, "pal", {"glow": "#ff8800"}):
+            self.assertEqual(T.theme.glow(), QtGui.QColor("#ff8800"))
+
+    def test_glow_garbage_falls_back_to_white(self):
+        from PySide6 import QtGui
+        for bad in (None, "junk", [1, 2]):
+            with patch.object(T.theme, "pal", {"glow": bad}):
+                self.assertEqual(T.theme.glow(), QtGui.QColor(255, 255, 255), repr(bad))
+
+    def test_glow_clamps_out_of_range_like_rgba(self):
+        # 与 _rgba 同一哲学：越界钳制不丢弃（tests 数 RgbaTests.test_values_clamped）
+        from PySide6 import QtGui
+        with patch.object(T.theme, "pal", {"glow": [300, -4, 12]}):
+            self.assertEqual(T.theme.glow(), QtGui.QColor(255, 0, 12))
+
+    def test_glow_missing_defaults_white(self):
+        from PySide6 import QtGui
+        with patch.object(T.theme, "pal", {}):
+            self.assertEqual(T.theme.glow(), QtGui.QColor(255, 255, 255))
+
+    def test_custom_glow_defaults_to_tint(self):
+        pal = T._custom_from({"tint": [18, 44, 92, 226]})
+        self.assertEqual(pal["glow"], [18, 44, 92])
+
+    def test_custom_glow_override_wins(self):
+        pal = T._custom_from({"tint": [18, 44, 92, 226], "glow": [250, 120, 60]})
+        self.assertEqual(pal["glow"], [250, 120, 60])
+
+    def test_set_mode_switches_glow(self):
+        self._mode = T.theme.mode
+        self.addCleanup(T.theme.set_mode, self._mode)
+        T.theme.set_mode("sky")
+        self.assertEqual((T.theme.glow().red(), T.theme.glow().green(), T.theme.glow().blue()),
+                         (50, 171, 253))
+        T.theme.set_mode("rouge")
+        self.assertEqual((T.theme.glow().red(), T.theme.glow().green(), T.theme.glow().blue()),
+                         (255, 124, 162))
+
+
 if __name__ == "__main__":
     unittest.main()
