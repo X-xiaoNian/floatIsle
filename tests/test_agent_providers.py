@@ -384,6 +384,57 @@ class ClaudeMetaTests(_Base):
         self.assertEqual(result.provider_id, "claude")
 
 
+class ClaudeStreamMemoryTests(_Base):
+    """G7 流式化回归钉：单遍解析的峰值内存必须远小于整文件解析。
+
+    旧实现把每行都攒进 `rows`（连 assistant 正文一起），42.6MB 语料
+    tracemalloc 峰值 90MB（≈2.1 倍）。这里用 ~8MB 假文件钉住：峰值必须小于
+    文件本身——攒行回来必然是 2~3 倍，流式单遍只有单行 + 去重表（远小于 1 倍）。
+    """
+
+    @staticmethod
+    def _big_rows(count: int) -> list[dict]:
+        filler = "x" * 200_000
+        return [{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                 "cwd": "C:\\a\\b", "message": {
+                     "id": "m%d" % i, "model": "test-model",
+                     "stop_reason": "end_turn", "content": filler,
+                     "usage": {"input_tokens": 1, "output_tokens": 2,
+                               "cache_read_input_tokens": 0,
+                               "cache_creation_input_tokens": 0}}}
+                for i in range(count)]
+
+    def test_peak_memory_stays_below_file_size(self):
+        import tracemalloc
+        rows = self._big_rows(40)          # 40 × 200KB ≈ 8MB
+        path = _claude_file(self.root, "big.jsonl", rows)
+        size = os.path.getsize(path)
+        self.assertGreater(size, 4 * 1024 * 1024)   # 夹具本身先自证够大
+        provider = ClaudeProvider(root=self.root)
+        tracemalloc.start()
+        result = provider.scan({})
+        _cur, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        self.assertEqual(len(result.sessions), 1)
+        self.assertEqual(result.sessions[0].message_count, 40)
+        self.assertLess(peak, size)
+
+    def test_estimated_usage_includes_sidechain(self):
+        """流式保真：sidechain assistant 行不进计数，但进估算兜底（与旧版一致）。"""
+        from floatisle.services.agent.model import total_of
+        message = {"id": "m1", "model": "test-model",
+                   "usage": {"input_tokens": 10, "output_tokens": 2,
+                             "cache_read_input_tokens": 3,
+                             "cache_creation_input_tokens": 4}}
+        rows = [{"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                 "cwd": "C:\\a\\b", "isSidechain": True, "message": message}]
+        session = self.claude(rows).scan({}).sessions[0]
+        self.assertEqual(session.message_count, 0)      # sidechain 不计数
+        self.assertIsNotNone(session.usage)
+        self.assertEqual(session.usage.source, "estimated")
+        self.assertEqual(session.usage.total_tokens, total_of(10, 2, 3, 4))
+
+
 # ---------------------------------------------------------------- DSH 其他
 class DshMetaTests(_Base):
     def test_turns_zero_is_idle_with_placeholder(self):

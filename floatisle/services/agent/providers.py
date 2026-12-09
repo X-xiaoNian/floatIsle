@@ -269,8 +269,28 @@ class ClaudeProvider(BaseProvider):
 
     # ------------------------------------------------------------ 单文件解析
     def _read_one(self, path: str, size: int) -> AgentSession | None:
-        rows: list[dict] = []
+        """单遍流式解析（G7 内存收口）：正文只过一遍手、绝不攒整文件。
+
+        旧实现把每行都 `rows.append(row)`（连 assistant 正文一起留），42.6MB
+        语料 tracemalloc 峰值 90MB（≈2.1 倍）。凡是要留下的都收成小字段：
+        标题 / cwd / 模型 / 首末时间戳 / 计数 / 末行语义 / 最后一条 cost-state；
+        估算兜底只留 `message.id → usage` 去重表（usage 是六键小 dict，正文
+        不留）。逐条语义与旧版逐位一致：sidechain 行不进计数与末行语义、但
+        **进**估算兜底；cost-state 取最后一条；ai-title 取最后一条非空。
+        """
+        good = 0
         bad = 0
+        title = ""
+        cwd = ""
+        model = ""
+        started = 0
+        updated = 0
+        count = 0
+        last_kind = ""
+        last_stop = ""
+        cost_row: dict | None = None
+        est: dict[str, dict] = {}
+
         with open(path, encoding="utf-8", errors="replace") as handle:
             for line in handle:
                 line = line.strip()
@@ -281,10 +301,55 @@ class ClaudeProvider(BaseProvider):
                 except json.JSONDecodeError:
                     bad += 1
                     continue
-                if isinstance(row, dict):
-                    rows.append(row)
-        total_lines = len(rows) + bad
-        if not rows:
+                if not isinstance(row, dict):
+                    continue
+                good += 1
+                kind = row.get("type")
+                stamp = row.get("timestamp")
+                if stamp:
+                    ms = _iso_ms(stamp)
+                    if ms:
+                        if not started:
+                            started = ms
+                        if ms > updated:
+                            updated = ms
+                if kind == "ai-title":
+                    text = row.get("aiTitle")
+                    if isinstance(text, str) and text.strip():
+                        title = text.strip()
+                    continue
+                if kind == "cost-state":
+                    cost_row = row
+                    continue
+                if kind not in ("user", "assistant"):
+                    continue
+                row_cwd = row.get("cwd")
+                if isinstance(row_cwd, str) and row_cwd:
+                    cwd = row_cwd        # 取最后一次出现：会话中途可能换目录
+                message = row.get("message")
+                if kind == "assistant" and isinstance(message, dict):
+                    # 估算兜底的去重输入：所有 assistant 行都算，sidechain 也是量
+                    usage = message.get("usage")
+                    if isinstance(usage, dict):
+                        mid = message.get("id") or message.get("uuid") or row.get("uuid")
+                        if isinstance(mid, str) and mid:
+                            held = est.get(mid)
+                            if held is None:
+                                est[mid] = usage
+                            elif held != usage:
+                                crash.note("agent/claude 同 id 的 usage 不一致: %s" % mid)
+                if row.get("isSidechain") is True:
+                    continue
+                count += 1
+                last_kind = kind
+                if kind == "assistant" and isinstance(message, dict):
+                    name = message.get("model")
+                    if isinstance(name, str) and name:
+                        model = name
+                    stop = message.get("stop_reason")
+                    last_stop = stop if isinstance(stop, str) else ""
+        total_lines = good + bad
+        if not good:
             # 空文件 / 全是坏行之外的纯空：是真的存在但没有任何消息的会话
             return AgentSession(id="claude:" + _stem(path), provider_id=self.id,
                                 title=_NO_TITLE, status=STATUS_IDLE, on_disk=True,
@@ -296,58 +361,13 @@ class ClaudeProvider(BaseProvider):
                                                                  "file_size": size})
 
         session_id = _stem(path)
-        title = ""
-        cwd = ""
-        model = ""
-        started = 0
-        updated = 0
-        count = 0
-        last_kind = ""
-        last_stop = ""
-        cost_row: dict | None = None
-
-        for row in rows:
-            kind = row.get("type")
-            stamp = row.get("timestamp")
-            if stamp:
-                ms = _iso_ms(stamp)
-                if ms:
-                    if not started:
-                        started = ms
-                    if ms > updated:
-                        updated = ms
-            if kind == "ai-title":
-                text = row.get("aiTitle")
-                if isinstance(text, str) and text.strip():
-                    title = text.strip()
-                continue
-            if kind == "cost-state":
-                cost_row = row
-                continue
-            if kind not in ("user", "assistant"):
-                continue
-            row_cwd = row.get("cwd")
-            if isinstance(row_cwd, str) and row_cwd:
-                cwd = row_cwd        # 取最后一次出现：会话中途可能换目录
-            if row.get("isSidechain") is True:
-                continue
-            count += 1
-            last_kind = kind
-            message = row.get("message")
-            if kind == "assistant" and isinstance(message, dict):
-                name = message.get("model")
-                if isinstance(name, str) and name:
-                    model = name
-                stop = message.get("stop_reason")
-                last_stop = stop if isinstance(stop, str) else ""
-
         if not title:
             tail = os.path.basename(cwd.rstrip("\\/")) if cwd else ""
             title = tail + " 会话" if tail else _NO_TITLE
         if not cwd:
             cwd = _parent_dir_name(path)
 
-        usage = _claude_native_usage(cost_row) or _claude_estimated_usage(rows)
+        usage = _claude_native_usage(cost_row) or _claude_estimated_usage(est)
         if isinstance(cost_row, dict) and model:
             keys = cost_row.get("modelUsage")
             if isinstance(keys, dict) and len(keys) == 1:
@@ -776,31 +796,31 @@ class CursorProvider(BaseProvider):
     def _parse_transcript(path: str) -> tuple[int, int, bool]:
         """JSONL → (role 行数, turn_ended 行数, 末行是否 role)。
 
-        坏行直接跳过：正文是诊断增强，不值得为它牺牲整轮。
+        逐行流式（G7：不整文件 read 进内存）；坏行直接跳过：正文是诊断增强，
+        不值得为它牺牲整轮。
         """
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                raw = fh.read()
-        except OSError:
-            return 0, 0, False
         msgs = turns = 0
         open_turn = False
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                node = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(node, dict):
-                continue
-            if node.get("type") == "turn_ended":
-                turns += 1
-                open_turn = False
-            elif isinstance(node.get("role"), str):
-                msgs += 1
-                open_turn = True
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        node = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(node, dict):
+                        continue
+                    if node.get("type") == "turn_ended":
+                        turns += 1
+                        open_turn = False
+                    elif isinstance(node.get("role"), str):
+                        msgs += 1
+                        open_turn = True
+        except OSError:
+            return 0, 0, False
         return msgs, turns, open_turn
 
     def events(self, prev: AgentSession | None, cur: AgentSession) -> list[str]:
@@ -1029,30 +1049,12 @@ def _claude_native_usage(cost_row: dict | None) -> AgentUsage | None:
                       total_tokens=total_of(*sums), source="native")
 
 
-def _claude_estimated_usage(rows: list[dict]) -> AgentUsage | None:
-    """兜底：按 `message.id` 去重后累加 `assistant.message.usage`。
-
-    同一 id 会出现多行（流式分片），不去重会把量虚增一倍以上。这是估算值，
-    `source` 只能是 `estimated` —— **绝不与主源相加**。
+def _claude_estimated_usage(seen: dict[str, dict]) -> AgentUsage | None:
+    """兜底：累加去重后的 `assistant.message.usage`（按 `message.id` 的去重已在
+    `_read_one` 的流式单遍里做完——同 id 多行是流式分片，不去重会把量虚增一倍
+    以上；同 id 的 usage 不一致会在那时记 crash.note）。这是估算值，`source`
+    只能是 `estimated` —— **绝不与主源相加**。
     """
-    seen: dict[str, dict] = {}
-    for row in rows:
-        if row.get("type") != "assistant":
-            continue
-        message = row.get("message")
-        if not isinstance(message, dict):
-            continue
-        usage = message.get("usage")
-        if not isinstance(usage, dict):
-            continue
-        mid = message.get("id") or message.get("uuid") or row.get("uuid")
-        if not isinstance(mid, str) or not mid:
-            continue
-        if mid in seen:
-            if seen[mid] != usage:
-                crash.note("agent/claude 同 id 的 usage 不一致: %s" % mid)
-            continue
-        seen[mid] = usage
     if not seen:
         return None
 
