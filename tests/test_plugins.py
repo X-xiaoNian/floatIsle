@@ -301,6 +301,38 @@ class PluginTests(unittest.TestCase):
         self.mgr().load_enabled({"home"})
         self.assertFalse(self._flag(self.builtin, "quiet").exists())
 
+    def test_enabled_residue_of_removed_plugin_is_ignored(self):
+        """P7 矩阵：插件被移除但 enabled 残留——启动照常，不存在项被忽略。"""
+        self._put(self.builtin, "hello", GOOD)
+        cfg.data["plugins"] = {"enabled": ["hello", "ghost"]}
+        mgr = self.mgr()
+        pages = mgr.load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["hello", "hello2"])   # 其余插件照常加载
+        infos = mgr.list_all()
+        self.assertEqual([i["name"] for i in infos], ["hello"])         # ghost 不进列表
+        self.assertNotIn("ghost", mgr.states())                         # 也没有它的簿记
+
+    def test_non_page_object_returned_is_dropped(self):
+        """P7 矩阵：缺页面字段的返回对象被丢弃，同插件其余页面保留。"""
+        mixed = '''
+from floatisle.ui.pages.base import Page
+
+
+class OkPage(Page):
+    key = "okpage"
+    glyph = "O"
+    title = "合法页"
+    height = 40
+
+
+def setup(ctx):
+    return [object(), OkPage(ctx)]
+'''
+        self._put(self.builtin, "mixed", mixed)
+        cfg.data["plugins"] = {"enabled": ["mixed"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["okpage"])
+
     # ------------------------------------------------------------ 错误隔离
     def test_setup_failure_does_not_poison_others(self):
         self._put(self.builtin, "bad", BAD)
