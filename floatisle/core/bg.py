@@ -42,6 +42,22 @@ def ui(fn: Callable[[], None]) -> None:
     _invoker.call.emit(fn)
 
 
+def on_ui_thread() -> bool:
+    """当前线程是否 Qt 主线程（插件事件分发用）。"""
+    app = QtCore.QCoreApplication.instance()
+    return app is not None and QtCore.QThread.currentThread() is app.thread()
+
+
+def submit_bg(fn: Callable, *args):
+    """直接提交共享线程池，返回 concurrent.futures.Future。
+
+    与 run_bg 的区别：不吞异常、不做主线程回调编排——结果 / 异常由调用方
+    通过 Future 或插件任务句柄（core/plugin.py 的 PluginTask）自行读取；
+    P4 插件后台任务复用同一设施，不另建线程池。
+    """
+    return _pool.submit(fn, *args)
+
+
 def run_bg(fn: Callable, *args, on_done: Callable | None = None, on_error: Callable | None = None):
     """后台执行 fn(*args)；完成后在主线程调用 on_done(result) / on_error(exc)。"""
     def task():

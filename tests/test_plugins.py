@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -21,12 +22,15 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtWidgets
 
+from floatisle.core import bg as bg_mod
 from floatisle.core import crash as crash_mod
 from floatisle.core.config import cfg
 from floatisle.core.plugin import (
-    PLUGIN_API_VERSION, PluginConfig, PluginConfigStore, PluginContext, PluginLog, PluginManager)
+    PLUGIN_API_VERSION, _EVENT_RECURSION_MAX, _TASK_ACTIVE_MAX, PluginConfig,
+    PluginConfigStore, PluginContext, PluginEventHub, PluginEventsView,
+    PluginLog, PluginManager, PluginTask, PluginTasksHub, PluginTasksView)
 from floatisle.ui.pages.base import Page
 
 GOOD = '''
@@ -360,18 +364,21 @@ class PluginTests(unittest.TestCase):
 
     # ------------------------------------------------------------ P1 上下文门面
     def test_plugin_context_identity_readonly_and_passthrough(self):
-        pc = PluginContext(self.ctx, "hello", PluginConfigStore(Path(self._tmp.name) / "pc.json"))
+        pc = PluginContext(self.ctx, "hello", PluginConfigStore(Path(self._tmp.name) / "pc.json"),
+                           PluginEventHub(self.ctx), PluginTasksHub())
         self.assertEqual(pc.plugin_id, "hello")
         self.assertEqual(pc.api_version, PLUGIN_API_VERSION)
         self.assertIsInstance(pc.log, PluginLog)
         self.assertIsInstance(pc.config, PluginConfig)
+        self.assertIsInstance(pc.events, PluginEventsView)
+        self.assertIsInstance(pc.tasks, PluginTasksView)
         # 身份只读：插件代码改不了（施工单 §3.1 / 验收 §8）
         with self.assertRaises(AttributeError):
             pc.plugin_id = "forge"
         with self.assertRaises(AttributeError):
             pc.api_version = 99
         # 复审修正：槽位也封死——改身份 / 换宿主 / 换日志 / 换配置视图 / 删除统统拒写
-        for name in ("_pid", "_host", "log", "config"):
+        for name in ("_pid", "_host", "log", "config", "events", "tasks"):
             with self.assertRaises(AttributeError):
                 setattr(pc, name, None)
             with self.assertRaises(AttributeError):
@@ -708,7 +715,7 @@ class PluginConfigTests(unittest.TestCase):
 
     # ---- P1 门面上的 config 入口锁定（施工单验收：不能指定别的命名空间）
     def test_facade_config_locked(self):
-        pc = PluginContext(self.ctx, "hello", self.store())
+        pc = PluginContext(self.ctx, "hello", self.store(), PluginEventHub(self.ctx), PluginTasksHub())
         with self.assertRaises(AttributeError):
             pc.config = PluginConfig(self.store(), "other")
         with self.assertRaises(AttributeError):
@@ -881,6 +888,391 @@ class PluginLifecycleTests(unittest.TestCase):
         self.assertTrue(info["a"]["loaded"] and info["a"]["state"] == "started")
         self.assertFalse(info["quiet"]["loaded"])
         self.assertEqual(info["quiet"]["state"], "disabled")
+
+
+# ---- P4 夹具 ----------------------------------------------------------------
+EVT_SUB = '''
+def setup(ctx):
+    ctx.got = []
+    ctx.sub = ctx.events.subscribe("media.changed", lambda d: ctx.got.append(d))
+    return []
+'''
+
+TASKER = '''
+import time
+
+
+def setup(ctx):
+    def runner():
+        while not ctx.task.cancel_requested:
+            time.sleep(0.01)
+        return "cooperative"
+
+    ctx.task = ctx.tasks.submit(runner)
+
+    def followup():
+        return "queued-done"
+
+    ctx.task2 = ctx.tasks.submit(followup)
+    return []
+
+
+def on_stop(ctx):
+    ctx.hook_log.append(("stop", ctx.task.cancel_requested, ctx.task2.state))
+'''
+
+
+class FakeSvc(QtCore.QObject):
+    """四路目录事件的假源：信号名与真实服务一致（PluginEventHub 按
+    _PLUGIN_EVENTS 目录查「服务名 / 信号名」接线）。"""
+
+
+    changed = QtCore.Signal(dict)
+    notified = QtCore.Signal(dict)
+    new_mail = QtCore.Signal(dict)
+    alert = QtCore.Signal(dict)
+
+
+class PluginEventsTests(unittest.TestCase):
+    """P4 事件接口（施工单-P4 §7 的 1–5、10 + 递归防护 / 去重 / 退出退订）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        cls.main_tid = threading.get_ident()
+
+    def setUp(self):
+        for o in (patch.dict(cfg.data, plugins={}), patch.object(cfg, "save")):
+            o.start()
+            self.addCleanup(o.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.builtin = Path(self._tmp.name) / "builtin"
+        self.builtin.mkdir()
+        self.ctx = Ctx()
+        self.ctx.media = FakeSvc()
+        self.ctx.notify = FakeSvc()
+        self.ctx.mailcheck = FakeSvc()
+        self.ctx.stocks = FakeSvc()
+        self.hub = PluginEventHub(self.ctx)
+
+    def view(self, pid: str = "a") -> PluginEventsView:
+        return PluginEventsView(self.hub, pid)
+
+    def _put(self, name: str, src: str):
+        (self.builtin / f"{name}.py").write_text(src, encoding="utf-8")
+
+    def mgr(self) -> PluginManager:
+        return PluginManager(self.ctx, builtin_dir=self.builtin,
+                             external_dir=Path(self._tmp.name) / "data_plugins")
+
+    # ---- 1：订阅指定事件后收到正确载荷（主线程发射 = 同步分发）
+    def test_subscribe_receives_payload_on_main_thread(self):
+        got = []
+        self.view().subscribe("media.changed",
+                              lambda d: got.append((threading.get_ident(), d)))
+        payload = {"title": "曲一", "playing": True, "has_session": True}
+        self.ctx.media.changed.emit(payload)
+        self.assertEqual([t for t, _ in got], [self.main_tid])   # 回调在 Qt 主线程
+        self.assertEqual(got[0][1], payload)
+
+    # ---- 10：跨线程发射（media.changed 真实场景是 floatisle-media 线程）
+    def test_cross_thread_signal_delivered_on_main_thread(self):
+        got = []
+        self.view().subscribe("notify.notified", lambda d: got.append((threading.get_ident(), d)))
+        t = threading.Thread(target=lambda: self.ctx.notify.notified.emit({"app": "x"}))
+        t.start()
+        t.join(5)
+        deadline = time.time() + 5
+        while not got and time.time() < deadline:
+            QtWidgets.QApplication.processEvents()
+        self.assertTrue(got)
+        self.assertEqual(got[0][0], self.main_tid)               # 投递回主线程
+        self.assertEqual(got[0][1], {"app": "x"})
+
+    # ---- 2：取消订阅后不再收到事件（cancel 幂等）
+    def test_unsubscribe_stops_delivery(self):
+        got = []
+        sub = self.view().subscribe("stocks.alert", lambda d: got.append(d))
+        self.ctx.stocks.alert.emit({"code": "sh000001"})
+        self.assertEqual(len(got), 1)
+        sub.cancel()
+        sub.cancel()                                   # 幂等：二次取消不炸
+        self.ctx.stocks.alert.emit({"code": "sz399001"})
+        self.assertEqual(len(got), 1)
+
+    # ---- 载荷契约：订阅者之间、订阅者与发布方之间互不能通过载荷互通修改
+    def test_payload_isolated_between_subscribers_and_publisher(self):
+        got1, got2 = [], []
+
+        def second(d):
+            got2.append(d)
+            d["title"] = "篡改"                        # 订阅者改自己的副本
+
+        self.view("a").subscribe("media.changed", lambda d: got1.append(d))
+        self.view("b").subscribe("media.changed", second)
+        payload = {"title": "曲一"}
+        self.ctx.media.changed.emit(payload)
+        payload["title"] = "发布后改"                  # 发布方事后改原件
+        self.assertEqual(got1[0]["title"], "曲一")     # a 的副本不受 b 篡改 / 原件改动影响
+        self.assertEqual(got2[0]["title"], "篡改")     # b 改的只是自己的副本
+
+    # ---- 4：回调异常不影响其他订阅者，诊断带插件 ID 与事件名
+    def test_callback_exception_isolated_and_diagnosed(self):
+        got = []
+
+        def boom(d):
+            raise RuntimeError("回调炸了")
+
+        self.view("a").subscribe("notify.notified", boom)
+        self.view("b").subscribe("notify.notified", lambda d: got.append(d))
+        with patch.object(crash_mod, "warn") as warn:
+            self.ctx.notify.notified.emit({"app": "x"})
+        self.assertEqual(got, [{"app": "x"}])          # b 不受 a 炸影响
+        texts = [c.args[0] for c in warn.call_args_list]
+        self.assertTrue(any("plugin/a" in t and "notify.notified" in t for t in texts))
+
+    # ---- 5：未登记事件不能冒充主程序事件；保留事件不得发布；命名空间强制
+    def test_name_rules(self):
+        with self.assertRaises(ValueError):
+            self.view().subscribe("app.ready", lambda d: None)     # 未登记名字
+        with self.assertRaises(ValueError):
+            self.view().subscribe("random_thing", lambda d: None)  # 非 plugin. 前缀
+        with self.assertRaises(ValueError):
+            self.view("a").publish("media.changed", {})            # 保留事件
+        with self.assertRaises(ValueError):
+            self.view("a").publish("plugin.other.x", {})           # 别人的命名空间
+        with self.assertRaises(TypeError):
+            self.view().subscribe("plugin.a.x", "not-callable")    # 回调必须可调用
+        hub = PluginEventHub(Ctx())                    # 来源服务缺失：明确报错
+        with self.assertRaises(RuntimeError):
+            PluginEventsView(hub, "a").subscribe("media.changed", lambda d: None)
+
+    def test_plugin_namespace_subscribe_and_publish(self):
+        got = []
+        self.view("b").subscribe("plugin.a.tick", lambda d: got.append(d))
+        self.view("a").publish("plugin.a.tick", {"n": 3})
+        self.assertEqual(got, [{"n": 3}])
+
+    # ---- 重复订阅去重：同一 (插件, 事件, 回调) 返回既有句柄，只投递一份
+    def test_duplicate_subscribe_deduped(self):
+        got = []
+
+        def cb(d):
+            got.append(d)
+
+        s1 = self.view().subscribe("plugin.a.tick", cb)
+        s2 = self.view().subscribe("plugin.a.tick", cb)
+        self.assertIs(s1, s2)
+        self.view("a").publish("plugin.a.tick", {"n": 1})
+        self.assertEqual(got, [{"n": 1}])
+
+    # ---- 递归防护：回调内再发布同一事件被拒，不形成事件循环
+    def test_same_event_recursion_rejected(self):
+        got = []
+        view = self.view("a")
+
+        def cb(d):
+            got.append(d)
+            view.publish("plugin.a.loop", {"n": d["n"]})
+
+        view.subscribe("plugin.a.loop", cb)
+        with patch.object(crash_mod, "warn") as warn:
+            view.publish("plugin.a.loop", {"n": 1})
+        self.assertEqual(got, [{"n": 1}])              # 没有自我循环
+        self.assertTrue(any("递归" in c.args[0] for c in warn.call_args_list))
+
+    # ---- 递归防护：不同事件链式嵌套到深度上限即拒绝
+    def test_nested_publish_depth_capped(self):
+        got = []
+        n_events = _EVENT_RECURSION_MAX + 4
+
+        def make_cb(i):
+            def cb(d):
+                got.append(i)
+                self.view("a").publish(f"plugin.a.ev{i + 1}", None)
+            return cb
+
+        for i in range(n_events):
+            self.view("a").subscribe(f"plugin.a.ev{i}", make_cb(i))
+        with patch.object(crash_mod, "warn") as warn:
+            self.view("a").publish("plugin.a.ev0", None)
+        self.assertEqual(got, list(range(_EVENT_RECURSION_MAX)))   # 8 层后拒绝
+        self.assertTrue(any("嵌套" in c.args[0] for c in warn.call_args_list))
+
+    # ---- 3：stop_all 自动退订并关闸（插件没手动取消也清干净）
+    def test_stop_all_cancels_subscriptions_and_closes_facilities(self):
+        self._put("a", EVT_SUB)
+        cfg.data["plugins"] = {"enabled": ["a"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        self.ctx.media.changed.emit({"title": "曲一"})
+        self.assertEqual(self.ctx.got, [{"title": "曲一"}])
+        m.stop_all()                                   # 插件没有手动退订
+        self.ctx.media.changed.emit({"title": "曲二"})
+        self.assertEqual(self.ctx.got, [{"title": "曲一"}])        # 退订生效
+        facade = m._facades["a"]
+        with self.assertRaises(RuntimeError):
+            facade.events.subscribe("media.changed", lambda d: None)
+        with self.assertRaises(RuntimeError):
+            facade.events.publish("plugin.a.x", {})
+        with self.assertRaises(RuntimeError):
+            facade.tasks.submit(lambda: None)
+        self.assertEqual(m.states(), {"a": "stopped"})
+
+
+class PluginTasksTests(unittest.TestCase):
+    """P4 后台任务（施工单-P4 §7 的 6–9、11–13）。共享池占位任务一律
+    gate.wait(10) 兜底 + addCleanup 放行，绝不把线程池堵死留给后续用例。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for o in (patch.dict(cfg.data, plugins={}), patch.object(cfg, "save")):
+            o.start()
+            self.addCleanup(o.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.ctx = Ctx()
+        self.hub = PluginTasksHub()
+        self.view = PluginTasksView(self.hub, "a")
+        self._gates = []
+
+    def _block_pool(self, n: int) -> threading.Event:
+        """占住共享线程池 n 个 worker；闸门登记到 cleanup，用例结束统一放行。"""
+        gate = threading.Event()
+        for _ in range(n):
+            bg_mod.submit_bg(lambda: gate.wait(10))
+        self.addCleanup(gate.set)
+        return gate
+
+    def _wait_state(self, task: PluginTask, state: str, timeout: float = 5.0):
+        deadline = time.monotonic() + timeout
+        while task.state != state and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return task.state
+
+    # ---- 6：执行、完成、结果读取
+    def test_submit_result_and_state(self):
+        t = self.view.submit(lambda x, y: x + y, 1, 2)
+        self.assertEqual(t.result(10), 3)
+        self.assertEqual(t.state, "done")
+        self.assertTrue(t.done)
+        self.assertFalse(t.cancel_requested)
+        self.assertFalse(t.cancel())                   # 已结束：取消无效
+
+    # ---- 7（排队）：取消排队任务 → 真取消，工作函数不再执行
+    def test_cancel_queued_never_runs(self):
+        gate = self._block_pool(8)                     # 8 个 worker 全占住
+        ran = []
+        t = self.view.submit(lambda: ran.append(1))
+        self.assertEqual(self._wait_state(t, "queued"), "queued")
+        self.assertTrue(t.cancel())                    # 排队中：真取消
+        self.assertEqual(t.state, "cancelled")
+        self.assertTrue(t.done)
+        self.assertFalse(t.cancel())                   # 已取消：再取消无效
+        gate.set()
+        time.sleep(0.2)                                # worker 释放后也不会跑它
+        self.assertEqual(ran, [])
+
+    # ---- 7（运行中）：协作式取消——请求记上，是否响应由工作函数决定
+    def test_cancel_running_requests_cooperation(self):
+        def worker():
+            for _ in range(2000):
+                if t.cancel_requested:
+                    return "stopped"
+                time.sleep(0.01)
+            return "never-cancelled"
+
+        t = self.view.submit(worker)
+        self.assertEqual(self._wait_state(t, "running"), "running")
+        self.assertFalse(t.cancel())                   # 运行中：只记请求
+        self.assertTrue(t.cancel_requested)
+        self.assertEqual(t.result(10), "stopped")      # 工作函数自行响应退出
+        self.assertEqual(t.state, "done")
+
+    # ---- 8：任务异常被隔离并记录，其他任务不受影响
+    def test_task_failure_isolated_and_diagnosed(self):
+        def boom():
+            raise RuntimeError("任务炸了")
+
+        with patch.object(crash_mod, "warn") as warn:
+            t = self.view.submit(boom)
+            with self.assertRaises(RuntimeError):
+                t.result(10)
+        self.assertEqual(t.state, "failed")
+        self.assertIsInstance(t.exception(), RuntimeError)
+        self.assertTrue(t.done)
+        texts = [c.args[0] for c in warn.call_args_list]
+        self.assertTrue(any("plugin/a" in x and "RuntimeError" in x for x in texts))
+        t2 = self.view.submit(lambda: "ok")            # 别的任务照常
+        self.assertEqual(t2.result(10), "ok")
+
+    # ---- 11：在册（排队+运行）超上限 → 当场拒绝，可观测；插件间上限互相独立
+    def test_per_plugin_cap_rejects_and_isolates(self):
+        gate = self._block_pool(8)                     # 池全占住：提交即排队
+        tasks = [self.view.submit(lambda: None) for _ in range(_TASK_ACTIVE_MAX)]
+        self.assertTrue(all(x.state == "queued" for x in tasks))
+        with self.assertRaises(RuntimeError):
+            self.view.submit(lambda: None)             # 第 17 个被拒
+        other = PluginTasksView(self.hub, "b").submit(lambda: None)   # b 不受 a 上限牵连
+        self.assertEqual(other.state, "queued")
+        gate.set()
+        for x in tasks:
+            x.result(10)                               # 放行后排队的全部跑完
+        other.result(10)
+        t = self.view.submit(lambda: "again")          # 在册清空后可再提交
+        self.assertEqual(t.result(10), "again")
+
+    # ---- 9 + 12：stop_all 请求取消（queued 真取消 / running 协作请求）、
+    #      拒绝新提交、钩子照常执行且不等待任务
+    def test_stop_all_cancels_tasks_rejects_submit_and_hooks_run(self):
+        builtin = Path(self._tmp.name) / "builtin"
+        builtin.mkdir()
+        (builtin / "a.py").write_text(TASKER, encoding="utf-8")
+        cfg.data["plugins"] = {"enabled": ["a"]}
+        m = PluginManager(self.ctx, builtin_dir=builtin,
+                          external_dir=Path(self._tmp.name) / "data_plugins")
+        gate = self._block_pool(7)                     # 7 个占住，留 1 个给 runner
+        m.load_enabled({"home"})                       # setup：runner 上 worker，followup 排队
+        self.assertEqual(self._wait_state(self.ctx.task, "running"), "running")
+        self.assertEqual(self.ctx.task2.state, "queued")
+        m.stop_all()                                   # 关闸 + 请求取消 + 跑钩子，不 join
+        self.assertEqual(self.ctx.hook_log[-1], ("stop", True, "cancelled"))
+        self.assertEqual(self.ctx.task2.state, "cancelled")
+        with self.assertRaises(RuntimeError):          # 退出后拒绝新任务
+            m._facades["a"].tasks.submit(lambda: None)
+        self.assertEqual(self.ctx.task.result(10), "cooperative")  # 协作退出后取值
+        gate.set()
+
+    # ---- 12：退出不等待卡住的任务（不 join，立即返回）
+    def test_exit_does_not_wait_for_stuck_task(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        t = self.view.submit(lambda: gate.wait(10))    # 卡住的任务
+        self.assertEqual(self._wait_state(t, "running"), "running")
+        t0 = time.monotonic()
+        self.hub.close()                               # stop_all 内的同一逻辑
+        self.assertLess(time.monotonic() - t0, 1.0)    # 不 join：立即返回
+        self.assertTrue(t.cancel_requested)
+        self.assertEqual(t.state, "running")           # 无强杀：仍在跑
+        gate.set()
+        t.result(10)                                   # 放行后自然完成
+
+    # ---- 13：空插件系统不新增线程或定时器
+    def test_empty_plugin_system_no_new_threads(self):
+        builtin = Path(self._tmp.name) / "builtin"
+        builtin.mkdir()
+        before = threading.active_count()
+        m = PluginManager(self.ctx, builtin_dir=builtin,
+                          external_dir=Path(self._tmp.name) / "data_plugins")
+        self.assertEqual(m.load_enabled({}), [])       # 空启用列表：零扫描零设施
+        m.start_all()
+        m.stop_all()
+        self.assertEqual(threading.active_count(), before)   # 纯 Python 设施：无线程
 
 
 if __name__ == "__main__":

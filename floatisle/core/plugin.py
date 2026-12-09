@@ -36,9 +36,24 @@ shutdown() 最先调用，幂等且按加载逆序清理。阻塞限制是**契�
 退出钩子最多调用一次，但不承诺中断无限阻塞（Python 无法安全终止插件代码）。
 状态簿记见 `states()`；`_loaded` 表只是 `(module, pages)` 的存量记录，生命周期
 以 `_states` / `_order` / `_facades` 为准。
+
+P4（施工单-P4-事件与后台任务.md）：门面新增 `ctx.events` / `ctx.tasks`。
+
+- 事件：只有 `_PLUGIN_EVENTS` 目录里登记的四路环境信息流入公共 API
+  （media.changed / notify.notified / mail.new_mail / stocks.alert）——正是主程序
+  生命感适配层自己也在消费的四路信号；插件自定义事件必须发在
+  `plugin.<自身id>.<名>` 命名空间。订阅返回可释放句柄，stop_all 统一退订；
+  分发永远在 Qt 主线程（跨线程发射经 bg.ui 投递），载荷按订阅者各给独立
+  深拷贝；回调异常逐个隔离；同名递归发布拒绝、嵌套超限拒绝。
+- 后台任务：复用 `core/bg.py` 的共享线程池（`submit_bg`），不另建线程设施；
+  句柄给状态 / 协作取消请求 / 结果与异常读取；单插件在册任务有上限（拒绝
+  策略可观测）；取消是**协作式**语义——不宣称可强杀线程。stop_all 顺序：
+  先拒新任务提交，再请求取消在册任务，最后释放订阅，然后才跑 on_stop 钩子
+  （钩子在一个不再收事件、任务已被请求停止的安静环境里清理）。
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import math
@@ -47,10 +62,12 @@ import sys
 import threading
 import time
 import traceback
+from concurrent.futures import CancelledError
 from copy import deepcopy
 from pathlib import Path
 
 from . import crash
+from .bg import on_ui_thread, submit_bg, ui as _route_ui
 from .config import DATA_DIR, cfg
 
 PAGE_ATTRS = ("key", "glyph", "title", "height")
@@ -108,8 +125,10 @@ class PluginLog:
         self._emit(message, is_warn=True, tb=traceback.format_exc())
 
 
-#: PluginContext 上禁止插件赋值 / 删除的名字：身份字段、内部槽位、日志与配置入口。
-_LOCKED_ATTRS = frozenset({"plugin_id", "api_version", "_pid", "_host", "log", "config"})
+#: PluginContext 上禁止插件赋值 / 删除的名字：身份字段、内部槽位、日志、配置
+#: 与 P4 设施入口。
+_LOCKED_ATTRS = frozenset({"plugin_id", "api_version", "_pid", "_host", "log",
+                           "config", "events", "tasks"})
 
 
 class PluginConfigStore:
@@ -317,12 +336,376 @@ class PluginConfig:
             raise
 
 
+# ===================================================================== P4
+#
+#: 主程序公开事件目录（P4 公共 API，施工单 P4 §2/§3）：事件名 → (服务名, 信号名)。
+#: 只有这四路环境信息流入公共 API——它们正是主程序生命感适配层（ui/life_host.py）
+#: 自己也在消费的信号族，载荷为服务原样 dict。未登记的名字不得冒充主程序事件；
+#: 插件自定义事件只能发在 `plugin.<自身id>.<名>` 命名空间。载荷字段以各服务的
+#: 发射处为准（services/media.py `_empty_state` / notify.py `notified.emit` /
+#: mailcheck.py `new_mail.emit` / stocks.py `alert.emit`），文档见接口规范 §5.2。
+_PLUGIN_EVENTS = {
+    "media.changed": ("media", "changed"),
+    "notify.notified": ("notify", "notified"),
+    "mail.new_mail": ("mailcheck", "new_mail"),
+    "stocks.alert": ("stocks", "alert"),
+}
+
+#: 事件分发嵌套深度上限：回调里再发布**别的**事件最多嵌套这么深，防事件循环
+#: 失控；同一事件在分发栈上重复出现则无条件拒绝（见 PluginEventHub._dispatch）。
+_EVENT_RECURSION_MAX = 8
+
+#: 单插件「排队 + 运行中」任务的在册上限。超出 submit 当场 RuntimeError——
+#: 可观测的拒绝策略（施工单 P4 §5），不静默排队膨胀。
+_TASK_ACTIVE_MAX = 16
+
+
+class _Subscription:
+    """事件订阅句柄（P4 公共 API）：唯一公开动作 `cancel()`，幂等。
+
+    句柄由 `ctx.events.subscribe` 返回；插件不必手动取消——stop_all 统一退订，
+    但提前退订（如页面销毁时）是允许且推荐的。
+    """
+
+    __slots__ = ("_hub", "_sid", "_plugin", "_event", "_cb")
+
+    def __init__(self, hub, sid: int, plugin_id: str, event: str, callback):
+        object.__setattr__(self, "_hub", hub)
+        object.__setattr__(self, "_sid", sid)
+        object.__setattr__(self, "_plugin", plugin_id)
+        object.__setattr__(self, "_event", event)
+        object.__setattr__(self, "_cb", callback)
+
+    def cancel(self) -> None:
+        self._hub._cancel(self._sid)
+
+
+class PluginEventHub:
+    """主程序事件 → 插件回调的分发器（P4，`ctx.events` 的引擎）。
+
+    线程模型（接口规范 §5 / 施工单 P4 §3）：分发永远在 Qt 主线程发生——
+    源信号从后台线程发射（如 media.changed 的 floatisle-media 线程）时，
+    槽先经 `bg.ui` 投递回主线程再分发；主线程发布则同步分发。回调因此全部
+    在主线程同步执行，**契约要求回调快速返回**（耗时工作交给 ctx.tasks），
+    回调异常逐个隔离并记录插件 ID 与事件名，不牵连其他订阅者。
+
+    载荷契约：发布时整体深拷贝一次做快照（之后改原对象不影响投递内容），
+    分发给每个订阅者再各给一份独立深拷贝——订阅者之间、订阅者与发布方之间
+    不能通过载荷互通修改（施工单 P4 §3）。
+
+    递归防护：回调里发布**同一**事件无条件拒绝；发布别的事件最多嵌套
+    `_EVENT_RECURSION_MAX` 层，超限拒绝。均记诊断、不影响已入栈层的分发。
+
+    惰性接线：某事件第一个订阅出现才 connect 主程序信号，最后一个订阅取消
+    即 disconnect——无订阅时对主程序零连接、零回调（接口规范 §8 空载成本）。
+    """
+
+    def __init__(self, host):
+        self._host = host                    # 宿主 ctx：_wire 时按目录查服务信号
+        self._subs: dict[str, dict[int, _Subscription]] = {}   # 事件 → {sid: 句柄}
+        self._slots: dict[str, object] = {}  # 已接线事件的槽（disconnect 要同一对象）
+        self._sid_seq = 0
+        self._stack: list[str] = []          # 当前分发栈（主线程串行，无需加锁）
+        self._closed = False                 # stop_all 后关闸
+
+    # ------------------------------------------------------------ 插件侧
+    def subscribe(self, plugin_id: str, event: str, callback) -> _Subscription:
+        if self._closed:
+            raise RuntimeError("事件设施已随插件系统退出关闭，拒绝新订阅")
+        if not callable(callback):
+            raise TypeError("事件回调必须可调用")
+        if event not in _PLUGIN_EVENTS and not event.startswith("plugin."):
+            raise ValueError(f"未登记的事件名 {event!r}：主程序事件以文档目录为准，"
+                             "插件自定义事件必须使用 plugin. 前缀命名空间")
+        for sub in self._subs.get(event, {}).values():
+            if sub._plugin == plugin_id and sub._cb is callback:
+                return sub                   # 重复订阅去重：返回既有句柄
+        self._sid_seq += 1
+        sub = _Subscription(self, self._sid_seq, plugin_id, event, callback)
+        self._subs.setdefault(event, {})[sub._sid] = sub
+        if event in _PLUGIN_EVENTS and event not in self._slots:
+            self._wire(event)
+        return sub
+
+    def publish(self, plugin_id: str, event: str, payload=None) -> None:
+        if self._closed:
+            raise RuntimeError("事件设施已随插件系统退出关闭，拒绝发布")
+        if event in _PLUGIN_EVENTS:
+            raise ValueError(f"事件 {event!r} 是主程序保留事件，插件不得发布")
+        if not event.startswith(f"plugin.{plugin_id}."):
+            raise ValueError(f"插件只能发布自己命名空间内的事件 "
+                             f"plugin.{plugin_id}.<名>，得到 {event!r}")
+        payload = deepcopy(payload)          # 发布快照
+        if not on_ui_thread():
+            _route_ui(functools.partial(self._dispatch, event, payload))
+            return
+        self._dispatch(event, payload)
+
+    # ------------------------------------------------------------ 分发（主线程）
+    def _dispatch(self, event: str, payload) -> None:
+        if self._closed:
+            return
+        if event in self._stack:
+            crash.warn(f"事件 {event} 的递归发布被拒绝（回调内不得再发布同一事件）")
+            return
+        if len(self._stack) >= _EVENT_RECURSION_MAX:
+            crash.warn(f"事件 {event} 的分发嵌套超过 {_EVENT_RECURSION_MAX} 层被拒绝")
+            return
+        self._stack.append(event)
+        try:
+            for sub in list(self._subs.get(event, {}).values()):
+                data = deepcopy(payload) if payload is not None else None
+                try:
+                    sub._cb(data)
+                except Exception as e:  # noqa: BLE001
+                    crash.warn(f"plugin/{sub._plugin} 事件回调失败 event={event}: {e!r}")
+        finally:
+            self._stack.pop()
+
+    def _on_signal(self, event: str, payload) -> None:
+        """源信号槽：跨线程发射时投递回主线程，主线程发射时同步分发。"""
+        if self._closed:
+            return
+        if not on_ui_thread():
+            _route_ui(functools.partial(self._on_signal, event, payload))
+            return
+        self._dispatch(event, payload)
+
+    # ------------------------------------------------------------ 接线
+    def _wire(self, event: str) -> None:
+        svc_name, sig_name = _PLUGIN_EVENTS[event]
+        svc = getattr(self._host, svc_name, None)
+        if svc is None:
+            raise RuntimeError(f"事件 {event} 的来源服务 ctx.{svc_name} 不存在")
+        slot = functools.partial(self._on_signal, event)
+        getattr(svc, sig_name).connect(slot)
+        self._slots[event] = slot
+
+    def _unwire(self, event: str) -> None:
+        slot = self._slots.pop(event, None)
+        if slot is None:
+            return
+        svc_name, sig_name = _PLUGIN_EVENTS[event]
+        svc = getattr(self._host, svc_name, None)
+        if svc is not None:
+            try:
+                getattr(svc, sig_name).disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass                         # 服务已销毁 / 连接已不存在：忽略
+
+    # ------------------------------------------------------------ 清理
+    def _cancel(self, sid: int) -> None:
+        for event, table in list(self._subs.items()):
+            if table.pop(sid, None) is not None:
+                if not table:
+                    self._subs.pop(event, None)
+                    if event in self._slots:
+                        self._unwire(event)
+                return
+
+    def cancel_plugin(self, plugin_id: str) -> None:
+        for table in list(self._subs.values()):
+            for sid, sub in list(table.items()):
+                if sub._plugin == plugin_id:
+                    self._cancel(sid)
+
+    def close(self) -> None:
+        """退出：全部退订并断开主程序信号；此后订阅 / 发布一律拒绝。"""
+        self._closed = True
+        for event in list(self._slots):
+            self._unwire(event)
+        self._subs.clear()
+        self._stack.clear()
+
+
+class PluginTask:
+    """插件后台任务句柄（P4 公共 API）。
+
+    状态机：queued → running → done / failed / cancelled。
+
+    - `cancel()`：queued 任务真取消（工作函数不再执行，返回 True）；已在运行
+      或已结束的任务只记录**协作式取消请求**（返回 False）——Python 无法安全
+      终止线程，是否响应、何时响应由工作函数自行决定（轮询 `cancel_requested`）。
+      不宣称可强杀任意线程（施工单 P4 §4）。
+    - `result(timeout=None)`：阻塞至结束后取值，失败重抛任务异常，被取消抛
+      concurrent.futures.CancelledError。**勿在主线程不限时调用**（会卡 UI）。
+    - `exception()`：结束后返回任务异常（未失败为 None），不阻塞。
+    - 任务异常被捕获在句柄上并记 crash 诊断，不影响线程池与其他任务。
+    """
+
+    __slots__ = ("_hub", "_plugin", "_future", "_cancel_evt", "_lock",
+                 "_state", "_result", "_exc")
+
+    def __init__(self, hub, plugin_id: str):
+        object.__setattr__(self, "_hub", hub)
+        object.__setattr__(self, "_plugin", plugin_id)
+        object.__setattr__(self, "_future", None)
+        object.__setattr__(self, "_cancel_evt", threading.Event())
+        object.__setattr__(self, "_lock", threading.Lock())
+        object.__setattr__(self, "_state", "queued")
+        object.__setattr__(self, "_result", None)
+        object.__setattr__(self, "_exc", None)
+
+    @property
+    def plugin_id(self) -> str:
+        return self._plugin
+
+    @property
+    def state(self) -> str:
+        with self._lock:
+            return self._state
+
+    @property
+    def done(self) -> bool:
+        return self.state in ("done", "failed", "cancelled")
+
+    @property
+    def cancel_requested(self) -> bool:
+        return self._cancel_evt.is_set()
+
+    def cancel(self) -> bool:
+        """取消：queued 真取消返回 True；否则记录协作取消请求返回 False。"""
+        if self.state in ("done", "failed", "cancelled"):
+            return False
+        self._cancel_evt.set()               # 无论如何都记上协作请求
+        future = self._future
+        if future is not None and future.cancel():
+            with self._lock:
+                if self._state == "queued":
+                    self._state = "cancelled"
+            self._hub._retire(self)
+            return True
+        return False
+
+    def result(self, timeout=None):
+        if self._future is not None:
+            # cancelled → CancelledError；失败已由包装函数捕获，这里返回后读状态
+            self._future.result(timeout)
+        with self._lock:
+            if self._state == "failed":
+                raise self._exc
+            return self._result
+
+    def exception(self):
+        with self._lock:
+            return self._exc if self._state == "failed" else None
+
+
+class PluginTasksHub:
+    """插件后台任务登记处（P4，`ctx.tasks` 的引擎）。
+
+    复用 `core/bg.py` 的共享线程池（`submit_bg`，8 workers，主程序既有设施），
+    **不另建线程设施、不为插件预启线程**（接口规范 §8）；只在有任务提交时
+    占用池线程。在册（排队 + 运行中）任务按插件计数，单插件超过
+    `_TASK_ACTIVE_MAX` 时 submit 当场 RuntimeError（可观测拒绝策略）。
+
+    退出顺序（施工单 P4 §5）：`close()` 先关闸拒绝新提交，再对在册任务逐个
+    请求取消（queued 真取消、running 记协作请求）；**不 join、不等待**——
+    与 on_stop 钩子同契约：任务必须快速完成并响应取消，违约仍可能拖住进程
+    退出（线程池线程随解释器退出被 join，无法安全强杀）。
+    """
+
+    def __init__(self):
+        self._active: dict[str, list[PluginTask]] = {}   # 插件 → 在册任务
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def submit(self, plugin_id: str, fn, *args) -> PluginTask:
+        if self._closed:
+            raise RuntimeError("任务设施已随插件系统退出关闭，拒绝新任务")
+        if not callable(fn):
+            raise TypeError("后台任务必须可调用")
+        with self._lock:
+            if len(self._active.get(plugin_id, ())) >= _TASK_ACTIVE_MAX:
+                raise RuntimeError(
+                    f"plugin/{plugin_id} 在册任务已达上限 {_TASK_ACTIVE_MAX}，"
+                    "新任务被拒绝（等待已有任务完成或清理后再试）")
+            task = PluginTask(self, plugin_id)
+            self._active.setdefault(plugin_id, []).append(task)
+        task._future = submit_bg(self._run, task, fn, args)
+        return task
+
+    # ------------------------------------------------------------ 池线程侧
+    def _run(self, task: PluginTask, fn, args) -> None:
+        with task._lock:
+            task._state = "running"
+        try:
+            result = fn(*args)
+        except Exception as e:  # noqa: BLE001
+            with task._lock:
+                task._state = "failed"
+                task._exc = e
+            crash.warn(f"plugin/{task._plugin} 后台任务失败: {e!r}")
+        else:
+            with task._lock:
+                task._state = "done"
+                task._result = result
+        self._retire(task)
+
+    def _retire(self, task: PluginTask) -> None:
+        with self._lock:
+            lst = self._active.get(task._plugin)
+            if lst is not None:
+                try:
+                    lst.remove(task)
+                except ValueError:
+                    pass
+                if not lst:
+                    self._active.pop(task._plugin, None)
+
+    # ------------------------------------------------------------ 退出
+    def cancel_all(self) -> None:
+        with self._lock:
+            tasks = [t for lst in self._active.values() for t in list(lst)]
+        for t in tasks:
+            t.cancel()
+
+    def close(self) -> None:
+        self._closed = True
+        self.cancel_all()
+
+
+class PluginEventsView:
+    """`ctx.events`：绑定单个插件的订阅 / 发布视图（P4 公共 API）。"""
+
+    __slots__ = ("_hub", "_pid")
+
+    def __init__(self, hub: PluginEventHub, plugin_id: str):
+        object.__setattr__(self, "_hub", hub)
+        object.__setattr__(self, "_pid", plugin_id)
+
+    def subscribe(self, event: str, callback) -> _Subscription:
+        return self._hub.subscribe(self._pid, event, callback)
+
+    def publish(self, event: str, payload=None) -> None:
+        self._hub.publish(self._pid, event, payload)
+
+
+class PluginTasksView:
+    """`ctx.tasks`：绑定单个插件的后台任务提交视图（P4 公共 API）。
+
+    任务在共享池线程执行 `fn(*args)`；要更新 UI，把回调经 `bg.ui`（或 Qt
+    信号）投递回主线程——不要在池线程碰 Qt 控件（接口规范 §5）。
+    """
+
+    __slots__ = ("_hub", "_pid")
+
+    def __init__(self, hub: PluginTasksHub, plugin_id: str):
+        object.__setattr__(self, "_hub", hub)
+        object.__setattr__(self, "_pid", plugin_id)
+
+    def submit(self, fn, *args) -> PluginTask:
+        return self._hub.submit(self._pid, fn, *args)
+
+
 class PluginContext:
     """每插件一个的上下文门面（P1 公共 API，见接口规范 §5）。
 
     - `plugin_id` / `api_version`：只读身份，由管理器按发现结果注入；
     - `log`：PluginLog 实例；
     - `config`：PluginConfig 实例（P2 落地）——绑定本插件的独立配置命名空间；
+    - `events` / `tasks`：P4 设施视图——事件订阅 / 发布与后台任务提交，
+      各自绑定本插件的 ID（事件命名空间、任务在册上限都按插件隔离）；
     - 其余属性一律 `__getattr__` 动态透传宿主 ctx——`ctx.island` / `ctx.pages`
       都是插件加载**之后**才挂上（app.py），必须透传引用，不能做属性快照。
 
@@ -338,13 +721,16 @@ class PluginContext:
     `ctx.media` 等继续工作，但新插件代码应只依赖上面几样与规范后续正式化的分组。
     """
 
-    __slots__ = ("_host", "_pid", "log", "config")
+    __slots__ = ("_host", "_pid", "log", "config", "events", "tasks")
 
-    def __init__(self, host, plugin_id: str, store: PluginConfigStore):
+    def __init__(self, host, plugin_id: str, store: PluginConfigStore,
+                 events_hub: PluginEventHub, tasks_hub: PluginTasksHub):
         object.__setattr__(self, "_host", host)
         object.__setattr__(self, "_pid", plugin_id)
         object.__setattr__(self, "log", PluginLog(plugin_id))
         object.__setattr__(self, "config", PluginConfig(store, plugin_id))
+        object.__setattr__(self, "events", PluginEventsView(events_hub, plugin_id))
+        object.__setattr__(self, "tasks", PluginTasksView(tasks_hub, plugin_id))
 
     def __setattr__(self, name, value):
         if name in _LOCKED_ATTRS:
@@ -386,6 +772,9 @@ class PluginManager:
         self._order: list[str] = []           # 到达 loaded 的插件，按加载顺序（退出逆序用它）
         self._facades: dict[str, PluginContext] = {}   # name -> setup 成功后发给它的门面
         self._stopped = False                 # stop_all 已执行过：退出幂等闸
+        # ---- P4 事件 / 任务设施（纯 Python 对象，无线程无定时器；空插件零开销）----
+        self._events_hub = PluginEventHub(ctx)
+        self._tasks_hub = PluginTasksHub()
 
     # ------------------------------------------------------------ 发现
     def discover(self) -> list[tuple[str, Path]]:
@@ -440,11 +829,13 @@ class PluginManager:
         want = set(self.enabled())
         if not want:
             return self.pages                 # 空配置：连目录都不扫，零开销
-        # 重新加载 = 生命周期重来一遍（正常只在启动时调用一次）
+        # 重新加载 = 生命周期与设施重来一遍（正常只在启动时调用一次）
         self._states.clear()
         self._order.clear()
         self._facades.clear()
         self._stopped = False
+        self._events_hub = PluginEventHub(self.ctx)
+        self._tasks_hub = PluginTasksHub()
         taken = set(existing)                 # 跨插件累积：先加载的插件占住的 key，后来的让位
         for name, path in self.discover():
             if name not in want:
@@ -483,12 +874,14 @@ class PluginManager:
         """校验并收集该插件的页面；`taken` 是共享的可变集合，接受的 key 写回去。
 
         传给 setup 的是每插件一个的 PluginContext 门面（P1，含 P2 的独立配置
-        视图），不是裸宿主 ctx；门面存进 `_facades` 供生命周期钩子复用。
+        视图与 P4 的事件 / 任务视图），不是裸宿主 ctx；门面存进 `_facades`
+        供生命周期钩子复用。
         """
         setup = getattr(module, "setup", None)
         if not callable(setup):
             raise RuntimeError("插件没有可调用的 setup(ctx)")
-        facade = PluginContext(self.ctx, name, self.config_store)
+        facade = PluginContext(self.ctx, name, self.config_store,
+                               self._events_hub, self._tasks_hub)
         pages = setup(facade)
         if pages is None:
             pages = []
@@ -537,17 +930,25 @@ class PluginManager:
         `on_stop(ctx)`——包括 on_start 失败的插件：setup 期创建的页面与资源
         不因启动失败而免于清理（语义在文档与测试固定，施工单 P3 §3/§4）。
 
+        P4 设施在钩子之前静默（施工单 P4 §5 顺序）：先关闭任务闸（拒绝新
+        提交）、再请求取消全部在册任务（queued 真取消、running 记协作请求，
+        **不 join 不等待**）、最后释放全部事件订阅——之后 on_stop 钩子在一个
+        不再收事件、任务已被请求停止的安静环境里清理。
+
         阻塞契约（复审修正单统一口径）：钩子全部 Qt 主线程同步调用；管理器
         负责捕获异常、隔离插件、保证退出钩子最多调用一次；插件作者负责保证
         清理逻辑可及时完成——on_stop 必须快速返回，禁止无限等待、长时间同步
         网络请求和无界阻塞操作。Python 无法安全终止正在执行的插件代码，因此
         不通过后台线程强行执行 Qt 清理，也不引入不安全的线程终止机制，同样
         不承诺能中断违反契约的钩子：**插件违反上述约定时，仍可能阻塞主程序
-        退出**。
+        退出**（后台任务同理：任务不响应协作取消时，线程池 join 会拖住进程
+        退出，管理器不等待也不强杀）。
         """
         if self._stopped:
             return
         self._stopped = True
+        self._tasks_hub.close()               # 先拒新提交，再请求取消在册任务
+        self._events_hub.close()              # 最后释放全部订阅并断开主程序信号
         for name in reversed(list(self._order)):
             facade = self._facades.get(name)
             if facade is None:
