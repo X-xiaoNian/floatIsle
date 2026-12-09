@@ -397,6 +397,7 @@ PR / 提交说明必须报告实际测试结果和环境。若未执行，明确
 | 2026-12-09 | G7 | 发版 **1.6.0**：CHANGELOG 补齐 G1–G6、`__version__` 前移、本地出包 `dist/floatisle-1.6.0-windows-x64-setup.exe`（148,566,452 字节）；用户已真机验证 | main `8cc23d3` |
 | 2026-12-09 | G7 | G7.1 Agent Provider 流式读取：`ClaudeProvider._read_one` 单遍流式（旧版攒全部 rows，42.6MB 语料峰值 **90MB ≈ 2.1×** → **4.6MB ≈ 11%**，压掉 95%），`CursorProvider._parse_transcript` 逐行化；语义逐位保真（sidechain 进估算不进计数，+1 测试钉住）+ 内存回归钉（peak < 文件大小，改回攒行必挂）；冷扫 0.53→0.45s；**769/769** | `feat/g7-agent-memory`（`docs/tasks/G7.1-agent-memory.md`）→ 已合 main（`82917ef`） |
 | 2026-12-09 | G7 | 死代码清理（引用全查后删除）：未注册的 `TasksPage` + 其独占的 `WinCard`、`island.scale` 死配置、`Config.changed` / `lock_changed` / `pin_changed` 死信号（含两处 emit）；`WindowService.close()` 暂无界面用户备案；AGENTS §9.2 只余 `_set_pinned_old`；**769/769** | `feat/g7-dead-code` |
+| 2026-12-09 | 插件 P1 | PluginContext 上下文门面落地：`setup` 改收每插件一个门面（只读 `plugin_id` / `api_version` + `ctx.log` 四档复用 crash、自动带 `plugin/{id}` 前缀、自身故障只丢当条），其余属性 `__getattr__` 动态透传宿主——旧插件零改动、后挂的 `ctx.island`/`pages` 照常可读（测试钉住）；新增 8 测试 **777/777**；接口规范 / 路线图 / PROJECT / AGENTS / HANDOFF 基线同步 | `docs/插件系统/施工单-P1-上下文接口.md` 交付；分支 `feat/plugin-p1`；**待用户审查**（工作流：每 P 先提交再审） |
 
 ---
 

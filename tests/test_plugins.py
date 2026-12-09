@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
-"""插件系统一阶段（core/plugin.py）的加载规则测试。
+"""插件系统（core/plugin.py）的加载规则与 P1 上下文门面测试。
 
-插件源码由测试写入临时目录（sentinel 用「导入时写 .flag 文件」实现，进程内不留
-全局状态），PluginManager 的目录经构造参数注入 —— 不给生产代码加钩子。
-页面合法性用真 `Page` 子类与鸭子对象两种都验（docs/plugins/phase1-implementation.md §6）。
+插件源码由测试写入临时目录（sentinel 用「导入/ setup 时写 .flag 文件」实现，
+进程内不留全局状态），PluginManager 的目录经构造参数注入 —— 不给生产代码加钩子。
+页面合法性用真 `Page` 子类与鸭子对象两种都验。
+
+P1（docs/插件系统/施工单-P1-上下文接口.md）：setup 收到的是 PluginContext 门面
+（只读 plugin_id / api_version + ctx.log，其余属性透传宿主）；假宿主上的 `log`
+属性因撞 P1 正式 API 改名 `seen`。日志断言用 patch.object(crash, ...) 记参，
+不真写 data/crash/。
 """
 import os
 import tempfile
@@ -15,8 +20,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtWidgets
 
+from floatisle.core import crash as crash_mod
 from floatisle.core.config import cfg
-from floatisle.core.plugin import PluginManager
+from floatisle.core.plugin import PLUGIN_API_VERSION, PluginContext, PluginLog, PluginManager
 from floatisle.ui.pages.base import Page
 
 GOOD = '''
@@ -32,7 +38,7 @@ def _page(key):
 
 
 def setup(ctx):
-    ctx.log.append("setup:" + name)
+    ctx.seen.append("setup:" + name)
     return [_page("hello"), _page("hello2")]
 '''
 
@@ -69,10 +75,69 @@ from pathlib import Path
 Path(__file__).with_suffix(".flag").write_text("imported", encoding="utf-8")
 '''
 
+IDENT = '''
+from pathlib import Path
+
+
+def setup(ctx):
+    Path(__file__).with_suffix(".flag").write_text(
+        f"{ctx.plugin_id}|{ctx.api_version}", encoding="utf-8")
+    return []
+'''
+
+LOGGER = '''
+from pathlib import Path
+
+
+def setup(ctx):
+    ctx.log.info("信息一")
+    ctx.log.warning("警告一")
+    ctx.log.error("错误一")
+    try:
+        1 / 0
+    except ZeroDivisionError:
+        ctx.log.exception("炸了")
+    Path(__file__).with_suffix(".flag").write_text("logged", encoding="utf-8")
+    return []
+'''
+
+HOSTPAGE = '''
+from floatisle.ui.pages.base import Page
+
+
+class HostPage(Page):
+    key = "host"
+    glyph = "H"
+    title = "宿主"
+    height = 60
+
+
+def setup(ctx):
+    page = HostPage(ctx)
+    page.host_marker = ctx.host_marker      # setup 时经门面透传读宿主属性
+    return [page]
+'''
+
+PACK_INIT = '''
+from pathlib import Path
+
+
+def setup(ctx):
+    Path(__file__).with_name("pack.flag").write_text(ctx.plugin_id, encoding="utf-8")
+    return []
+'''
+
+BADCTX = '''
+def setup(ctx):
+    ctx.no_such_attribute_anywhere          # 宿主上不存在的属性：AttributeError
+    return []
+'''
+
 
 class Ctx:
     def __init__(self):
-        self.log = []
+        self.seen = []                       # 撞 P1 正式 API 的 log 改名避让
+        self.host_marker = "host-ok"
 
 
 class PluginTests(unittest.TestCase):
@@ -114,7 +179,7 @@ class PluginTests(unittest.TestCase):
         cfg.data["plugins"] = {"enabled": ["hello"]}
         pages = mgr.load_enabled({"home", "msg"})
         self.assertEqual([p.key for p in pages], ["hello", "hello2"])
-        self.assertEqual(self.ctx.log, ["setup:hello"])
+        self.assertEqual(self.ctx.seen, ["setup:hello"])
         self.assertTrue(self._flag(self.builtin, "hello").exists())
         info = mgr.list_all()
         self.assertEqual(len(info), 1)
@@ -182,7 +247,8 @@ class PluginTests(unittest.TestCase):
         pages = self.mgr().load_enabled({"home"})
         self.assertEqual(len(pages), 1)
         self.assertIsInstance(pages[0], Page)
-        self.assertIs(pages[0].ctx, self.ctx)
+        self.assertIsInstance(pages[0].ctx, PluginContext)   # P1：门面而非裸宿主
+        self.assertEqual(pages[0].ctx.plugin_id, "real")
 
     # ------------------------------------------------------------ 配置
     def test_set_enabled_toggles_membership(self):
@@ -194,6 +260,88 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(cfg.data["plugins"]["enabled"], ["hello2"])
         mgr.set_enabled("hello2", False)                # 关到空
         self.assertEqual(cfg.data["plugins"]["enabled"], [])
+
+    # ------------------------------------------------------------ P1 上下文门面
+    def test_plugin_context_identity_readonly_and_passthrough(self):
+        pc = PluginContext(self.ctx, "hello")
+        self.assertEqual(pc.plugin_id, "hello")
+        self.assertEqual(pc.api_version, PLUGIN_API_VERSION)
+        self.assertIsInstance(pc.log, PluginLog)
+        # 身份只读：插件代码改不了（施工单 §3.1 / 验收 §8）
+        with self.assertRaises(AttributeError):
+            pc.plugin_id = "forge"
+        with self.assertRaises(AttributeError):
+            pc.api_version = 99
+        # 宿主属性透传：读得到、宿主缺失时 AttributeError
+        self.assertEqual(pc.host_marker, "host-ok")
+        with self.assertRaises(AttributeError):
+            pc.no_such_attribute_anywhere
+
+    def test_setup_receives_context_with_identity(self):
+        self._put(self.builtin, "hello", IDENT)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        self.mgr().load_enabled({"home"})
+        self.assertEqual(self._flag(self.builtin, "hello").read_text(encoding="utf-8"),
+                         f"hello|{PLUGIN_API_VERSION}")
+
+    def test_package_plugin_gets_context(self):
+        (self.external / "pack").mkdir(parents=True)
+        (self.external / "pack" / "__init__.py").write_text(PACK_INIT, encoding="utf-8")
+        cfg.data["plugins"] = {"enabled": ["pack"]}
+        self.mgr().load_enabled({"home"})
+        flag = self.external / "pack" / "pack.flag"
+        self.assertEqual(flag.read_text(encoding="utf-8"), "pack")
+
+    def test_log_lines_carry_plugin_id(self):
+        self._put(self.builtin, "hello", LOGGER)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        with patch.object(crash_mod, "note") as note, \
+                patch.object(crash_mod, "warn") as warn:
+            self.mgr().load_enabled({"home"})
+        notes = [c.args[0] for c in note.call_args_list]
+        warns = [c.args[0] for c in warn.call_args_list]
+        self.assertTrue(any("plugin/hello 信息一" in t for t in notes))
+        self.assertTrue(any("plugin/hello 警告一" in t for t in warns))
+        self.assertTrue(any("plugin/hello 错误一" in t for t in warns))
+        self.assertTrue(any("plugin/hello 炸了" in t and "ZeroDivisionError" in t
+                            for t in warns))
+        self.assertTrue(self._flag(self.builtin, "hello").exists())
+
+    def test_log_failure_does_not_break_loading(self):
+        self._put(self.builtin, "hello", LOGGER)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        with patch.object(crash_mod, "note", side_effect=RuntimeError("盘炸了")), \
+                patch.object(crash_mod, "warn", side_effect=RuntimeError("盘炸了")):
+            self.mgr().load_enabled({"home"})           # 日志全炸：插件照常 setup 完
+        self.assertTrue(self._flag(self.builtin, "hello").exists())
+
+    def test_old_page_keeps_host_context_access(self):
+        self._put(self.builtin, "hostpg", HOSTPAGE)
+        cfg.data["plugins"] = {"enabled": ["hostpg"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual(len(pages), 1)
+        page = pages[0]
+        self.assertEqual(page.host_marker, "host-ok")        # setup 时透传读宿主
+        self.assertIsInstance(page.ctx, PluginContext)
+        self.assertEqual(page.ctx.host_marker, "host-ok")    # 页面持有门面后仍透传
+        self.ctx.island = "late-bound"                       # 宿主后挂属性也能看到
+        self.assertEqual(page.ctx.island, "late-bound")
+
+    def test_disabled_plugin_creates_no_context(self):
+        self._put(self.builtin, "hello", IDENT)              # 身份写在 setup 里
+        self._put(self.builtin, "quiet", LOGGER)
+        pages = self.mgr().load_enabled({"home"})            # enabled 为空
+        self.assertEqual(pages, [])
+        self.assertFalse(self._flag(self.builtin, "hello").exists())
+        self.assertFalse(self._flag(self.builtin, "quiet").exists())
+
+    def test_context_error_isolated_per_plugin(self):
+        self._put(self.builtin, "badctx", BADCTX)            # 读不存在的宿主属性
+        self._put(self.builtin, "hello", GOOD)
+        cfg.data["plugins"] = {"enabled": ["badctx", "hello"]}
+        pages = self.mgr().load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["hello", "hello2"])
+        self.assertTrue(self._flag(self.builtin, "hello").exists())
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""插件系统一阶段：启动时按配置加载，重启生效（二阶段热插拔只留口，不实现）。
+"""插件系统：启动时按配置加载，重启生效（热插拔只留口，不实现）。
 
-设计依据：`docs/plugins/README.md`（唯一设计依据）与 `docs/plugins/phase1-implementation.md`
-（施工单）。插件放两个位置：`floatisle/plugins/`（内置，随仓库发布）与
+设计依据：`docs/插件系统/接口规范.md`（长期契约基线）与 `docs/插件系统/实施路线图.md`
+（阶段划分）。插件放两个位置：`floatisle/plugins/`（内置，随仓库发布）与
 `data/plugins/`（用户自写，目录不存在就跳过，不在启动路径里做 IO 副作用）。
 
 core 红线（AGENTS.md §2）：本模块只依赖标准库与 `cfg`，**不 import 任何业务模块**；
@@ -10,21 +10,27 @@ core 红线（AGENTS.md §2）：本模块只依赖标准库与 `cfg`，**不 im
 用鸭子判定（key/glyph/title/height 四个属性），不做 isinstance。管理器不碰
 `ctx.pages` 与 island——页面列表的拼接主动权在 `app.py`，core 不反向指挥装配。
 
-加载规则（施工单 §1）：
+加载规则（接口规范 §2 / §4 / §8）：
 
-- `plugins.enabled` 里的名字才 import；**未启用一个字节都不执行**（设计稿原则 2）；
+- `plugins.enabled` 里的名字才 import；**未启用一个字节都不执行**；
 - 模块名统一加 `floatisle_plugin_` 前缀走 `spec_from_file_location`，**不动 sys.path
   的搜索路径**（目录型靠 submodule_search_locations 支持相对导入）；
 - 同名冲突外部让位内置；
 - import / setup 逐插件 try，失败记 crash.warn 跳过，不拖累启动与别的插件；
-- 页面 key 与原生九页或其它插件重复：只丢该页，插件不连坐（错误隔离到页粒度）；
-- 模块级 `shutdown(ctx)` 一阶段不调用（重启生效用不上），`_loaded` 表记录哪些插件
-  有它，给二阶段运行时启停留口。
+- 页面 key 与原生页面或其它插件重复：只丢该页，插件不连坐（错误隔离到页粒度）；
+- 模块级 `shutdown(ctx)` 不调用（重启生效用不上），`_loaded` 表记录哪些插件
+  有它，给后续生命周期阶段留口。
+
+P1（施工单-P1-上下文接口.md）：`setup` 收到的不再是裸宿主 ctx，而是每插件一个的
+`PluginContext` 门面——`plugin_id` / `api_version` 只读身份 + `ctx.log` 日志入口
+（复用 crash.note/warn，自动带 plugin/{id} 前缀），其余属性动态透传宿主；
+旧插件与插件页面按原方式访问服务不受影响。
 """
 from __future__ import annotations
 
 import importlib.util
 import sys
+import traceback
 from pathlib import Path
 
 from . import crash
@@ -32,6 +38,77 @@ from .config import DATA_DIR, cfg
 
 PAGE_ATTRS = ("key", "glyph", "title", "height")
 _BUILTIN_DIR = Path(__file__).resolve().parent.parent / "plugins"
+
+#: 插件 API 版本的唯一权威定义（施工单 P1 §3.1）。语义变化时升版本，不回退。
+PLUGIN_API_VERSION = 1
+
+
+class PluginLog:
+    """插件作用域日志入口（P1 公共 API）。复用 crash.note/warn，每条自动带
+    `plugin/<id>` 前缀；crash 没有独立 error 档，error 与 warning 同走 crash.warn
+    （`!!` 标记行）。自身任何故障都只丢当条日志——不能反向影响插件加载与主程序
+    （接口规范 §8）。
+    """
+
+    __slots__ = ("_prefix",)
+
+    def __init__(self, plugin_id: str):
+        self._prefix = f"plugin/{plugin_id}"
+
+    def _emit(self, text, is_warn: bool = False, tb: str | None = None) -> None:
+        try:
+            line = f"{self._prefix} {text}"
+            if tb:
+                line += f"\n{tb}"
+            (crash.warn if is_warn else crash.note)(line)
+        except Exception:  # noqa: BLE001
+            pass                                  # 日志设施坏了，只丢这一条
+
+    def info(self, message) -> None:
+        self._emit(message)
+
+    def warning(self, message) -> None:
+        self._emit(message, is_warn=True)
+
+    def error(self, message) -> None:
+        self._emit(message, is_warn=True)
+
+    def exception(self, message) -> None:
+        """应在 except 块内调用；附带当前异常栈（栈外调用只有 "NoneType: None"）。"""
+        self._emit(message, is_warn=True, tb=traceback.format_exc())
+
+
+class PluginContext:
+    """每插件一个的上下文门面（P1 公共 API，见接口规范 §5）。
+
+    - `plugin_id` / `api_version`：只读身份，由管理器按发现结果注入，插件改写
+      直接 AttributeError；
+    - `log`：PluginLog 实例；
+    - 其余属性一律 `__getattr__` 动态透传宿主 ctx——`ctx.island` / `ctx.pages`
+      都是插件加载**之后**才挂上（app.py），必须透传引用，不能做属性快照。
+
+    透传属于兼容层，不是插件稳定 API（规范 §5.1）：插件页面按旧方式读
+    `ctx.media` 等继续工作，但新插件代码应只依赖上面三样与规范后续正式化的分组。
+    """
+
+    __slots__ = ("_host", "_pid", "log")
+
+    def __init__(self, host, plugin_id: str):
+        self._host = host
+        self._pid = plugin_id
+        self.log = PluginLog(plugin_id)
+
+    @property
+    def plugin_id(self) -> str:
+        return self._pid
+
+    @property
+    def api_version(self) -> int:
+        return PLUGIN_API_VERSION
+
+    def __getattr__(self, name):
+        # 只在常规查找失败时触发；宿主没有该属性就自然抛 AttributeError
+        return getattr(self._host, name)
 
 
 class PluginManager:
@@ -129,11 +206,14 @@ class PluginManager:
         return module
 
     def _setup(self, name: str, module, taken: set) -> list:
-        """校验并收集该插件的页面；`taken` 是共享的可变集合，接受的 key 写回去。"""
+        """校验并收集该插件的页面；`taken` 是共享的可变集合，接受的 key 写回去。
+
+        传给 setup 的是每插件一个的 PluginContext 门面（P1），不是裸宿主 ctx。
+        """
         setup = getattr(module, "setup", None)
         if not callable(setup):
             raise RuntimeError("插件没有可调用的 setup(ctx)")
-        pages = setup(self.ctx)
+        pages = setup(PluginContext(self.ctx, name))
         if pages is None:
             pages = []
         out: list = []
