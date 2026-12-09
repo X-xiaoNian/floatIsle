@@ -175,13 +175,16 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 包 | 行 | 说明 |
 | --- | ---: | --- |
-| `ui/` | 14 482 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
-| `services/` | 8 710 | 16 个系统 / 网络服务（含 `agent/` 子包） |
-| `live/` | 1 880 | 实时字幕流水线 |
+| `ui/` | 16 332 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
+| `services/` | 9 741 | 16 个系统 / 网络服务（含 `agent/` 子包） |
+| `live/` | 1 888 | 实时字幕流水线 |
 | `snip/` | 2 148 | 截图与贴图（懒加载） |
 | `learn/` | 728 | 词典、分词、单词本 |
-| `core/` | 1 997 | 配置、后台线程、崩溃记录、插件装载、LifeCore 数字生命内核（`life/` 子包，纯标准库） |
-| `app.py` + `__init__.py` | 1 005 | 入口与装配 |
+| `core/` | 3 754 | 配置、后台线程、崩溃记录、插件装载（`plugin.py` + `plugdeps.py`）、LifeCore 数字生命内核（`life/` 子包，纯标准库） |
+| `app.py` + `__init__.py` | 1 038 | 入口与装配 |
+
+全仓 **88 个 `.py`、35 629 行**（2026-12-09 实测；行数会变，用
+`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { (Get-Content $_.FullName -Encoding UTF8).Count }` 现算，别背数字）。
 
 ### 入口与装配
 
@@ -192,7 +195,8 @@ app.py ──► ui/ ──► services/ ──► core/
 | `floatisle/core/config.py` | 361 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
 | `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
-| `floatisle/core/plugin.py` | 1008 | 插件装载：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；传给 `setup` 的是每插件一个的 `PluginContext` 门面（只读 `plugin_id` / `api_version` + `ctx.log` + P2 的 `ctx.config` 独立配置视图 + P4 的 `ctx.events` / `ctx.tasks` 视图，其余属性透传宿主），返回页面列表由 `app.py` 拼进 `pages`（重启生效）；插件配置单文件落 `data/plugins_config.json` 按 ID 隔离（惰性加载、存取双向深拷贝、先落盘成功才提交内存、损坏抢救含部分命名空间自愈）；P3 生命周期：`on_start` / `on_stop` 可选钩子（`start_all` 就绪后正序、`stop_all` 退出逆序幂等、`states()` 簿记）；P4 事件与后台任务：四路登记事件（`_PLUGIN_EVENTS`）+ `plugin.<id>.` 命名空间发布、订阅句柄可释放且 stop_all 统一退订（接线先于登记，失败整体回滚）、主线程分发逐订阅者深拷贝、递归防护；任务复用 `core/bg.py` 共享池（工作函数签名 `fn(task, *args)`、`PluginTask` 协作取消、单插件在册上限 16、提交与关闸同锁、退出不等待） |
+| `floatisle/core/plugin.py` | 1081 | 插件装载：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；传给 `setup` 的是每插件一个的 `PluginContext` 门面（只读 `plugin_id` / `api_version` + `ctx.log` + P2 的 `ctx.config` 独立配置视图 + P4 的 `ctx.events` / `ctx.tasks` 视图，其余属性透传宿主），返回页面列表由 `app.py` 拼进 `pages`（重启生效）；插件配置单文件落 `data/plugins_config.json` 按 ID 隔离（惰性加载、存取双向深拷贝、先落盘成功才提交内存、损坏抢救含部分命名空间自愈）；P3 生命周期：`on_start` / `on_stop` 可选钩子（`start_all` 就绪后正序、`stop_all` 退出逆序幂等、`states()` 簿记）；P4 事件与后台任务：四路登记事件（`_PLUGIN_EVENTS`）+ `plugin.<id>.` 命名空间发布、订阅句柄可释放且 stop_all 统一退订（接线先于登记，失败整体回滚）、主线程分发逐订阅者深拷贝、递归防护；任务复用 `core/bg.py` 共享池（工作函数签名 `fn(task, *args)`、`PluginTask` 协作取消、单插件在册上限 16、提交与关闸同锁、退出不等待）；P5 依赖检查：`load_enabled()` 在**任何 `_import` 之前**读 `plugin.json` + 核对依赖（详见下行的 `plugdeps.py`），不满足标 `blocked` 且不 import、其余插件不受影响，通过者按插件间依赖拓扑序加载（无声明仍按名排序），`reports()` 暴露逐插件诊断 |
+| `floatisle/core/plugdeps.py` | 707 | 插件依赖声明与检查（P5）：`read_manifest()` 读可选 `plugin.json`（目录型 `plugin.json` / 单文件型同名 `<stem>.json`）只解析 JSON 不 import 插件；`validate()` 校验 13 类字段；`check()` 产出 `DependencyReport`（六种状态 ok / missing / mismatch / invalid / unsupported / unavailable，`reasons` 全留而 `status` 取第一条）；`plan_load()` Kahn 拓扑排序，环与环下游 blocked 并带出环节点路径；版本比较自带 PEP 440 子集（`==` `!=` `>=` `<=` `>` `<` `~=` `===` + `==1.2.*` 通配、预发布与本地版本全序、裸版本读作 >=、认不出的串绝不判「满足」），**不引入 `packaging`**（运行时不在 `requirements.txt` 里）；包名 PEP 503 规范化 + 导入名别名表；三模式如实分档（`shared` / `hybrid` 只查共享环境且行为相同，`isolated` 判 unsupported 并跳过，不假装隔离）；只读 `importlib.metadata` 与 `sys.version_info`，不跑 pip、不改 `sys.path` / `sys.modules` / 依赖清单 |
 | `floatisle/core/life/model.py` | 238 | LifeCore 领域模型（G1）：`LifeEvent` / `EmotionState` / `Personality` / `BehaviorDecision` / `LifeSnapshot`；事件来源与六类行为白名单、数值边界构造期裁剪 | 纯标准库；AST 审计测试禁 Qt / ctypes / 网络 / floatisle 依赖 |
 | `floatisle/core/life/kernel.py` | 341 | LifeCore 内核：惰性情绪演化（休眠补算封顶 600s）、来源级权重、同类递减收益、去重 / 过期 / 乱序、行为优先级 / 冷却 / 用户抢占 / 概率门、`on_event` 异常整批回滚、`due_behaviors` 纯查询、`reset` 重建 rng | 零 timer 零线程；宿主注入时钟与种子 |
 
@@ -263,7 +267,7 @@ app.py ──► ui/ ──► services/ ──► core/
 - `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
 - `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 450 个用例，见[第 7 节](#7-质量门)。
+- `tests/` 875 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -317,7 +321,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 ```
 
-当前基线：**450 个用例全过**（约 36 秒），`compileall` 返回 0。
+当前基线：**875 个用例全过**（约 43 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -345,6 +349,7 @@ cd D:\wisland-src
 | `test_agent_watch.py` | 14 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移；G4 复审：HMAC 匿名（同 id 稳定 / 16 位 / 密钥落盘复用） |
 | `test_feishu_calendar.py` | 14 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
 | `test_plugins.py` | 69 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删；P1 上下文门面：`plugin_id` / `api_version` 只读、日志带 `plugin/{id}` 前缀（note/warn 分档、exception 带栈）、日志设施炸掉不影响加载、宿主属性透传含后挂的 `ctx.island`、包目录插件同样拿到门面、上下文错误逐插件隔离、setup 写自定义属性经门面落到宿主且页面读回（写透传，身份字段仍拒写）；P2 独立配置：缺键默认值与惰性零 IO、写后落盘重读、两插件同键隔离且无跨命名空间入口、setup 用 `ctx.config` 而 cfg 一尘不染、禁用 / 移除插件配置保留、缺失与损坏抢救（含根非对象）、写失败抛 OSError 并诊断、类型闸门（tuple / 非有限 float / 非 str 键 / 深嵌套拒绝）、并发写终态一致、delete 幂等不动文件、门面 config 入口锁定；P3 生命周期：setup→start→stop 时序与逆序清理、无钩子旧插件、on_start / on_stop 抛错隔离、on_start 失败者仍拿 on_stop、幂等单次闸、setup 失败与未启用不进钩子、慢钩子全部执行（不构成时长限制证明）、states 快照与 list_all 字段；P4 事件与后台任务：订阅收载荷与主线程回调（跨线程发射投递回主线程）、退订 / 退出统一退订与设施关闸、载荷隔离、回调异常隔离带插件 ID 诊断、未登记 / 保留 / 越界命名空间与不可调用回调全拒、同命名空间发布、重复订阅去重、同名递归拒绝与 8 层嵌套上限、来源服务缺失明确报错；任务提交 / 结果 / 状态、排队真取消不执行、运行中协作取消请求、失败隔离带诊断、在册上限 16 拒绝且按插件独立、stop_all 请求取消 + 拒新提交 + 钩子照跑不等待、退出不 join 卡住任务、空插件零新增线程；复审修正：submit 与 close 并发竞态（关闸后必拒 / 全部可取消 / 无遗留在册 / 无重复登记）、提交失败回滚登记、工作函数开局即拿到句柄并响应取消、接线失败（服务缺失 / connect 炸）回滚且修复后重订成功、其他订阅不受影响 |
+| `test_plugdeps.py` | 46 | P5 依赖声明与检查：版本解析与全序（尾部零归一、预发布 dev<pre<post、本地版本排序）、运算符表（`==` `!=` `>=` `<=` `>` `<` `~=` `===` `==1.2.*` 通配、裸版本读作 >=）、约束语法（空 / `*` 放行、子句不完整拒绝、不可解析版本串绝不给「满足」）；PEP 503 规范化与导入名别名（`yaml`→pyyaml、`PIL`→pillow）、运行时环境快照键全规范化；元信息路径规则（目录型 `plugin.json` / 单文件型同名 `.json`）、缺失合法、坏 JSON / 顶层非对象 / id 不一致 / 13 类字段类型错误逐个校验；六种状态逐项（Python 满足与不符、当前版本未知判 unsupported、包缺失 / 版本不符 / 已装版本不可解析、`isolated` 判不支持、`api_version` 不等、依赖插件存在 / 缺失 / 未启用）、报告首个状态先到先得而 reasons 全留、`to_dict` 出参副本；拓扑排序（无依赖保持名序、依赖先行、环与环下游 blocked 且原因带路径、自依赖、集合外依赖不成边）；真管理器端到端（阻断插件一字节未执行而同批正常插件 loaded、Python 不符 / isolated / 坏元信息均不 import、插件依赖决定 setup 顺序、依赖未启用只阻断不自动启用、双环双双 blocked、环境零改动含 `subprocess` 未被调用且 `sys.path`·`sys.modules` 不变、未启用既不检查也不执行、`list_all` 对未加载插件暴露元信息、无元信息插件照常加载） |
 | `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
 | `test_petface.py` | 11 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |

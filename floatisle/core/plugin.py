@@ -52,6 +52,17 @@ P4（施工单-P4-事件与后台任务.md）：门面新增 `ctx.events` / `ctx
   取消是**协作式**语义——不宣称可强杀线程。stop_all 顺序：
   先拒新任务提交，再请求取消在册任务，最后释放订阅，然后才跑 on_stop 钩子
   （钩子在一个不再收事件、任务已被请求停止的安静环境里清理）。
+
+P5（施工单-P5-依赖声明与检查.md）：可选 `plugin.json` 元信息 + 依赖声明的静态检查，
+全部在 `core/plugdeps.py`（同包，纯标准库，不 import 插件代码）。要点：
+
+- 元信息读取与依赖检查都发生在 `_import` **之前**；不满足的插件标 `blocked`、
+  不 import、不执行任何入口代码，原因进 `_reports` 与 crash.warn；
+- 三种模式里 `shared` / `hybrid` 都只是「检查主程序当前环境」，`isolated` 明确判为
+  检查器不支持（没有独立环境与子进程，不在同进程里假装隔离）；
+- 插件间依赖只检查「存在 + 已启用」，**不自动启用**；环与环下游一律 blocked，
+  通过检查的按拓扑序加载（无依赖时顺序与按名排序一致）；
+- 不跑安装命令、不改 sys.path / sys.modules、不动主程序依赖清单。
 """
 from __future__ import annotations
 
@@ -69,6 +80,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from . import crash
+from . import plugdeps
 from .bg import on_ui_thread, submit_bg, ui as _route_ui
 from .config import DATA_DIR, cfg
 
@@ -778,10 +790,14 @@ class PluginContext:
 
 
 class PluginManager:
-    """扫描、按配置加载、收集页面。一阶段不提供运行时启停。"""
+    """扫描、按配置加载、收集页面。一阶段不提供运行时启停。
+
+    P5：启用插件在 `_import` **之前**先过 `core.plugdeps` 的元信息 + 依赖检查，
+    不通过的标 `blocked` 并跳过导入；通过检查的按插件间依赖拓扑序加载。
+    """
 
     def __init__(self, ctx, builtin_dir: Path | None = None, external_dir: Path | None = None,
-                 config_path: Path | None = None):
+                 config_path: Path | None = None, env=None):
         self.ctx = ctx
         self.builtin_dir = builtin_dir if builtin_dir is not None else _BUILTIN_DIR
         self.external_dir = external_dir if external_dir is not None else DATA_DIR / "plugins"
@@ -790,13 +806,16 @@ class PluginManager:
         self._all: dict[str, object] = {}     # name -> module（仅已启用过的）
         self._loaded: dict[str, tuple] = {}   # name -> (module, pages)，存量记录（list_all 兼容）
         # ---- P3 生命周期簿记（真实状态，非 UI 文案）----
-        self._states: dict[str, str] = {}     # name -> disabled/loaded/started/failed/stopping/stopped
+        self._states: dict[str, str] = {}     # name -> disabled/blocked/loaded/started/failed/stopping/stopped
         self._order: list[str] = []           # 到达 loaded 的插件，按加载顺序（退出逆序用它）
         self._facades: dict[str, PluginContext] = {}   # name -> setup 成功后发给它的门面
         self._stopped = False                 # stop_all 已执行过：退出幂等闸
         # ---- P4 事件 / 任务设施（纯 Python 对象，无线程无定时器；空插件零开销）----
         self._events_hub = PluginEventHub(ctx)
         self._tasks_hub = PluginTasksHub()
+        # ---- P5 依赖检查 ----
+        self.env = env                        # 环境快照注入（测试用）；None = 启动时现取
+        self._reports: dict[str, plugdeps.DependencyReport] = {}   # name -> 检查结果
 
     # ------------------------------------------------------------ 发现
     def discover(self) -> list[tuple[str, Path]]:
@@ -845,6 +864,10 @@ class PluginManager:
         `existing_keys` 是原生页面的 key 集合（app.py 传入）；页面撞 key 时只丢该页、
         插件不连坐，且同一次调用里先加载的插件占住的 key 后来的插件让位。
         管理器不自己构造 Island，也不改 ctx.pages。
+
+        P5 顺序：先逐个读 `plugin.json` + 核对依赖（纯静态，不 import 插件），把
+        不通过的标 `blocked` 并跳过导入；通过检查的按插件间依赖拓扑序加载——无
+        依赖声明时顺序与 `discover()` 的按名排序完全一致（旧测试依赖这一点）。
         """
         existing = set(existing_keys or ())
         self.pages = []
@@ -855,14 +878,39 @@ class PluginManager:
         self._states.clear()
         self._order.clear()
         self._facades.clear()
+        self._reports.clear()
         self._stopped = False
         self._events_hub = PluginEventHub(self.ctx)
         self._tasks_hub = PluginTasksHub()
+        found = dict(self.discover())
         taken = set(existing)                 # 跨插件累积：先加载的插件占住的 key，后来的让位
-        for name, path in self.discover():
+        for name in found:
             if name not in want:
-                self._states[name] = "disabled"
-                continue                      # 未启用：不 import（设计稿原则 2）
+                self._states[name] = "disabled"    # 未启用：不读元信息、不 import
+        # ---- P5：静态依赖检查（发生在任何 _import 之前）----
+        env = self.env if self.env is not None else plugdeps.Env.from_runtime()
+        edges: dict[str, list[str]] = {}
+        for name in sorted(n for n in found if n in want):
+            meta, problem = plugdeps.read_manifest(name, found[name])
+            if problem is not None:
+                report = plugdeps.invalid_report(name, problem)
+            else:
+                report = plugdeps.check(name, meta, env, set(found), want,
+                                        PLUGIN_API_VERSION)
+            self._reports[name] = report
+            if report.ok:
+                edges[name] = plugdeps.declared_plugin_deps(meta)
+            else:
+                self._states[name] = "blocked"
+                crash.warn(f"plugin/{name} 依赖检查未通过，跳过加载：{report.summary()}")
+        order, blocked = plugdeps.plan_load(edges)
+        for name, reason in blocked.items():
+            self._states[name] = "blocked"
+            self._reports[name].fail(plugdeps.STATUS_UNAVAILABLE, reason)
+            crash.warn(f"plugin/{name} 依赖不可用，跳过加载：{reason}")
+        # ---- 加载（拓扑序）----
+        for name in order:
+            path = found[name]
             try:
                 module = self._import(name, path)
                 self._all[name] = module
@@ -989,20 +1037,45 @@ class PluginManager:
         """生命周期状态快照（副本；调用方改动不影响簿记）。"""
         return dict(self._states)
 
+    def reports(self) -> dict[str, dict]:
+        """P5 依赖检查结果（name → 可序列化快照；副本，界面/诊断用）。
+
+        只有本次加载里**启用过**的插件才有条目——未启用插件不读元信息、不做检查，
+        这是「不为未启用插件做任何执行」的一部分。
+        """
+        return {name: report.to_dict() for name, report in self._reports.items()}
+
     # ------------------------------------------------------------ 出参
     def list_all(self) -> list[dict]:
-        """设置页用：发现的全部插件与启用状态；未启用的不 import，标题回退名字。"""
+        """设置页用：发现的全部插件与启用状态；未启用的不 import，标题回退名字。
+
+        P5 补充：`plugin.json` 只解析 JSON（不执行插件代码），因此未启用插件也能显示
+        声明里的 `name` / `version` / 依赖模式与本次检查结论（`dependency_*` 几项）。
+        没声明过元信息的插件，这几个字段是空串 / 空列表，不影响旧界面。
+        """
         out = []
         want = set(self.enabled())
         for name, path in self.discover():
             module = self._all.get(name)
+            meta, _problem = plugdeps.read_manifest(name, path)
+            declared_title = meta.get("name") if isinstance(meta, dict) else None
+            report = self._reports.get(name)
             info = {"name": name, "title": name, "description": "",
                     "builtin": path.parent == self.builtin_dir,
                     "enabled": name in want, "loaded": name in self._facades,
                     "state": self._states.get(name, ""),
+                    "version": str(meta.get("version") or "") if isinstance(meta, dict) else "",
+                    "dependency_mode": (plugdeps.declared_mode(meta)
+                                        if isinstance(meta, dict) else ""),
+                    "dependency_status": report.status if report is not None else "",
+                    "dependency_reasons": list(report.reasons) if report is not None else [],
                     "path": str(path)}
+            if isinstance(declared_title, str) and declared_title:
+                info["title"] = declared_title
             if module is not None:
-                info["title"] = str(getattr(module, "title", "") or name)
+                info["title"] = str(getattr(module, "title", "") or info["title"])
                 info["description"] = str(getattr(module, "description", "") or "")
+            elif isinstance(meta, dict) and isinstance(meta.get("description"), str):
+                info["description"] = meta["description"]
             out.append(info)
         return sorted(out, key=lambda x: x["name"])
