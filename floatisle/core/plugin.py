@@ -157,6 +157,19 @@ UI_STATUS_LABELS = {
 #: 加载与卸载都只在启动时发生，`_states` 必须照实记，界面不许替它改口。
 _UI_RUNNING_STATES = ("loaded", "started", "stopping")
 
+#: setup 之后才炸的阶段。它们同样意味着「本进程里还留着东西」：`setup()` 已经
+#: 返回、页面已挂进 `self.pages`、门面已记在 `_loaded`，只是 `on_start` 没跑完。
+#: 导入 / setup 失败则相反——没有页面、没有门面，进程里什么都没留下，所以那两种
+#: 失败关掉开关后仍然如实显示「未启用」（复审单 2026-12-09 第二轮）。
+_UI_FAILED_RUNNING_STAGES = (STAGE_START,)
+
+
+def _ui_holds_resources(state: str, stage: str) -> bool:
+    """本次进程是否还持有这个插件的已加载资源（决定关开关后的措辞）。"""
+    if state in _UI_RUNNING_STATES:
+        return True
+    return state == "failed" and stage in _UI_FAILED_RUNNING_STAGES
+
 
 def plugin_status(*, enabled: bool, state: str = "", stage: str = "",
                   manifest_problem: str = "") -> tuple[str, str]:
@@ -166,6 +179,10 @@ def plugin_status(*, enabled: bool, state: str = "", stage: str = "",
     与启不启用无关，所以它压在开关之上；其余先看「此刻是否真在跑」，再看开关——
     开关只写配置、卸载要等重启，所以「已加载 / 已启动 + 开关已关」是一个真实且
     常见的中间态，必须自成一档，不能跟「从没启用过」混成一句话（复审单 2026-12-09）。
+    `on_start` 抛错的插件按同一把尺子处理：`setup()` 已经返回、页面还挂在窗口里，
+    进程确实仍持有它的资源，关掉开关只能说「重启后停用」；导入 / setup 失败则
+    `setup()` 没跑完，没有页面也没有门面，关掉开关如实说「未启用」
+    （复审单 2026-12-09 第二轮）。
     从没参与过加载的插件（`state` 为空或 `disabled`）开关没开才说「未启用」，
     把它标成「启动失败」是凭空造状态（施工单 P6 §4/§5）。
 
@@ -173,11 +190,13 @@ def plugin_status(*, enabled: bool, state: str = "", stage: str = "",
     """
     if manifest_problem:
         return UI_BLOCKED_META, UI_STATUS_LABELS[UI_BLOCKED_META]
-    if state in _UI_RUNNING_STATES:
+    if _ui_holds_resources(state, stage):
         # 跑着就是跑着。开关关了只表示「下次启动不加载」，不是「现在已停用」。
         if not enabled:
             return (UI_RUNNING_DISABLED,
                     UI_STATUS_LABELS[UI_RUNNING_DISABLED])
+        if state == "failed":
+            return UI_FAILED, UI_STATUS_LABELS[UI_FAILED]
         if state == "loaded":
             return UI_LOADED, UI_STATUS_LABELS[UI_LOADED]
         if state == "started":

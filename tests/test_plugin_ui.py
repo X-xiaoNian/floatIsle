@@ -27,7 +27,7 @@ from PySide6 import QtGui, QtWidgets  # noqa: E402
 from floatisle.core import plugdeps  # noqa: E402
 from floatisle.core.config import cfg  # noqa: E402
 from floatisle.core.plugin import (  # noqa: E402
-    STAGE_DEPS, STAGE_IMPORT, STAGE_METADATA, STAGE_SETUP,
+    STAGE_DEPS, STAGE_IMPORT, STAGE_METADATA, STAGE_SETUP, STAGE_START,
     UI_BLOCKED_DEPS, UI_BLOCKED_META, UI_DISABLED, UI_FAILED, UI_LOADED,
     UI_PENDING, UI_RUNNING_DISABLED, UI_STARTED, UI_STATUS_LABELS, UI_STOPPED, plugin_status,
 )
@@ -56,6 +56,28 @@ raise RuntimeError("模块级就炸了")
 BAD_SETUP = '''
 def setup(ctx):
     raise RuntimeError("setup 炸了")
+'''
+
+# setup 成功（页面留在了列表里）、on_start 抛错：本进程仍持有已加载资源。
+BAD_START = '''
+from pathlib import Path
+
+from floatisle.ui.pages.base import Page
+
+
+class KeptPage(Page):
+    key = "kept"
+    glyph = "K"
+    title = "留下的页面"
+    height = 80
+
+
+def setup(ctx):
+    return [KeptPage(ctx)]
+
+
+def on_start(ctx):
+    raise RuntimeError("on_start 炸了")
 '''
 
 DIR_INIT = '''
@@ -437,17 +459,104 @@ class PluginLoadStateTests(unittest.TestCase):
         self.assertEqual(info["status_label"], "未启用")
 
     def test_disabling_a_failed_plugin_does_not_claim_it_runs(self):
-        """失败过的插件关开关：本来就没跑，不能借新状态说自己「仍在运行」。"""
+        """setup 就炸的插件关开关：`setup()` 没跑完，进程里没留下东西。
+
+        导入 / setup 失败都没有页面、没有门面，所以关掉开关后如实说「未启用」，
+        不能借「当前仍在运行」来粉饰一个从未建立起来的插件实例。
+        """
         self._put(self.external, "bad", BAD_SETUP)
         cfg.data["plugins"] = {"enabled": ["bad"]}
         pm = self.mgr()
         pm.load_enabled({"home"})
-        self.assertEqual(self._one(pm, "bad")["status"], UI_FAILED)
+        info = self._one(pm, "bad")
+        self.assertEqual(info["status"], UI_FAILED)
+        self.assertEqual(info["stage"], STAGE_SETUP)
         pm.set_enabled("bad", False)
         info = self._one(pm, "bad")
         self.assertEqual(info["state"], "failed")         # 簿记照旧
+        self.assertEqual(info["stage"], STAGE_SETUP)
         self.assertEqual(info["status"], UI_DISABLED)
         self.assertEqual(info["status_label"], "未启用")
+
+    def test_import_failure_disabled_still_reads_disabled(self):
+        """导入就炸的插件同理：模块都没进 `_all`，关开关后仍是「未启用」。"""
+        self._put(self.external, "boom", BROKEN)
+        cfg.data["plugins"] = {"enabled": ["boom"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        self.assertEqual(self._one(pm, "boom")["stage"], STAGE_IMPORT)
+        pm.set_enabled("boom", False)
+        info = self._one(pm, "boom")
+        self.assertEqual(info["status"], UI_DISABLED)
+        self.assertEqual(info["status_label"], "未启用")
+
+    def test_disabling_a_failed_start_plugin_still_holds_its_page(self):
+        """`setup()` 成功、`on_start` 炸：页面还在，关开关只能说「重启后停用」。
+
+        `setup()` 返回的页面已经挂进 `self.pages` 交给 app.py，门面也记在
+        `_loaded` 里——这个插件在本进程里确实占着资源，只是启动钩子没跑完。
+        把它和「setup 就炸」混成一句话，用户会以为页面已经被撤掉了
+        （复审单 2026-12-09 第二轮）。
+        """
+        self._put(self.external, "kept", BAD_START)
+        cfg.data["plugins"] = {"enabled": ["kept"]}
+        pm = self.mgr()
+        pages = pm.load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["kept"], "setup 的页面要交出来")
+        pm.start_all()
+        info = self._one(pm, "kept")
+        self.assertEqual(info["state"], "failed")
+        self.assertEqual(info["stage"], STAGE_START)
+        self.assertEqual(info["stage_label"], "启动钩子")
+        self.assertEqual(info["status"], UI_FAILED)
+        self.assertTrue(info["loaded"], "页面留在列表里，加载事实不能抹掉")
+
+        pm.set_enabled("kept", False)
+        info = self._one(pm, "kept")
+        self.assertEqual(pm.states()["kept"], "failed", "关开关不动生命周期簿记")
+        self.assertFalse(info["enabled"])
+        self.assertTrue(info["loaded"], "关开关不卸载页面")
+        self.assertEqual(info["status"], UI_RUNNING_DISABLED)
+        self.assertEqual(info["status_label"], "当前仍在运行 · 重启后停用")
+
+        # 再打开：回到「启动失败」，而不是卡在停用文案上
+        pm.set_enabled("kept", True)
+        info = self._one(pm, "kept")
+        self.assertEqual(info["status"], UI_FAILED)
+        self.assertEqual(info["status_label"], "启动失败")
+
+    def test_stop_after_failed_start_reads_disabled(self):
+        """`stop_all()` 跑过之后页面已经撤了，再关开关必须回到「未启用」。"""
+        self._put(self.external, "kept", BAD_START)
+        cfg.data["plugins"] = {"enabled": ["kept"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        pm.start_all()
+        pm.set_enabled("kept", False)
+        self.assertEqual(self._one(pm, "kept")["status"], UI_RUNNING_DISABLED)
+        pm.stop_all()
+        info = self._one(pm, "kept")
+        self.assertEqual(info["state"], "stopped")
+        self.assertEqual(info["status"], UI_DISABLED)
+        self.assertEqual(info["status_label"], "未启用")
+
+    def test_status_of_failed_start_without_toggle_is_failed(self):
+        """开关还开着：`on_start` 失败照旧显示「启动失败」，新分支不许吞掉它。"""
+        self._put(self.external, "kept", BAD_START)
+        cfg.data["plugins"] = {"enabled": ["kept"]}
+        pm = self.mgr()
+        pm.load_enabled({"home"})
+        pm.start_all()
+        code, label = plugin_status(enabled=True, state="failed", stage=STAGE_START)
+        self.assertEqual((code, label), (UI_FAILED, "启动失败"))
+        self.assertEqual(self._one(pm, "kept")["status"], code)
+        # 关掉开关：同一份簿记换一种说法，仍不许说「未启用」
+        code, label = plugin_status(enabled=False, state="failed", stage=STAGE_START)
+        self.assertEqual((code, label), (UI_RUNNING_DISABLED, "当前仍在运行 · 重启后停用"))
+        for stage in (STAGE_IMPORT, STAGE_SETUP):
+            self.assertEqual(plugin_status(enabled=False, state="failed", stage=stage),
+                             (UI_DISABLED, "未启用"))
+
 
     # ---------------------------------------------------------------- 8
     def test_dependency_failure_is_diagnosed(self):
@@ -681,6 +790,54 @@ class PluginSettingsCardTests(unittest.TestCase):
         rows = self._plugin_rows(page, mgr)
         self.assertIn("未启用", rows["idle"].note_text)
         self.assertNotIn("当前仍在运行", rows["idle"].note_text)
+
+    def test_switch_off_a_failed_start_plugin_keeps_its_page_and_says_restart(self):
+        """设置页上：`on_start` 失败的插件关掉开关，页面留着、行文说「重启后停用」。"""
+        self._put(self.external, "kept", BAD_START)
+        cfg.data["plugins"] = {"enabled": ["kept"]}
+        page, mgr = self.page()
+        pages = mgr.load_enabled({"home"})
+        mgr.start_all()
+        page._fill_plugins()
+        self.assertEqual([p.key for p in pages], ["kept"])
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("启动失败", rows["kept"].note_text)
+        self.assertIn("on_start", rows["kept"].note_text)
+
+        sw = rows["kept"].findChildren(Switch)[0]
+        sw.set_on(False, emit=True)
+        self.assertEqual(cfg.get("plugins.enabled"), [])
+        QtWidgets.QApplication.processEvents()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("当前仍在运行", rows["kept"].note_text)
+        self.assertIn("重启后停用", rows["kept"].note_text)
+        self.assertNotIn("未启用", rows["kept"].note_text)
+        self.assertTrue([i for i in mgr.list_all() if i["name"] == "kept"][0]["loaded"],
+                        "页面留在 mgr.pages 里，关开关不卸载")
+        self.assertEqual(mgr.states()["kept"], "failed")
+
+        # 再打开：回到真实失败态
+        sw = rows["kept"].findChildren(Switch)[0]
+        sw.set_on(True, emit=True)
+        QtWidgets.QApplication.processEvents()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("启动失败", rows["kept"].note_text)
+        self.assertNotIn("重启后停用", rows["kept"].note_text)
+
+    def test_switch_off_a_setup_failed_plugin_still_says_disabled(self):
+        """设置页上：`setup` 就炸的插件关掉开关仍说「未启用」，不借停用文案。"""
+        self._put(self.external, "bad", BAD_SETUP)
+        cfg.data["plugins"] = {"enabled": ["bad"]}
+        page, mgr = self.page()
+        self.assertEqual(mgr.load_enabled({"home"}), [])
+        page._fill_plugins()
+        rows = self._plugin_rows(page, mgr)
+        sw = rows["bad"].findChildren(Switch)[0]
+        sw.set_on(False, emit=True)
+        QtWidgets.QApplication.processEvents()
+        rows = self._plugin_rows(page, mgr)
+        self.assertIn("未启用", rows["bad"].note_text)
+        self.assertNotIn("当前仍在运行", rows["bad"].note_text)
 
     # ---------------------------------------------------------------- 10
     def test_status_line_is_readable_in_every_palette(self):
