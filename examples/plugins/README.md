@@ -38,7 +38,7 @@ def setup(ctx):
     return []          # 返回页面对象列表；不需要页面就返回空列表
 ```
 
-- `ctx` 是 `PluginContext` 门面：`ctx.plugin_id`、`ctx.log`（`debug/info/warn/error`）、`ctx.config`（本插件独占的配置命名空间）、`ctx.events`、`ctx.tasks`，其余属性透传宿主（`ctx.island`、`ctx.pages`…）。
+- `ctx` 是 `PluginContext` 门面：`ctx.plugin_id`、`ctx.log`（`info` / `warning` / `error` / `exception` 四档）、`ctx.config`（本插件独占的配置命名空间）、`ctx.events`、`ctx.tasks`，其余属性透传宿主（`ctx.island`、`ctx.pages`…）。
 - 页面必须继承 `floatisle.ui.pages.base.Page`，设 `key` / `glyph` / `title` / `height`；`key` 与现有页面重复时只丢那一页，不影响别的。
 - 可选钩子：`on_start(ctx)`、`on_stop(ctx)`。`on_stop` 必须快速返回（禁止无限等待），主程序不会强杀它。
 - 可选元信息：模块级 `title` / `description` 字符串，或同目录的 `<插件名>.json`（格式见 `docs/插件系统/依赖检查.md` §2）。元信息文件在**插件代码执行之前**就被读取，所以插件列表能显示名称与版本而不必 import。

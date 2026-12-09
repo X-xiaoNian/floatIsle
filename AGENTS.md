@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**88 个 .py、约 36 096 行**。
+规模基线（统计方法见 8.2）：**88 个 .py、约 36 115 行**。
 
-按包：`ui/` 16 487（25 = 顶层 16 + `pages/` 9） · `services/` 9 741（23 = 顶层 18 + `agent/` 5） · `core/` 4 066（11 = 顶层 8 + `life/` 3） · `snip/` 2 148（9） · `live/` 1 888（11） · 根 `app.py` + `__init__.py` 1 038（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 16 486（25 = 顶层 16 + `pages/` 9） · `services/` 9 741（23 = 顶层 18 + `agent/` 5） · `core/` 4 086（11 = 顶层 8 + `life/` 3） · `snip/` 2 148（9） · `live/` 1 888（11） · 根 `app.py` + `__init__.py` 1 038（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                37 个 unittest 文件，931 个用例
+├─ tests\                36 个 unittest 文件，931 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -104,21 +104,21 @@ D:\wisland-src\
 
 `.gitattributes` 定了换行：`*.py` / `*.txt` 强制 `eol=lf`，`*.bat` 用 `crlf`，`*.vbs` 当二进制。**新加的脚本按这个走**，别让 `core.autocrlf` 把整文件标成改动。
 
-最大的几个文件（行数为 2026-12-08 实测，会随改动浮动）：
+最大的几个文件（行数为 2026-12-09 实测，会随改动浮动）：
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
-| `ui/pages/home.py` | 1895 | 主页 + 消息页（含 Life Leads 消息牵引的直显降级渲染） |
-| `ui/island.py` | 1862 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
+| `ui/island.py` | 1927 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
+| `ui/pages/home.py` | 1920 | 主页 + 消息页（含 Life Leads 消息牵引的直显降级渲染） |
+| `ui/pages/settings.py` | 1929 | 设置页（左栏十组索引 + 跨组搜索，`Row` 统一右对齐，含活岛效果、生命感开关与插件卡） |
 | `ui/pages/agent.py` | 1591 | Agent 页：会话仪表盘（KPI 概览 / 搜索与 Provider 筛选 / 会话列表 / 详情面板，页内自建 `AgentService`） |
-| `ui/pages/settings.py` | 1740 | 设置页（左栏十组索引 + 跨组搜索，`Row` 统一右对齐，含活岛效果与生命感开关） |
 | `ui/pages/tools.py` | 1239 | 剪贴板页 + 翻译页（含实时字幕视图） |
 | `services/system.py` | 1239 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
-| `ui/compact.py` | 1394 | 收起态三视图（时钟 / 形象 / 音乐）+ `PetFace` 表情 + 活动气泡与 Life Leads |
+| `ui/compact.py` | 1479 | 收起态三视图（时钟 / 形象 / 音乐）+ `PetFace` 表情 + 活动气泡与 Life Leads |
 | `snip/overlay.py` | 829 | 截图覆盖层与标注 |
-| `ui/widgets.py` | 904 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit` / `ScrollArea`…） |
 | `ui/pages/info.py` | 908 | 股票页 + 天气页（含候选地点列表） |
-| `app.py` | 1018 | 装配、菜单、热键、自启、崩溃提示、G2 生命感接线 |
+| `ui/widgets.py` | 906 | 自绘控件（`Slider` / `Tile` / `Segmented` / `Card` / `LineEdit` / `ScrollArea`…） |
+| `app.py` | 1029 | 装配、菜单、热键、自启、崩溃提示、G2 生命感接线 |
 
 完整模块清单（想找东西先看这张表，别猜文件名）：
 
@@ -250,9 +250,9 @@ D:\wisland-src\
 
 | 约定 | 现状 | 怎么做 |
 | --- | --- | --- |
-| 文件头 | 78/87 个文件有 `# -*- coding: utf-8 -*-`；78 个文件第二行就是模块 docstring | 新文件照抄：coding 行 → 空行 → 一段说明「这个模块干什么、对外暴露什么」的 docstring |
-| 类型注解 | 73/87 个文件用了 `->` 返回注解 | 函数签名带参数与返回值注解，复杂类型用 `X \| None` 而不是 `Optional[X]` |
-| `from __future__ import annotations` | 77/87 个文件**有**（**11 个 `__init__.py` 里 10 个没有**） | 新文件必加，位置在 docstring 之后、其它 import 之前。空 `__init__.py` 不用加 |
+| 文件头 | 80/88 个文件有 `# -*- coding: utf-8 -*-`；79 个文件第二行就是模块 docstring | 新文件照抄：coding 行 → 空行 → 一段说明「这个模块干什么、对外暴露什么」的 docstring |
+| 类型注解 | 74/88 个文件用了 `->` 返回注解 | 函数签名带参数与返回值注解，复杂类型用 `X \| None` 而不是 `Optional[X]` |
+| `from __future__ import annotations` | 78/88 个文件**有**（**11 个 `__init__.py` 里 10 个没有**） | 新文件必加，位置在 docstring 之后、其它 import 之前。空 `__init__.py` 不用加 |
 | 导入 | 32 个文件用相对导入（`from .core import bg`） | 包内一律相对导入；只有 `run.pyw` / `scripts/` / `tests/` 用绝对导入 |
 | 行宽 | 全仓 18 815 行里只有 306 行 >100 字符，15 行 >130（最长 155） | 目标 100 列，硬上限 130。超了就把参数换行，别缩成一个超长行 |
 | 日志 | **基本不用 `logging`**：全仓只有 `services/usage.py:40` 一处（函数内 `import logging` + `getLogger(__name__).warning`，写库失败时用） | 会话内事件写 `crash.note()`（普通）/ `crash.warn()`（出问题），落在 `data/crash/` 当次日志里；`app.py` 用 `_log("note"\|"warn", text)` 包一层（`crash` 没装好时静默放弃）。新代码别引入 logging，它没有 handler，输出会掉进 `data/floatisle.log` 之外的黑洞 |

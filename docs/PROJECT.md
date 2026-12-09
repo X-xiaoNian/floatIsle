@@ -125,7 +125,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 450 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 931 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -175,15 +175,15 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 包 | 行 | 说明 |
 | --- | ---: | --- |
-| `ui/` | 16 332 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
+| `ui/` | 16 486 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
 | `services/` | 9 741 | 16 个系统 / 网络服务（含 `agent/` 子包） |
 | `live/` | 1 888 | 实时字幕流水线 |
 | `snip/` | 2 148 | 截图与贴图（懒加载） |
 | `learn/` | 728 | 词典、分词、单词本 |
-| `core/` | 3 754 | 配置、后台线程、崩溃记录、插件装载（`plugin.py` + `plugdeps.py`）、LifeCore 数字生命内核（`life/` 子包，纯标准库） |
+| `core/` | 4 086 | 配置、后台线程、崩溃记录、插件装载（`plugin.py` + `plugdeps.py`）、LifeCore 数字生命内核（`life/` 子包，纯标准库） |
 | `app.py` + `__init__.py` | 1 038 | 入口与装配 |
 
-全仓 **88 个 `.py`、35 629 行**（2026-12-09 实测；行数会变，用
+全仓 **88 个 `.py`、36 115 行**（2026-12-09 实测；行数会变，用
 `Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { (Get-Content $_.FullName -Encoding UTF8).Count }` 现算，别背数字）。
 
 ### 入口与装配
@@ -191,14 +191,14 @@ app.py ──► ui/ ──► services/ ──► core/
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
 | `run.pyw` | — | 引导：检测到控制台就换 GUI 解释器重启；`_Tee` 把 stdout/stderr 写 `data/floatisle.log`；`--guard <pid>` 守护模式 |
-| `floatisle/app.py` | 962 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 15 个服务 → 9 个页面 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
-| `floatisle/core/config.py` | 361 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
-| `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
+| `floatisle/app.py` | 1029 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 16 个服务 → 10 个页面 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
+| `floatisle/core/config.py` | 446 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
+| `floatisle/core/bg.py` | 96 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程；`on_ui_thread()` / `submit_bg()`（P4 插件任务复用同池） |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
-| `floatisle/core/plugin.py` | 1081 | 插件装载：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；传给 `setup` 的是每插件一个的 `PluginContext` 门面（只读 `plugin_id` / `api_version` + `ctx.log` + P2 的 `ctx.config` 独立配置视图 + P4 的 `ctx.events` / `ctx.tasks` 视图，其余属性透传宿主），返回页面列表由 `app.py` 拼进 `pages`（重启生效）；插件配置单文件落 `data/plugins_config.json` 按 ID 隔离（惰性加载、存取双向深拷贝、先落盘成功才提交内存、损坏抢救含部分命名空间自愈）；P3 生命周期：`on_start` / `on_stop` 可选钩子（`start_all` 就绪后正序、`stop_all` 退出逆序幂等、`states()` 簿记）；P4 事件与后台任务：四路登记事件（`_PLUGIN_EVENTS`）+ `plugin.<id>.` 命名空间发布、订阅句柄可释放且 stop_all 统一退订（接线先于登记，失败整体回滚）、主线程分发逐订阅者深拷贝、递归防护；任务复用 `core/bg.py` 共享池（工作函数签名 `fn(task, *args)`、`PluginTask` 协作取消、单插件在册上限 16、提交与关闸同锁、退出不等待）；P5 依赖检查：`load_enabled()` 在**任何 `_import` 之前**读 `plugin.json` + 核对依赖（详见下行的 `plugdeps.py`），不满足标 `blocked` 且不 import、其余插件不受影响，通过者按插件间依赖拓扑序加载（无声明仍按名排序），`reports()` 暴露逐插件诊断 |
-| `floatisle/core/plugdeps.py` | 707 | 插件依赖声明与检查（P5）：`read_manifest()` 读可选 `plugin.json`（目录型 `plugin.json` / 单文件型同名 `<stem>.json`）只解析 JSON 不 import 插件；`validate()` 校验 13 类字段；`check()` 产出 `DependencyReport`（六种状态 ok / missing / mismatch / invalid / unsupported / unavailable，`reasons` 全留而 `status` 取第一条）；`plan_load()` Kahn 拓扑排序，环与环下游 blocked 并带出环节点路径；版本比较自带 PEP 440 子集（`==` `!=` `>=` `<=` `>` `<` `~=` `===` + `==1.2.*` 通配、预发布与本地版本全序、裸版本读作 >=、认不出的串绝不判「满足」），**不引入 `packaging`**（运行时不在 `requirements.txt` 里）；包名 PEP 503 规范化 + 导入名别名表；三模式如实分档（`shared` / `hybrid` 只查共享环境且行为相同，`isolated` 判 unsupported 并跳过，不假装隔离）；只读 `importlib.metadata` 与 `sys.version_info`，不跑 pip、不改 `sys.path` / `sys.modules` / 依赖清单 |
+| `floatisle/core/plugin.py` | 1375 | 插件装载：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；传给 `setup` 的是每插件一个的 `PluginContext` 门面（只读 `plugin_id` / `api_version` + `ctx.log` + P2 的 `ctx.config` 独立配置视图 + P4 的 `ctx.events` / `ctx.tasks` 视图，其余属性透传宿主），返回页面列表由 `app.py` 拼进 `pages`（重启生效）；插件配置单文件落 `data/plugins_config.json` 按 ID 隔离（惰性加载、存取双向深拷贝、先落盘成功才提交内存、损坏抢救含部分命名空间自愈）；P3 生命周期：`on_start` / `on_stop` 可选钩子（`start_all` 就绪后正序、`stop_all` 退出逆序幂等、`states()` 簿记）；P4 事件与后台任务：四路登记事件（`_PLUGIN_EVENTS`）+ `plugin.<id>.` 命名空间发布、订阅句柄可释放且 stop_all 统一退订（接线先于登记，失败整体回滚）、主线程分发逐订阅者深拷贝、递归防护；任务复用 `core/bg.py` 共享池（工作函数签名 `fn(task, *args)`、`PluginTask` 协作取消、单插件在册上限 16、提交与关闸同锁、退出不等待）；P5 依赖检查：`load_enabled()` 在**任何 `_import` 之前**读 `plugin.json` + 核对依赖（详见下行的 `plugdeps.py`），不满足标 `blocked` 且不 import、其余插件不受影响，通过者按插件间依赖拓扑序加载（无声明仍按名排序），`reports()` 暴露逐插件诊断；P6 体验：`plugin_dirs()` 目录定位、`plugin_status()` 九态推导（`running_disabled` 关开关不卸载、「仍持有资源」按 `setup()` 是否完成判定）、`_stages` / `_errors` 失败阶段诊断、`skipped()` 忽略清单、`rescan()` 只读重扫 |
+| `floatisle/core/plugdeps.py` | 745 | 插件依赖声明与检查（P5）：`read_manifest()` 读可选 `plugin.json`（目录型 `plugin.json` / 单文件型同名 `<stem>.json`）只解析 JSON 不 import 插件；`validate()` 校验 13 类字段；`check()` 产出 `DependencyReport`（六种状态 ok / missing / mismatch / invalid / unsupported / unavailable，`reasons` 全留而 `status` 取第一条）；`plan_load()` Kahn 拓扑排序，环与环下游 blocked 并带出环节点路径；版本比较自带 PEP 440 子集（`==` `!=` `>=` `<=` `>` `<` `~=` `===` + `==1.2.*` 通配、预发布与本地版本全序、裸版本读作 >=、认不出的串绝不判「满足」），**不引入 `packaging`**（运行时不在 `requirements.txt` 里）；包名 PEP 503 规范化 + 导入名别名表；三模式如实分档（`shared` / `hybrid` 只查共享环境且行为相同，`isolated` 判 unsupported 并跳过，不假装隔离）；只读 `importlib.metadata` 与 `sys.version_info`，不跑 pip、不改 `sys.path` / `sys.modules` / 依赖清单 |
 | `floatisle/core/life/model.py` | 238 | LifeCore 领域模型（G1）：`LifeEvent` / `EmotionState` / `Personality` / `BehaviorDecision` / `LifeSnapshot`；事件来源与六类行为白名单、数值边界构造期裁剪 | 纯标准库；AST 审计测试禁 Qt / ctypes / 网络 / floatisle 依赖 |
-| `floatisle/core/life/kernel.py` | 341 | LifeCore 内核：惰性情绪演化（休眠补算封顶 600s）、来源级权重、同类递减收益、去重 / 过期 / 乱序、行为优先级 / 冷却 / 用户抢占 / 概率门、`on_event` 异常整批回滚、`due_behaviors` 纯查询、`reset` 重建 rng | 零 timer 零线程；宿主注入时钟与种子 |
+| `floatisle/core/life/kernel.py` | 376 | LifeCore 内核：惰性情绪演化（休眠补算封顶 600s）、来源级权重、同类递减收益、去重 / 过期 / 乱序、行为优先级 / 冷却 / 用户抢占 / 概率门、`on_event` 异常整批回滚、`due_behaviors` 纯查询、`reset` 重建 rng | 零 timer 零线程；宿主注入时钟与种子 |
 
 16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
@@ -223,51 +223,51 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
-| `ui/island.py` | 1841 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
-| `ui/widgets.py` | 904 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit` / `ScrollArea`…），跟随主题；`ScrollArea` 的滚轮走 `Spring`（一格 90 px，k=540 / ratio=0.84 / eps=2.0，约 150 ms 到 95%） |
-| `ui/compact.py` | 1438 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情、Life Leads 气泡与表情时刻陪演、靠近换脸 6s 节流与 poke 点击回应） |
+| `ui/island.py` | 1927 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
+| `ui/widgets.py` | 906 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit` / `ScrollArea`…），跟随主题；`ScrollArea` 的滚轮走 `Spring`（一格 90 px，k=540 / ratio=0.84 / eps=2.0，约 150 ms 到 95%） |
+| `ui/compact.py` | 1479 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情、Life Leads 气泡与表情时刻陪演、靠近换脸 6s 节流与 poke 点击回应） |
 | `ui/rest.py` | 158 | 休息教练：`GetLastInputInfo` 计工作时长，超阈值用气泡 + 表情提醒（`island.living.rest.*`） |
-| `ui/life_host.py` | 815 | 生命感适配层（G2–G5）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、G2.2 T1 情绪调制、G4 `AgentRhythm` 节奏摘要与 `agent_influence` / `agent_strength` 开关、G5 poke 槽、`LifeHost` 宿主（持 LifeCore、接信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
-| `ui/pages/tools.py` | 977 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
-| `ui/pages/info.py` | 899 | 股票页 + 天气页（含候选地点列表） |
-| `ui/pages/home.py` | 1620 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
-| `ui/icons.py` | 145 | 图标取用：图片 / SVG / 程序与快捷方式的系统图标，带缓存；`load_icon()` 统一处理「网络图片 → 本地文件 → 站点图标 → 程序图标」 |
-| `services/favicon.py` | 415 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
-| `ui/pages/settings.py` | 1740 | 设置页：左栏十组索引（`GroupRail`，`RAIL_H=32` 一屏列全）+ 顶部跨组搜索（`show_hits` 按卡粒度命中）+ 单组显示（`show_group`）；`Row` 统一右对齐（`CTRL_W=240`）；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页 |
+| `ui/life_host.py` | 825 | 生命感适配层（G2–G5）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、G2.2 T1 情绪调制、G4 `AgentRhythm` 节奏摘要与 `agent_influence` / `agent_strength` 开关、G5 poke 槽、`LifeHost` 宿主（持 LifeCore、接信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
+| `ui/pages/tools.py` | 1239 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
+| `ui/pages/info.py` | 908 | 股票页 + 天气页（含候选地点列表） |
+| `ui/pages/home.py` | 1920 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
+| `ui/icons.py` | 167 | 图标取用：图片 / SVG / 程序与快捷方式的系统图标，带缓存；`load_icon()` 统一处理「网络图片 → 本地文件 → 站点图标 → 程序图标」 |
+| `services/favicon.py` | 420 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
+| `ui/pages/settings.py` | 1929 | 设置页：左栏十组索引（`GroupRail`，`RAIL_H=32` 一屏列全）+ 顶部跨组搜索（`show_hits` 按卡粒度命中）+ 单组显示（`show_group`）；`Row` 统一右对齐（`CTRL_W=240`）；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页；「服务 → 插件」卡片（P6）：目录行 +「打开」/「重新扫描」按钮、插件列表九态与失败态「详情」诊断 |
 | `ui/pages/system.py` | 313 | 控制中心 + 性能页（均已接进导航；死页 `TasksPage` 与其独占的 `WinCard` 已于 2026-12-09 删除） |
-| `ui/pages/agent.py` | 1589 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达）；G3 起按钮按 manifest 的 `can_open` 门控（Cursor 不可开） |
-| `ui/theme.py` | 275 | 五套配色、字体、`G` 图标码位 |
-| `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 234 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
+| `ui/pages/agent.py` | 1591 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达）；G3 起按钮按 manifest 的 `can_open` 门控（Cursor 不可开） |
+| `ui/theme.py` | 563 | 八套配色（`PALETTES`，含 auto / custom 共 10 项 `THEME_NAMES`）、字体、`G` 图标码位 |
+| `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 298 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
 
 ### 服务层
 
 | 文件 | 行 | 职责 | 外部依赖 |
 | --- | ---: | --- | --- |
-| `services/system.py` | 1077 | 音频设备、无线电、窗口枚举（托盘窗口唤出：`summon` 走热键、`show_from_tray` 发 Electron 托盘回调、`reveal` 只救可见窗口）、性能采样 | `pycaw`, `winrt` |
+| `services/system.py` | 1239 | 音频设备、无线电、窗口枚举（托盘窗口唤出：`summon` 走热键、`show_from_tray` 发 Electron 托盘回调、`reveal` 只救可见窗口）、性能采样 | `pycaw`, `winrt` |
 | `services/audio.py` | 557 | 音量 / 亮度（WASAPI、DDC-CI） | `pycaw`, `comtypes` |
 | `services/weather.py` | 819 | 天气（8 个 3 小时步长 + 最多 5 天）+ 候选地点搜索 | Open-Meteo / OpenWeather / Photon / Nominatim |
-| `services/clash.py` | 406 | Clash Verge Rev 状态、切节点、系统代理 | mihomo REST |
+| `services/clash.py` | 535 | Clash Verge Rev 状态、切节点、系统代理 | mihomo REST |
 | `services/media.py` | 388 | 媒体会话 | SMTC (`winrt`) |
 | `services/stocks.py` | 370 | 自选股行情与分时 | 腾讯财经公开接口 |
-| `services/notify.py` | 360 | QQ / 微信 / 邮件提醒 | `wpndatabase.db`、HSHELL_FLASH |
-| `services/feishu.py` | 470 | 飞书消息提醒：用户身份搜索接口轮询，不依赖客户端 | `open.feishu.cn` |
-| `services/feishu_calendar.py` | 293 | 飞书日历条：只读主日历（`/calendar/v4/calendars/primary`，路径经无 scope 探针实测）、选「下一场未结束」、会前提醒；令牌复用 `FeishuService.ensure_token()` | 复用 `core/bg`，QTimer 主线程 |
+| `services/notify.py` | 975 | QQ / 微信 / 邮件提醒 | `wpndatabase.db`、HSHELL_FLASH |
+| `services/feishu.py` | 617 | 飞书消息提醒：用户身份搜索接口轮询，不依赖客户端 | `open.feishu.cn` |
+| `services/feishu_calendar.py` | 315 | 飞书日历条：只读主日历（`/calendar/v4/calendars/primary`，路径经无 scope 探针实测）、选「下一场未结束」、会前提醒；令牌复用 `FeishuService.ensure_token()` | 复用 `core/bg`，QTimer 主线程 |
 | `services/clipboard.py` | 338 | 剪贴板历史（跳过密码管理器标记） | Win32 |
 | `services/translate.py` | 355 | 翻译服务：DeepSeek / 有道分流 | httpx |
 | `services/youdao.py` | 261 | 有道智云客户端（NMT + 大模型 SSE） | `openapi.youdao.com` |
 | `services/usage.py` | 202 | 用量统计（DeepSeek 余额、Codex 会话） | `~/.codex/sessions` |
 | `services/agent/model.py` | 139 | `AgentSession` / `AgentUsage` / 五种状态 / `fmt_tokens` / `total_of` / `provider_full_name`（G3 起为 manifest 的回退表） | — |
-| `services/agent/providers.py` | 1073 | G3.2 契约（`BaseProvider`：manifest + `events`/`is_running` hook）+ 三家实现：`ClaudeProvider`（`~/.claude/projects/*.jsonl`）、`DshProvider`（`~/.dsh/storages/session_projcache/sessions/*.json`）、`CursorProvider`（新版读 `Cursor/User/globalStorage/conversation-search.db` 清单 + `~/.cursor/projects/*/agent-transcripts/<id>/<id>.jsonl` 正文，旧版退回 `workspaceStorage/*/state.vscdb` key 发现式；turn 语义来自正文 `turn_ended` 行），只读、只 `scandir` 逐层 | 本地文件 |
+| `services/agent/providers.py` | 1075 | G3.2 契约（`BaseProvider`：manifest + `events`/`is_running` hook）+ 三家实现：`ClaudeProvider`（`~/.claude/projects/*.jsonl`）、`DshProvider`（`~/.dsh/storages/session_projcache/sessions/*.json`）、`CursorProvider`（新版读 `Cursor/User/globalStorage/conversation-search.db` 清单 + `~/.cursor/projects/*/agent-transcripts/<id>/<id>.jsonl` 正文，旧版退回 `workspaceStorage/*/state.vscdb` key 发现式；turn 语义来自正文 `turn_ended` 行），只读、只 `scandir` 逐层 | 本地文件 |
 | `services/agent/service.py` | 219 | 两阶段扫描（后台 `probe` → 扇出 `scan`）、代次取消、按路径增量缓存（键从注册表派生）、`provider_meta()` manifest 转发 | 复用 `core/bg` 线程池 |
-| `services/agent/watch.py` | 177 | Agent 守望：`diff_rounds` 两轮对比出「说完/失败」事件（turn_done 口径在各 Provider `events()` hook，G3）、`running_count` 脉搏口径（同走 `is_running()` hook）、`AgentWatch` 定时拉取发信号 | 复用 `core/bg`，QTimer 主线程 |
-| `services/netease.py` · `lyrics.py` · `mailcheck.py` | 187 / 165 / 300 | 网易云日志、歌词、IMAP 未读（`mail.imap` 可同时配多个账户，逐账户记水位） | 本机日志 / LRCLIB / IMAP |
+| `services/agent/watch.py` | 214 | Agent 守望：`diff_rounds` 两轮对比出「说完/失败」事件（turn_done 口径在各 Provider `events()` hook，G3）、`running_count` 脉搏口径（同走 `is_running()` hook）、`AgentWatch` 定时拉取发信号 | 复用 `core/bg`，QTimer 主线程 |
+| `services/netease.py` · `lyrics.py` · `mailcheck.py` | 197 / 172 / 334 | 网易云日志、歌词、IMAP 未读（`mail.imap` 可同时配多个账户，逐账户记水位） | 本机日志 / LRCLIB / IMAP |
 
 ### 其它
 
-- `live/` 1 880：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
+- `live/` 1 888：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
-- `snip/` 1 474：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 875 个用例，见[第 7 节](#7-质量门)。
+- `snip/` 2 148：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
+- `tests/` 931 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -318,18 +318,18 @@ app.py ──► ui/ ──► services/ ──► core/
 ```powershell
 cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m compileall -q floatisle
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+& .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" --buffer
 ```
 
-当前基线：**875 个用例全过**（约 43 秒），`compileall` 返回 0。
+当前基线：**931 个用例全过**（约 47 秒），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
 | `test_youdao.py` | 23 | 有道签名、分块、NMT/LLM、错误码、provider 切换、`TranslateService` 路由 |
 | `test_agent_model.py` | 18 | `fmt_tokens` 边界（`None`/`0`/万/K/M）、`total_of` 缺项、五种状态标签 |
-| `test_agent_providers.py` | 92 | DSH 三态真值表 9 行 + 4 类类型异常、Claude usage 主源七情形与兜底去重、cwd 取末值、坏行阈值、增量缓存与淘汰；契约 5 例 + hook 语义 8 例；Cursor 旧版 state.vscdb 7 例 + 新版 conversation-search.db/正文 JSONL 8 例 |
+| `test_agent_providers.py` | 94 | DSH 三态真值表 9 行 + 4 类类型异常、Claude usage 主源七情形与兜底去重、cwd 取末值、坏行阈值、增量缓存与淘汰；契约 5 例 + hook 语义 8 例；Cursor 旧版 state.vscdb 7 例 + 新版 conversation-search.db/正文 JSONL 8 例 |
 | `test_agent_service.py` | 27 | 两阶段扫描、`expected=0` 也要放 `_busy`、代次丢弃迟到结果、`close()` 幂等、缓存三种淘汰结局、排序 |
-| `test_agent_page.py` | 76 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动（默认收起 / 点开 / 再点收回 / × 收起）、详情操作（复制 Session ID / 复制目录 / 打开目录）、窄宽度二选一布局、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条、can_open 门控 6 例 |
+| `test_agent_page.py` | 77 | 布局身份、3 项 Provider 筛选、搜索与两种排序、选中项与详情联动（默认收起 / 点开 / 再点收回 / × 收起）、详情操作（复制 Session ID / 复制目录 / 打开目录）、窄宽度二选一布局、`refresh_s` 三值语义、`close()` 后迟到 `_render` 不碰控件、五种空态优先级、相对时间、截断时每家 Provider 至少留一条、can_open 门控 6 例 |
 | `test_usage.py` | 6 | 用量解析、Codex 会话计数、错误映射 |
 | `test_lyrics.py` | 4 | 歌词时间轴、翻译合并 |
 | `test_codex_process.py` | 2 | Codex 进程识别 |
@@ -337,26 +337,30 @@ cd D:\wisland-src
 | `test_edge_strip.py` | 1 | 收起态细边命中 |
 | `test_mail_dedupe.py` | 12 | 邮件标题提取、同题不同信各自提醒、QQ toast 与 IMAP 跨来源合并 |
 | `test_mail_accounts.py` | 16 | 多邮箱迁移（不销毁授权码）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
+| `test_config.py` | 16 | 配置：坏根 / 损坏文件抢救（先救再覆写）、形状不符回落默认、int/float 互换、bool 不算数、未知键保留、`alerts` 整体替换不深合并、坏版本号不炸、blur 迁移只动旧默认、单邮箱迁列表不丢授权码、usage→agent 页键迁移、`agent.enabled` 只在旧默认时补 cursor |
 | `test_longshot.py` | 10 | 长截图拼接、工具栏与滚轮方向 |
 | `test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 | `test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村/山）、Photon 摊平与限流降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、缓存、`add_place` 判重、`relocate()` 覆写坐标 |
 | `test_absorb.py` | 29 | 可吞噬：拖入负载识别与分发（文本去 HTML/实体、MIME 判别本地文件 / 远程图片 / 网页 / 多文件） |
-| `test_custom_theme.py` | 39 | 自定义渐变解析：rgba 列表、长短 hex、越界钳制、非法值回退 |
+| `test_custom_theme.py` | 49 | 自定义渐变解析：rgba 列表、长短 hex、越界钳制、非法值回退 |
 | `test_favicon.py` | 12 | 站点地址归一、图片格式嗅探、占位图识别、`<link rel=icon>` 挑选、深色图标判定、图标缓存 |
 | `test_msg_row_click.py` | 8 | 消息列表行的按下 / 点击 / 右键菜单命中（单行约束、跨行释放不误触、行外事件交还岛） |
 | `test_pages_extra.py` | 8 | 剪贴板搜索过滤、翻译历史筛选与回填、消息按来源筛选、截图画廊按时间排序 |
+| `test_settings_page.py` | 14 | 设置页：左栏十组、单组互斥与还原、组计数=行数、搜索摊平带头部 / 卡粒度 / 空查询回组 / 无命中横幅、回滚还原子行、隐藏卡不可搜、内容放得下忽略滚轮、弹簧滚动收敛与外部吸附、数字框文本过构造存活 |
+| `test_resilience.py` | 11 | 韧性：字幕缺依赖 / 缺模型报错不炸且 `start_listen` 不重入、标记失败降级为不可点块、Agent 目录权限拒绝友好且坏项目不牵连、死流上 note 存活、无流钩子空操作、线程钩子不吞 SystemExit |
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
 | `test_agent_watch.py` | 14 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移；G4 复审：HMAC 匿名（同 id 稳定 / 16 位 / 密钥落盘复用） |
-| `test_feishu_calendar.py` | 14 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
+| `test_feishu_calendar.py` | 15 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
 | `test_plugins.py` | 69 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删；P1 上下文门面：`plugin_id` / `api_version` 只读、日志带 `plugin/{id}` 前缀（note/warn 分档、exception 带栈）、日志设施炸掉不影响加载、宿主属性透传含后挂的 `ctx.island`、包目录插件同样拿到门面、上下文错误逐插件隔离、setup 写自定义属性经门面落到宿主且页面读回（写透传，身份字段仍拒写）；P2 独立配置：缺键默认值与惰性零 IO、写后落盘重读、两插件同键隔离且无跨命名空间入口、setup 用 `ctx.config` 而 cfg 一尘不染、禁用 / 移除插件配置保留、缺失与损坏抢救（含根非对象）、写失败抛 OSError 并诊断、类型闸门（tuple / 非有限 float / 非 str 键 / 深嵌套拒绝）、并发写终态一致、delete 幂等不动文件、门面 config 入口锁定；P3 生命周期：setup→start→stop 时序与逆序清理、无钩子旧插件、on_start / on_stop 抛错隔离、on_start 失败者仍拿 on_stop、幂等单次闸、setup 失败与未启用不进钩子、慢钩子全部执行（不构成时长限制证明）、states 快照与 list_all 字段；P4 事件与后台任务：订阅收载荷与主线程回调（跨线程发射投递回主线程）、退订 / 退出统一退订与设施关闸、载荷隔离、回调异常隔离带插件 ID 诊断、未登记 / 保留 / 越界命名空间与不可调用回调全拒、同命名空间发布、重复订阅去重、同名递归拒绝与 8 层嵌套上限、来源服务缺失明确报错；任务提交 / 结果 / 状态、排队真取消不执行、运行中协作取消请求、失败隔离带诊断、在册上限 16 拒绝且按插件独立、stop_all 请求取消 + 拒新提交 + 钩子照跑不等待、退出不 join 卡住任务、空插件零新增线程；复审修正：submit 与 close 并发竞态（关闸后必拒 / 全部可取消 / 无遗留在册 / 无重复登记）、提交失败回滚登记、工作函数开局即拿到句柄并响应取消、接线失败（服务缺失 / connect 炸）回滚且修复后重订成功、其他订阅不受影响 |
-| `test_plugdeps.py` | 46 | P5 依赖声明与检查：版本解析与全序（尾部零归一、预发布 dev<pre<post、本地版本排序）、运算符表（`==` `!=` `>=` `<=` `>` `<` `~=` `===` `==1.2.*` 通配、裸版本读作 >=）、约束语法（空 / `*` 放行、子句不完整拒绝、不可解析版本串绝不给「满足」）；PEP 503 规范化与导入名别名（`yaml`→pyyaml、`PIL`→pillow）、运行时环境快照键全规范化；元信息路径规则（目录型 `plugin.json` / 单文件型同名 `.json`）、缺失合法、坏 JSON / 顶层非对象 / id 不一致 / 13 类字段类型错误逐个校验；六种状态逐项（Python 满足与不符、当前版本未知判 unsupported、包缺失 / 版本不符 / 已装版本不可解析、`isolated` 判不支持、`api_version` 不等、依赖插件存在 / 缺失 / 未启用）、报告首个状态先到先得而 reasons 全留、`to_dict` 出参副本；拓扑排序（无依赖保持名序、依赖先行、环与环下游 blocked 且原因带路径、自依赖、集合外依赖不成边）；真管理器端到端（阻断插件一字节未执行而同批正常插件 loaded、Python 不符 / isolated / 坏元信息均不 import、插件依赖决定 setup 顺序、依赖未启用只阻断不自动启用、双环双双 blocked、环境零改动含 `subprocess` 未被调用且 `sys.path`·`sys.modules` 不变、未启用既不检查也不执行、`list_all` 对未加载插件暴露元信息、无元信息插件照常加载） |
-| `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
+| `test_plugdeps.py` | 56 | P5 依赖声明与检查：版本解析与全序（尾部零归一、预发布 dev<pre<post、本地版本排序）、运算符表（`==` `!=` `>=` `<=` `>` `<` `~=` `===` `==1.2.*` 通配、裸版本读作 >=）、约束语法（空 / `*` 放行、子句不完整拒绝、不可解析版本串绝不给「满足」）；PEP 503 规范化与导入名别名（`yaml`→pyyaml、`PIL`→pillow）、运行时环境快照键全规范化；元信息路径规则（目录型 `plugin.json` / 单文件型同名 `.json`）、缺失合法、坏 JSON / 顶层非对象 / id 不一致 / 13 类字段类型错误逐个校验；六种状态逐项（Python 满足与不符、当前版本未知判 unsupported、包缺失 / 版本不符 / 已装版本不可解析、`isolated` 判不支持、`api_version` 不等、依赖插件存在 / 缺失 / 未启用）、报告首个状态先到先得而 reasons 全留、`to_dict` 出参副本；拓扑排序（无依赖保持名序、依赖先行、环与环下游 blocked 且原因带路径、自依赖、集合外依赖不成边）；真管理器端到端（阻断插件一字节未执行而同批正常插件 loaded、Python 不符 / isolated / 坏元信息均不 import、插件依赖决定 setup 顺序、依赖未启用只阻断不自动启用、双环双双 blocked、环境零改动含 `subprocess` 未被调用且 `sys.path`·`sys.modules` 不变、未启用既不检查也不执行、`list_all` 对未加载插件暴露元信息、无元信息插件照常加载） |
+| `test_plugin_ui.py` | 46 | P6 外部插件体验：列表不执行未启用代码（`.flag` 哨兵）、单文件 / 包目录 / 无 manifest 回退显示、坏 manifest 不拖垮列表、九态推导与 `running_disabled`（关开关不卸载，「仍持有资源」按 `setup()` 是否完成判定）、失败 / 阻断态「详情」写崩溃日志、重扫只读目录不执行代码、八套色板状态行对比度 ≥2.0、开关写配置无回归；`ExamplePluginTests` 把 `examples/plugins/` 当生产代码钉住（真加载 / 钩子真跑 / 码位存在 / manifest 声明的发行名真装着） |
+| `test_island_schedule.py` | 7 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
-| `test_petface.py` | 11 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |
+| `test_petface.py` | 14 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |
 | `test_life_model.py` | 24 | LifeCore 领域模型：边界裁剪、白名单拒绝、frozen 不可变、AST import 纯净 |
 | `test_life_kernel.py` | 44 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应；G2.2 T2 按类自主节奏窗（首问排班、三档窗口首演、事件-询问共用冷却、10h 频率钉子、一次一决策） |
 | `test_life_host.py` | 109 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退）、T2 顽皮加权 |
-| `test_life_leads.py` | 17 | G2.2 T3 Life Leads：察觉期借视图不弹气泡、直显路径零变化、合并计数不重播察觉（普通气泡覆盖不合并、音量条永不合并）、leads 气泡全程要帧与静态气泡入场后释放、过期补帧 singleShot 的 arm/替换/触发、`leads_available()` 判定链、三种气泡离屏绘制冒烟 |
+| `test_life_leads.py` | 18 | G2.2 T3 Life Leads：察觉期借视图不弹气泡、直显路径零变化、合并计数不重播察觉（普通气泡覆盖不合并、音量条永不合并）、leads 气泡全程要帧与静态气泡入场后释放、过期补帧 singleShot 的 arm/替换/触发、`leads_available()` 判定链、三种气泡离屏绘制冒烟 |
 
 **测试注意事项**：
 

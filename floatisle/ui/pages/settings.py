@@ -1759,7 +1759,7 @@ class SettingsPage(Page):
             return
         if not target.is_dir():
             return
-        self._fill_plugins()          # 目录建出来后「（还没创建）」这句要跟着消失
+        self._fill_plugins()          # 刷新插件列表块；目录行是建卡时的静态行，「（还没创建）」要重启后才更新
 
     def _rescan_plugins(self):
         """只重读目录：不加载、不卸载、不 import 新插件（施工单 P6 §7）。"""
