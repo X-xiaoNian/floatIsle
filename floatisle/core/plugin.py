@@ -60,8 +60,13 @@ P5（施工单-P5-依赖声明与检查.md）：可选 `plugin.json` 元信息 +
   不 import、不执行任何入口代码，原因进 `_reports` 与 crash.warn；
 - 三种模式里 `shared` / `hybrid` 都只是「检查主程序当前环境」，`isolated` 明确判为
   检查器不支持（没有独立环境与子进程，不在同进程里假装隔离）；
-- 插件间依赖只检查「存在 + 已启用」，**不自动启用**；环与环下游一律 blocked，
-  通过检查的按拓扑序加载（无依赖时顺序与按名排序一致）；
+- 插件间依赖只检查「存在 + 已启用」，**不自动启用**；声明里的依赖目标必须在
+  静态检查里真的可用，不可用就顺着依赖链把依赖者一起 blocked（C → B → A，
+  A 死则 B、C 都不加载，原因里指出第一现场的那个插件）；
+- 运行时再复核一次：按拓扑序执行前，声明的每个依赖都必须是 `loaded`（import 与
+  setup 都成功），否则当前插件标 blocked、记 STATUS_UNAVAILABLE、入口代码不执行；
+  该状态继续沿依赖链传播，与本插件无依赖关系的插件照常加载；
+- 环与环下游一律 blocked，通过检查的按拓扑序加载（无依赖时顺序与按名排序一致）；
 - 不跑安装命令、不改 sys.path / sys.modules、不动主程序依赖清单。
 """
 from __future__ import annotations
@@ -86,6 +91,20 @@ from .config import DATA_DIR, cfg
 
 PAGE_ATTRS = ("key", "glyph", "title", "height")
 _BUILTIN_DIR = Path(__file__).resolve().parent.parent / "plugins"
+
+#: 依赖链原因串的截断长度。多层传播会把上游原因一层层嵌进括号里，
+#: 不截断会写出几百字符的单行诊断；截断只影响引用的那一段，第一现场的
+#: 报告（`_reports[根插件]`）永远是完整原文。
+_REASON_CLIP = 120
+
+
+def _clip(text: str, limit: int = _REASON_CLIP) -> str:
+    """把原因串压到一行、限长，供依赖链引用；空输入返回「未知原因」。"""
+    flat = " ".join(str(text or "").split())
+    if not flat:
+        return "未知原因"
+    return flat if len(flat) <= limit else flat[:limit] + "…"
+
 
 #: 插件 API 版本的唯一权威定义（施工单 P1 §3.1）。语义变化时升版本，不回退。
 PLUGIN_API_VERSION = 1
@@ -890,6 +909,7 @@ class PluginManager:
         # ---- P5：静态依赖检查（发生在任何 _import 之前）----
         env = self.env if self.env is not None else plugdeps.Env.from_runtime()
         edges: dict[str, list[str]] = {}
+        unavailable: dict[str, str] = {}      # 静态检查判死的插件 → 原始原因
         for name in sorted(n for n in found if n in want):
             meta, problem = plugdeps.read_manifest(name, found[name])
             if problem is not None:
@@ -898,18 +918,33 @@ class PluginManager:
                 report = plugdeps.check(name, meta, env, set(found), want,
                                         PLUGIN_API_VERSION)
             self._reports[name] = report
+            # 声明照样记下来：依赖者也在表里，故障才能顺着依赖链传下去
+            edges[name] = plugdeps.declared_plugin_deps(meta)
             if report.ok:
-                edges[name] = plugdeps.declared_plugin_deps(meta)
-            else:
-                self._states[name] = "blocked"
-                crash.warn(f"plugin/{name} 依赖检查未通过，跳过加载：{report.summary()}")
-        order, blocked = plugdeps.plan_load(edges)
+                continue
+            self._states[name] = "blocked"
+            unavailable[name] = _clip(report.summary())
+            crash.warn(f"plugin/{name} 依赖检查未通过，跳过加载：{report.summary()}")
+        order, blocked = plugdeps.plan_load(edges, unavailable)
+        root = dict(unavailable)              # 故障第一现场，供链条引用
+        reason_of: dict[str, str] = {}
         for name, reason in blocked.items():
             self._states[name] = "blocked"
             self._reports[name].fail(plugdeps.STATUS_UNAVAILABLE, reason)
+            reason_of[name] = _clip(reason)
+            root.setdefault(name, reason_of[name])
             crash.warn(f"plugin/{name} 依赖不可用，跳过加载：{reason}")
-        # ---- 加载（拓扑序）----
+        # ---- 加载（拓扑序；每步都复核依赖是否真的就绪）----
         for name in order:
+            dep = self._unready_dep(edges.get(name) or ())
+            if dep is not None:
+                reason = f"依赖插件 {dep} 未就绪（{root.get(dep, '未加载')}）"
+                self._states[name] = "blocked"
+                self._reports[name].fail(plugdeps.STATUS_UNAVAILABLE, reason)
+                reason_of[name] = _clip(reason)
+                root.setdefault(name, root.get(dep, reason_of[name]))
+                crash.warn(f"plugin/{name} 依赖不可用，跳过加载：{reason}")
+                continue
             path = found[name]
             try:
                 module = self._import(name, path)
@@ -922,8 +957,21 @@ class PluginManager:
                     self._loaded[name] = (module, pages)
             except Exception as e:  # noqa: BLE001
                 self._states[name] = "failed"
+                reason_of[name] = f"加载失败：{e!r}"
+                root.setdefault(name, _clip(reason_of[name]))
                 crash.warn(f"plugin/{name} 加载失败: {e!r}")
         return self.pages
+
+    def _unready_dep(self, deps) -> str | None:
+        """返回第一个「状态不是 loaded」的依赖插件名；全都就绪（或没声明）时 None。
+
+        拓扑序里依赖在前，所以这里读到的状态必然已经落定：静态 blocked、运行时
+        failed、尚未加载，都会让依赖者停下，且它的入口代码一个字节都不会执行。
+        """
+        for dep in deps:
+            if self._states.get(dep) != "loaded":
+                return dep
+        return None
 
     def _import(self, name: str, path: Path):
         """目录型 / 单文件统一走 spec，不动 sys.path 的搜索路径。"""

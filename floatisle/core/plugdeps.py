@@ -8,7 +8,8 @@
    只解析 JSON 与校验字段类型，**不导入插件入口**；
 2. `check()`：拿「环境快照」（解释器版本 + 已安装发行名→版本）逐项核对声明，产出
    `DependencyReport`——区分 缺失 / 版本不符 / 元信息错误 / 检查器不支持；
-3. `plan_load()`：在启用集合内按插件间依赖做拓扑排序，环与环下游一律标记 blocked。
+3. `plan_load()`：在启用集合内按插件间依赖做拓扑排序；静态检查已不可用的插件与
+   环上节点，连同它们的**全部下游依赖者**一律标记 blocked（故障沿依赖链传递）。
 
 红线（施工单 §4 / §6，AGENTS.md §2）：不跑 pip/uv/poetry，不建虚拟环境，不改主程序
 依赖清单与运行环境，不通过 `sys.path` / `sys.modules` 假装隔离。core 只依赖标准库与
@@ -31,6 +32,7 @@ import json
 import re
 import sys
 import threading
+from collections import deque
 from importlib import metadata as _metadata
 from pathlib import Path
 
@@ -651,45 +653,68 @@ def _cycle_path(start: str, edges: dict, nodes: set) -> list[str]:
     return [start]
 
 
-def plan_load(edges: dict) -> tuple[list[str], dict[str, str]]:
-    """按插件间依赖排序启用集合；返回 `(加载顺序, 被挡的插件 → 原因)`。
+def plan_load(edges: dict,
+              unavailable: dict | None = None) -> tuple[list[str], dict[str, str]]:
+    """按插件间依赖排序可加载集合；返回 `(加载顺序, 被挡的插件 → 原因)`。
 
-    `edges` 是「插件名 → 依赖的插件名列表」，只包含依赖检查已通过的插件；指向集合
-    外的依赖在这里不构成边（那些插件在检查阶段已被判 blocked）。采用 Kahn 拓扑，
-    就绪集合按名字排序，因此无依赖时顺序与 `discover()` 的按名排序一致。
-    环上节点与环的下游节点都不进入加载顺序，原因里带出环节点，便于定位。
+    `edges` 是「插件名 → 声明依赖的插件名列表」，**应当包含全部启用插件**（含依赖
+    检查没通过的那些）：只有依赖者自己也在表里，才能顺着依赖链把故障往下传。
+    `unavailable` 是「静态检查已判不可用的插件 → 原始原因」，它们既不进加载顺序，
+    也不出现在返回的 `blocked` 里——那些插件的状态与报告由调用方在前面填好。
+
+    传播是传递闭包：`C → B → A` 里 A 不可用（或自依赖、在环上）时，B 与 C 都被
+    挡，原因里带出**直接**依赖的那个插件名与它自己的原因，便于定位第一现场。
+    指向表外的依赖不构成边（那种插件在 `check()` 阶段已被判 missing，依赖者自己
+    早就不可用了）。
+
+    采用 Kahn 拓扑，就绪集合按名字排序，因此无依赖时顺序与 `discover()` 的按名
+    排序一致。环上节点与环的下游节点都不进入加载顺序，原因里带出环节点。
     """
+    known = dict(unavailable or {})
     names = sorted(edges)
-    nodes = set(names)
     blocked: dict[str, str] = {}
+    reason_of: dict[str, str] = {n: known[n] for n in names if n in known}
     for name in names:
+        if name in known:
+            continue
         if name in (edges.get(name) or ()):
             blocked[name] = f"插件依赖了自己：{name}"
-
-    indegree = {n: 0 for n in names}
+            reason_of[name] = blocked[name]
     users: dict[str, list[str]] = {n: [] for n in names}
     for name in names:
-        if name in blocked:
-            continue
-        for dep in edges[name]:
-            if dep in nodes and dep != name:
-                indegree[name] += 1
+        for dep in edges.get(name) or ():
+            if dep != name and dep in users and name not in users[dep]:
                 users[dep].append(name)
-    ready = sorted(n for n in names if indegree[n] == 0 and n not in blocked)
+    queue = deque(reason_of)
+    while queue:                              # 故障沿「依赖 → 依赖者」传递
+        current = queue.popleft()
+        for user in users[current]:
+            if user in reason_of:
+                continue
+            blocked[user] = f"依赖插件 {current} 不可用（{reason_of[current]}）"
+            reason_of[user] = blocked[user]
+            queue.append(user)
+
+    active = [n for n in names if n not in reason_of]
+    indegree = {n: 0 for n in active}
+    for name in active:
+        for dep in edges[name]:
+            if dep != name and dep in indegree:
+                indegree[name] += 1
+    ready = sorted(n for n in active if indegree[n] == 0)
     order: list[str] = []
     while ready:
         current = ready.pop(0)
         order.append(current)
         for user in users[current]:
-            if user in blocked:
+            if user not in indegree:
                 continue
             indegree[user] -= 1
             if indegree[user] == 0:
                 ready.append(user)
                 ready.sort()
 
-    done = set(order) | set(blocked)
-    rest = [n for n in names if n not in done]
+    rest = [n for n in active if n not in order]
     if rest:
         rest_set = set(rest)
         cycle_members: set[str] = set()
@@ -702,6 +727,19 @@ def plan_load(edges: dict) -> tuple[list[str], dict[str, str]]:
         for name in rest:
             if name in cycle_members:
                 blocked[name] = "循环依赖：" + " → ".join(paths[name])
-            else:
-                blocked[name] = "依赖插件不可用（依赖链上有循环依赖）"
+        pending = [n for n in rest if n not in blocked]
+        while pending:                        # 环的下游：一路带出第一现场
+            left: list[str] = []
+            for name in pending:
+                hit = next((d for d in edges.get(name) or ()
+                            if d != name and d in blocked), None)
+                if hit is None:
+                    left.append(name)
+                    continue
+                blocked[name] = f"依赖插件 {hit} 不可用（{blocked[hit]}）"
+            if left == pending:               # 没进展 = 剩下的不在任何故障下游
+                break
+            pending = left
+        for name in pending:
+            blocked[name] = "依赖插件不可用（依赖链上有循环依赖）"
     return order, blocked

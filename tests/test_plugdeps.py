@@ -55,6 +55,27 @@ def setup(ctx):
     return []
 '''
 
+#: import 阶段就炸：flag 不会落地（证明入口代码一个字节都没执行）
+IMPORT_FAILS = '''
+from pathlib import Path
+raise RuntimeError("boom at import")
+
+
+def setup(ctx):
+    ctx.seen.append("setup:boom")
+    return []
+'''
+
+#: import 成功、setup 里炸：flag 落地但 setup 记录不到，状态必须是 failed
+SETUP_FAILS = '''
+from pathlib import Path
+Path(__file__).with_suffix(".flag").write_text("imported", encoding="utf-8")
+
+
+def setup(ctx):
+    raise RuntimeError("boom at setup")
+'''
+
 
 class Ctx:
     def __init__(self):
@@ -372,6 +393,28 @@ class PlanLoadTests(unittest.TestCase):
         self.assertEqual(order, ["only"])
         self.assertEqual(blocked, {})
 
+    def test_unavailable_dependency_blocks_dependent(self):
+        order, blocked = plugdeps.plan_load({"a": ["b"], "b": []}, {"b": "缺少依赖包 mcp"})
+        self.assertEqual(order, [])
+        self.assertNotIn("b", blocked)                 # 根插件的报告由调用方填
+        self.assertIn("b", blocked["a"])
+        self.assertIn("缺少依赖包 mcp", blocked["a"])    # 原始原因被带出来
+
+    def test_unavailable_propagates_through_chain(self):
+        edges = {"a": [], "b": ["a"], "cee": ["b"], "free": []}
+        order, blocked = plugdeps.plan_load(edges, {"a": "isolated 模式不支持"})
+        self.assertEqual(order, ["free"])              # 无关插件不受牵连
+        self.assertEqual(set(blocked), {"b", "cee"})    # 多层传播
+        self.assertIn("a", blocked["b"])
+        self.assertIn("b", blocked["cee"])             # 指出直接依赖的故障插件
+
+    def test_unavailable_and_cycle_both_block_downstream(self):
+        edges = {"a": ["b"], "b": ["a"], "cee": ["a"], "solo": []}
+        order, blocked = plugdeps.plan_load(edges, {"solo": "缺包"})
+        self.assertEqual(order, [])
+        self.assertEqual(set(blocked), {"a", "b", "cee"})
+        self.assertIn("循环依赖", blocked["a"])
+
 
 # ---------------------------------------------------------------- 管理器集成
 
@@ -481,6 +524,126 @@ class ManagerDependencyTests(unittest.TestCase):
         self.assertFalse(self._flag("b").exists())
         self.assertEqual(mgr.states(), {"a": "blocked", "b": "blocked"})
         self.assertIn("循环依赖", mgr.reports()["a"]["reasons"][-1])
+
+    def test_blocked_dependency_blocks_dependent(self):
+        # 复审修正单 1：B 缺包被 blocked，A 声明依赖 B → A 不得执行入口代码
+        self._put("base", PLUGIN, {"id": "base",
+                                   "dependencies": {"packages": {"httpx": ">=99"}}})
+        self._put("app", PLUGIN, {"id": "app", "dependencies": {"plugins": ["base"]}})
+        cfg.data["plugins"] = {"enabled": ["app", "base"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {"httpx": "0.28.1"}))
+        self.assertEqual(mgr.load_enabled({"home"}), [])
+        self.assertFalse(self._flag("base").exists())
+        self.assertFalse(self._flag("app").exists())           # 入口代码没执行
+        self.assertEqual(mgr.states(), {"app": "blocked", "base": "blocked"})
+        report = mgr.reports()["app"]
+        self.assertEqual(report["status"], plugdeps.STATUS_UNAVAILABLE)
+        reason = report["reasons"][-1]
+        self.assertIn("base", reason)                          # 指出是哪个依赖
+        self.assertIn("httpx", reason)                         # 带出第一现场原因
+        # 第一现场的报告仍然是完整的静态结论
+        self.assertEqual(mgr.reports()["base"]["status"], plugdeps.STATUS_MISMATCH)
+
+    def test_isolated_dependency_blocks_dependent(self):
+        # 复审修正单 2：B 的 isolated 模式不支持，A 也不得加载
+        self._put("iso", PLUGIN, {"id": "iso", "dependency_mode": "isolated"})
+        self._put("app", PLUGIN, {"id": "app", "dependencies": {"plugins": ["iso"]}})
+        cfg.data["plugins"] = {"enabled": ["app", "iso"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {}))
+        self.assertEqual(mgr.load_enabled({"home"}), [])
+        self.assertFalse(self._flag("iso").exists())
+        self.assertFalse(self._flag("app").exists())
+        self.assertEqual(mgr.states()["app"], "blocked")
+        report = mgr.reports()["app"]
+        self.assertEqual(report["status"], plugdeps.STATUS_UNAVAILABLE)
+        self.assertIn("iso", report["reasons"][-1])
+        self.assertIn("isolated", " ".join(report["reasons"]))
+
+    def test_import_failure_blocks_dependent(self):
+        # 复审修正单 3：B 静态通过但 import 阶段炸，A 不得执行入口代码
+        self._put("boom", IMPORT_FAILS)
+        self._put("app", PLUGIN, {"id": "app", "dependencies": {"plugins": ["boom"]}})
+        cfg.data["plugins"] = {"enabled": ["app", "boom"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {}))
+        self.assertEqual(mgr.load_enabled({"home"}), [])
+        self.assertFalse(self._flag("boom").exists())
+        self.assertFalse(self._flag("app").exists())
+        self.assertEqual(mgr.states(), {"app": "blocked", "boom": "failed"})
+        report = mgr.reports()["app"]
+        self.assertEqual(report["status"], plugdeps.STATUS_UNAVAILABLE)
+        self.assertIn("boom", report["reasons"][-1])
+        self.assertIn("加载失败", report["reasons"][-1])
+
+    def test_setup_failure_blocks_dependent(self):
+        # 复审修正单 4：B 静态与 import 都过、setup 里炸，A 同样不得执行
+        self._put("boom", SETUP_FAILS)
+        self._put("app", PLUGIN, {"id": "app", "dependencies": {"plugins": ["boom"]}})
+        cfg.data["plugins"] = {"enabled": ["app", "boom"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {}))
+        self.assertEqual(mgr.load_enabled({"home"}), [])
+        self.assertTrue(self._flag("boom").exists())           # import 过了
+        self.assertFalse(self._flag("app").exists())           # 但依赖者没执行
+        self.assertEqual(self.ctx.seen, [])                    # A 的 setup 没跑
+        self.assertEqual(mgr.states(), {"app": "blocked", "boom": "failed"})
+
+    def test_failure_propagates_through_chain(self):
+        # 复审修正单 5：cee → base → app，app 运行时炸，base 与 cee 都被阻断
+        self._put("app", IMPORT_FAILS)
+        self._put("base", PLUGIN, {"id": "base", "dependencies": {"plugins": ["app"]}})
+        self._put("cee", PLUGIN, {"id": "cee", "dependencies": {"plugins": ["base"]}})
+        self._put("free", PLUGIN)
+        cfg.data["plugins"] = {"enabled": ["app", "base", "cee", "free"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {}))
+        mgr.load_enabled({"home"})
+        self.assertEqual(mgr.states(), {"app": "failed", "base": "blocked",
+                                       "cee": "blocked", "free": "loaded"})
+        self.assertEqual(self.ctx.seen, ["setup:free"])        # 无关插件照常
+        self.assertFalse(self._flag("base").exists())
+        self.assertFalse(self._flag("cee").exists())
+        for name in ("base", "cee"):
+            self.assertEqual(mgr.reports()[name]["status"], plugdeps.STATUS_UNAVAILABLE)
+        self.assertIn("base", mgr.reports()["cee"]["reasons"][-1])
+
+    def test_static_failure_propagates_through_chain(self):
+        # 复审修正单 1 的多层版：app 静态检查就死，base 与 cee 都不加载
+        self._put("app", PLUGIN, {"id": "app",
+                                  "dependencies": {"packages": {"httpx": ">=99"}}})
+        self._put("base", PLUGIN, {"id": "base", "dependencies": {"plugins": ["app"]}})
+        self._put("cee", PLUGIN, {"id": "cee", "dependencies": {"plugins": ["base"]}})
+        self._put("free", PLUGIN)
+        cfg.data["plugins"] = {"enabled": ["app", "base", "cee", "free"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {"httpx": "0.28.1"}))
+        mgr.load_enabled({"home"})
+        self.assertEqual(mgr.states(), {"app": "blocked", "base": "blocked",
+                                       "cee": "blocked", "free": "loaded"})
+        self.assertEqual(self.ctx.seen, ["setup:free"])
+        for name in ("app", "base", "cee"):                    # 三个都没执行入口代码
+            self.assertFalse(self._flag(name).exists(), name)
+        self.assertEqual(mgr.reports()["app"]["status"], plugdeps.STATUS_MISMATCH)
+        self.assertIn("app", mgr.reports()["base"]["reasons"][-1])
+        self.assertIn("base", mgr.reports()["cee"]["reasons"][-1])
+
+    def test_blocked_state_report_and_listing_agree(self):
+        # 复审修正单 7：state / reports / list_all 三处对同一插件口径一致
+        # （根插件保留自己的静态结论，依赖者才是 unavailable）
+        self._put("base", PLUGIN, {"id": "base",
+                                   "dependencies": {"packages": {"httpx": ">=99"}}})
+        self._put("app", PLUGIN, {"id": "app", "dependencies": {"plugins": ["base"]}})
+        cfg.data["plugins"] = {"enabled": ["app", "base"]}
+        mgr = self.mgr(env=plugdeps.Env("3.12.10", {"httpx": "0.28.1"}))
+        mgr.load_enabled({"home"})
+        rows = {row["name"]: row for row in mgr.list_all()}
+        reports = mgr.reports()
+        expected = {"base": plugdeps.STATUS_MISMATCH,
+                    "app": plugdeps.STATUS_UNAVAILABLE}
+        for name, status in expected.items():
+            self.assertEqual(mgr.states()[name], "blocked")
+            self.assertEqual(rows[name]["state"], "blocked")
+            self.assertFalse(rows[name]["loaded"])
+            self.assertTrue(rows[name]["enabled"])
+            self.assertEqual(rows[name]["dependency_status"], status)
+            self.assertEqual(rows[name]["dependency_reasons"], reports[name]["reasons"])
+        self.assertIn("base", rows["app"]["dependency_reasons"][-1])
 
     def test_check_leaves_environment_untouched(self):
         meta = {"id": "p", "dependencies": {"packages": {"not-installed": ">=1"}}}
