@@ -10,9 +10,12 @@ P1（docs/插件系统/施工单-P1-上下文接口.md）：setup 收到的是 P
 属性因撞 P1 正式 API 改名 `seen`。日志断言用 patch.object(crash, ...) 记参，
 不真写 data/crash/。
 """
+import json
 import os
 import tempfile
+import threading
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,7 +25,8 @@ from PySide6 import QtWidgets
 
 from floatisle.core import crash as crash_mod
 from floatisle.core.config import cfg
-from floatisle.core.plugin import PLUGIN_API_VERSION, PluginContext, PluginLog, PluginManager
+from floatisle.core.plugin import (
+    PLUGIN_API_VERSION, PluginConfig, PluginConfigStore, PluginContext, PluginLog, PluginManager)
 from floatisle.ui.pages.base import Page
 
 GOOD = '''
@@ -149,6 +153,14 @@ def setup(ctx):
     page = NotePage(ctx)
     page.note_seen = ctx.plugin_note        # 页面经同一门面读回
     return [page]
+'''
+
+CFGUSER = '''
+def setup(ctx):
+    before = ctx.config.get("interval", 60)
+    ctx.config.set("interval", 120)
+    ctx.seen.append("cfg:%s->%s" % (before, ctx.config.get("interval")))
+    return []
 '''
 
 
@@ -281,17 +293,18 @@ class PluginTests(unittest.TestCase):
 
     # ------------------------------------------------------------ P1 上下文门面
     def test_plugin_context_identity_readonly_and_passthrough(self):
-        pc = PluginContext(self.ctx, "hello")
+        pc = PluginContext(self.ctx, "hello", PluginConfigStore(Path(self._tmp.name) / "pc.json"))
         self.assertEqual(pc.plugin_id, "hello")
         self.assertEqual(pc.api_version, PLUGIN_API_VERSION)
         self.assertIsInstance(pc.log, PluginLog)
+        self.assertIsInstance(pc.config, PluginConfig)
         # 身份只读：插件代码改不了（施工单 §3.1 / 验收 §8）
         with self.assertRaises(AttributeError):
             pc.plugin_id = "forge"
         with self.assertRaises(AttributeError):
             pc.api_version = 99
-        # 复审修正：槽位也封死——改身份 / 换宿主 / 换日志 / 删除统统拒写
-        for name in ("_pid", "_host", "log"):
+        # 复审修正：槽位也封死——改身份 / 换宿主 / 换日志 / 换配置视图 / 删除统统拒写
+        for name in ("_pid", "_host", "log", "config"):
             with self.assertRaises(AttributeError):
                 setattr(pc, name, None)
             with self.assertRaises(AttributeError):
@@ -396,6 +409,181 @@ class PluginTests(unittest.TestCase):
         pages = self.mgr().load_enabled({"home"})
         self.assertEqual([p.key for p in pages], ["hello", "hello2"])
         self.assertTrue(self._flag(self.builtin, "hello").exists())
+
+
+class PluginConfigTests(unittest.TestCase):
+    """P2 插件独立配置（施工单-P2 §7 的 11 项）。配置文件路径经构造参数注入
+    临时目录，绝不碰真实 data/；cfg 照例 patch.dict + patch save。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for o in (patch.dict(cfg.data, plugins={}), patch.object(cfg, "save")):
+            o.start()
+            self.addCleanup(o.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.cfg_path = self.base / "plugins_config.json"
+        self.builtin = self.base / "builtin"
+        self.builtin.mkdir()
+        self.ctx = Ctx()
+
+    # ---- 帮手
+    def store(self) -> PluginConfigStore:
+        return PluginConfigStore(self.cfg_path)
+
+    def handle(self, pid: str, store=None) -> PluginConfig:
+        return PluginConfig(store if store is not None else self.store(), pid)
+
+    def mgr(self) -> PluginManager:
+        return PluginManager(self.ctx, builtin_dir=self.builtin,
+                             external_dir=self.base / "data_plugins",
+                             config_path=self.cfg_path)
+
+    @staticmethod
+    def _put(base: Path, name: str, src: str):
+        base.mkdir(parents=True, exist_ok=True)
+        (base / f"{name}.py").write_text(src, encoding="utf-8")
+
+    # ---- 1 缺键默认值；只读不建文件（惰性零 IO）
+    def test_get_missing_returns_default_without_io(self):
+        h = self.handle("hello")
+        self.assertIsNone(h.get("nope"))
+        self.assertEqual(h.get("nope", 60), 60)
+        self.assertFalse(self.cfg_path.exists())
+
+    # ---- 2 写后可读、立即落盘、新实例从盘上读回
+    def test_set_then_get_and_persist(self):
+        self.handle("hello").set("interval", 120)
+        self.assertEqual(self.handle("hello").get("interval"), 120)
+        self.assertEqual(self.handle("hello", self.store()).get("interval"), 120)
+        self.assertEqual(json.loads(self.cfg_path.read_text(encoding="utf-8")),
+                         {"hello": {"interval": 120}})
+
+    # ---- 3 同键互不影响；4 无任何途径窥视 / 指定别的命名空间
+    def test_namespaces_isolated_and_unreachable(self):
+        a, b = self.handle("alpha"), self.handle("beta")
+        a.set("interval", 1)
+        b.set("interval", 2)
+        b.set("secret", "beta 专属")
+        self.assertEqual(a.get("interval"), 1)
+        self.assertEqual(b.get("interval"), 2)
+        self.assertIsNone(a.get("secret"))            # 他家键对我是缺键
+        self.assertEqual(self.handle("alpha", self.store()).get("interval"), 1)
+        # API 面：PluginConfig 的方法没有一个参数能指定 plugin_id——句柄生而绑定
+        import inspect
+        for m in ("get", "set", "delete"):
+            self.assertNotIn("pid", inspect.signature(getattr(PluginConfig, m)).parameters)
+
+    # ---- 5 插件配置不落主程序配置键空间（setup 里真用 ctx.config）
+    def test_setup_uses_config_and_main_cfg_untouched(self):
+        self._put(self.builtin, "hello", CFGUSER)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        before = deepcopy(cfg.data)
+        self.mgr().load_enabled({"home"})
+        self.assertEqual(self.ctx.seen, ["cfg:60->120"])
+        self.assertEqual(cfg.data, before)            # cfg 一尘不染
+        self.assertEqual(json.loads(self.cfg_path.read_text(encoding="utf-8")),
+                         {"hello": {"interval": 120}})
+
+    # ---- 6 禁用插件后配置保留
+    def test_disabled_plugin_keeps_config(self):
+        self.handle("hello").set("interval", 120)
+        self.mgr().set_enabled("hello", False)
+        self.assertEqual(cfg.data["plugins"]["enabled"], [])
+        self.assertEqual(self.handle("hello").get("interval"), 120)
+
+    # ---- 7 插件目录被移除后配置保留（重装可恢复）
+    def test_removed_plugin_keeps_config(self):
+        self._put(self.builtin, "hello", OFF)
+        self.handle("hello").set("interval", 120)
+        (self.builtin / "hello.py").unlink()
+        self.assertNotIn("hello", [n for n, _ in self.mgr().discover()])
+        self.assertEqual(self.handle("hello").get("interval"), 120)
+
+    # ---- 8 文件缺失 / 损坏 / 写失败：不拖累主程序，留诊断
+    def test_missing_and_broken_file_rescued(self):
+        self.assertEqual(self.handle("a").get("k", "d"), "d")     # 缺失 → 空配置
+        self.assertFalse(self.cfg_path.exists())
+        self.cfg_path.write_text("{oops", encoding="utf-8")
+        with patch.object(crash_mod, "warn") as warn:
+            h = self.handle("hello")
+            self.assertEqual(h.get("anything", "d"), "d")          # 损坏 → 按空继续
+            h.set("k", 1)                                          # 且立即可正常写
+        self.assertTrue(any("plugin-config" in c.args[0] for c in warn.call_args_list))
+        broken = list(self.base.glob("plugins_config.broken-*.json"))
+        self.assertEqual(len(broken), 1)
+        self.assertEqual(broken[0].read_text(encoding="utf-8"), "{oops")
+        self.cfg_path.write_text("[1, 2]", encoding="utf-8")       # 根非对象同样抢救
+        self.assertEqual(self.handle("world").get("k", "d"), "d")
+        self.assertEqual(len(list(self.base.glob("plugins_config.broken-*.json"))), 2)
+
+    def test_write_failure_raises_and_diagnosed(self):
+        h = self.handle("hello")
+        h.set("k", 1)
+        with patch.object(crash_mod, "warn") as warn, \
+                patch.object(PluginConfigStore, "_flush", side_effect=OSError("盘满")):
+            with self.assertRaises(OSError):
+                h.set("k2", 2)                                     # 明确报错，不假成功
+        self.assertTrue(any("配置写入失败" in c.args[0] for c in warn.call_args_list))
+        self.assertEqual(self.handle("hello").get("k"), 1)         # 原值仍在，进程活着
+
+    # ---- 9 类型闸门：不支持类型明确报错，不悄悄转换
+    def test_unsupported_types_rejected_cleanly(self):
+        h = self.handle("hello")
+        for bad in (object(), ("t",), {1: "x"}, {"deep": {"k": set()}}, float("nan")):
+            with self.assertRaises((TypeError, ValueError)):
+                h.set("bad", bad)
+        with self.assertRaises(TypeError):
+            h.set("", 1)
+        with self.assertRaises(TypeError):
+            h.set(3, 1)
+        self.assertFalse(self.cfg_path.exists())                   # 全被拒，零落盘
+        h.set("nested", {"a": [1, "x", {"b": None}], "c": True, "d": 1.5})
+        self.assertEqual(self.handle("hello").get("nested")["a"][2]["b"], None)
+
+    # ---- 10 并发连续写：锁内逐次落盘，终态完整一致
+    def test_concurrent_writes_consistent(self):
+        store = self.store()
+        hs = [PluginConfig(store, "p1"), PluginConfig(store, "p2")]
+
+        def worker(h, tag):
+            for i in range(50):
+                h.set(f"{tag}_{i}", {"i": i})
+
+        threads = [threading.Thread(target=worker, args=(hs[0], "a")),
+                   threading.Thread(target=worker, args=(hs[1], "b"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        data = json.loads(self.cfg_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(data["p1"]), 50)
+        self.assertEqual(len(data["p2"]), 50)
+        self.assertEqual(data["p1"]["a_49"], {"i": 49})
+
+    # ---- 11 delete：存在则删并落盘，不存在则静默不动文件
+    def test_delete_semantics(self):
+        h = self.handle("hello")
+        h.set("a", 1)
+        h.delete("a")
+        self.assertIsNone(h.get("a"))
+        h.delete("never-existed")                     # 幂等不报错
+        mtime1 = self.cfg_path.stat().st_mtime_ns
+        h.delete("still-not-there")
+        self.assertEqual(self.cfg_path.stat().st_mtime_ns, mtime1)   # 没动文件
+
+    # ---- P1 门面上的 config 入口锁定（施工单验收：不能指定别的命名空间）
+    def test_facade_config_locked(self):
+        pc = PluginContext(self.ctx, "hello", self.store())
+        with self.assertRaises(AttributeError):
+            pc.config = PluginConfig(self.store(), "other")
+        with self.assertRaises(AttributeError):
+            delattr(pc, "config")
+        self.assertEqual(pc.config._pid, "hello")
 
 
 if __name__ == "__main__":

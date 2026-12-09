@@ -192,7 +192,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `floatisle/core/config.py` | 361 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
 | `floatisle/core/bg.py` | 80 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程 |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
-| `floatisle/core/plugin.py` | 247 | 插件装载：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；P1 起传给 `setup` 的是每插件一个的 `PluginContext` 门面（只读 `plugin_id` / `api_version` + `ctx.log`，其余属性透传宿主），返回页面列表由 `app.py` 拼进 `pages`（重启生效） |
+| `floatisle/core/plugin.py` | 463 | 插件装载：扫 `floatisle/plugins/`（内置）与 `data/plugins/`（自写），`plugins.enabled` 里的名字才 import；传给 `setup` 的是每插件一个的 `PluginContext` 门面（只读 `plugin_id` / `api_version` + `ctx.log` + P2 的 `ctx.config` 独立配置视图，其余属性透传宿主），返回页面列表由 `app.py` 拼进 `pages`（重启生效）；插件配置单文件落 `data/plugins_config.json` 按 ID 隔离（惰性加载、原子写、损坏抢救） |
 | `floatisle/core/life/model.py` | 238 | LifeCore 领域模型（G1）：`LifeEvent` / `EmotionState` / `Personality` / `BehaviorDecision` / `LifeSnapshot`；事件来源与六类行为白名单、数值边界构造期裁剪 | 纯标准库；AST 审计测试禁 Qt / ctypes / 网络 / floatisle 依赖 |
 | `floatisle/core/life/kernel.py` | 341 | LifeCore 内核：惰性情绪演化（休眠补算封顶 600s）、来源级权重、同类递减收益、去重 / 过期 / 乱序、行为优先级 / 冷却 / 用户抢占 / 概率门、`on_event` 异常整批回滚、`due_behaviors` 纯查询、`reset` 重建 rng | 零 timer 零线程；宿主注入时钟与种子 |
 
@@ -344,7 +344,7 @@ cd D:\wisland-src
 | `test_rest.py` | 10 | 休息教练：触发顺序（表情→鼓起→气泡）、静默与 AFK 重置、无输入不累计、活岛关闭 / 全屏跳过、开关启停、非法数值回退 |
 | `test_agent_watch.py` | 14 | 守望 diff（Claude 转入 completed / DSH active→idle / 补写不重报 / 新会话静默 / error 只发一次 / token 只报 native）、脉搏计数口径与窗口边界、AgentWatch 基线与 Provider 失败转移；G4 复审：HMAC 匿名（同 id 稳定 / 16 位 / 密钥落盘复用） |
 | `test_feishu_calendar.py` | 14 | 事件解析（真实形态 timestamp+timezone、全天与已取消跳过、坏 timestamp 与 end≤start 丢弃、整数 timestamp 兼容）、选「下一场未结束」、主日历 id 提取（实测 `data.calendar_id` 单形）、开关 off 发布空、need_auth、提醒每事件一次且窗口外与 ahead_min=0 不发 |
-| `test_plugins.py` | 18 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删；P1 上下文门面：`plugin_id` / `api_version` 只读、日志带 `plugin/{id}` 前缀（note/warn 分档、exception 带栈）、日志设施炸掉不影响加载、宿主属性透传含后挂的 `ctx.island`、包目录插件同样拿到门面、上下文错误逐插件隔离、setup 写自定义属性经门面落到宿主且页面读回（写透传，身份字段仍拒写） |
+| `test_plugins.py` | 31 | 插件装载：空配置零开销、未启用不 import（哨兵文件）、setup 炸掉不牵连、缺 setup 跳过、页面 key 撞车只丢该页（跨插件先来后到）、同名外部让位内置、真 `Page` 子类集成、`set_enabled` 配置增删；P1 上下文门面：`plugin_id` / `api_version` 只读、日志带 `plugin/{id}` 前缀（note/warn 分档、exception 带栈）、日志设施炸掉不影响加载、宿主属性透传含后挂的 `ctx.island`、包目录插件同样拿到门面、上下文错误逐插件隔离、setup 写自定义属性经门面落到宿主且页面读回（写透传，身份字段仍拒写）；P2 独立配置：缺键默认值与惰性零 IO、写后落盘重读、两插件同键隔离且无跨命名空间入口、setup 用 `ctx.config` 而 cfg 一尘不染、禁用 / 移除插件配置保留、缺失与损坏抢救（含根非对象）、写失败抛 OSError 并诊断、类型闸门（tuple / 非有限 float / 非 str 键 / 深嵌套拒绝）、并发写终态一致、delete 幂等不动文件、门面 config 入口锁定 |
 | `test_island_schedule.py` | 4 | Island 调度集成：展开态停表后 bump / 染色唤醒并收敛、时钟视图零推进表情而形象视图推进、细边停表与表情冻结 |
 | `test_living.py` | 12 | Living 活动判定与 step 推进集对齐（五组弹簧离靶即活动、收敛即安静）、`effects_changed` 真变化才发 |
 | `test_petface.py` | 11 | PetFace 推进与绘制分离：paint 前后状态逐位不变、时钟视图不空推、全表情渲染；G5 poke（开心系轮换 / 回调隔离）与靠近换脸 6s 节流 |

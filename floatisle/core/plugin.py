@@ -25,11 +25,21 @@ P1（施工单-P1-上下文接口.md）：`setup` 收到的不再是裸宿主 ct
 `PluginContext` 门面——`plugin_id` / `api_version` 只读身份 + `ctx.log` 日志入口
 （复用 crash.note/warn，自动带 plugin/{id} 前缀），其余属性动态透传宿主；
 旧插件与插件页面按原方式访问服务不受影响。
+
+P2（施工单-P2-插件独立配置.md）：门面新增 `ctx.config`（`PluginConfig`）——按
+plugin_id 严格隔离的配置读写，单文件落 `data/plugins_config.json`（与主配置
+物理隔离；惰性加载零 IO、原子写、损坏抢救，全部对齐主配置机制）；键值限
+JSON 兼容类型，插件无任何途径跨命名空间或写入主程序配置。
 """
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
+import os
 import sys
+import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -41,6 +51,9 @@ _BUILTIN_DIR = Path(__file__).resolve().parent.parent / "plugins"
 
 #: 插件 API 版本的唯一权威定义（施工单 P1 §3.1）。语义变化时升版本，不回退。
 PLUGIN_API_VERSION = 1
+
+#: 全部插件配置共用的落盘文件（P2）。与主程序 config.json 物理隔离，data/ 不进仓库。
+_PLUGIN_CONFIG_FILE = DATA_DIR / "plugins_config.json"
 
 
 class PluginLog:
@@ -88,8 +101,175 @@ class PluginLog:
         self._emit(message, is_warn=True, tb=traceback.format_exc())
 
 
-#: PluginContext 上禁止插件赋值 / 删除的名字：身份字段与内部槽位（含日志）。
-_LOCKED_ATTRS = frozenset({"plugin_id", "api_version", "_pid", "_host", "log"})
+#: PluginContext 上禁止插件赋值 / 删除的名字：身份字段、内部槽位、日志与配置入口。
+_LOCKED_ATTRS = frozenset({"plugin_id", "api_version", "_pid", "_host", "log", "config"})
+
+
+class PluginConfigStore:
+    """全部插件配置的落盘仓（P2）：单文件 `data/plugins_config.json`，按
+    plugin_id 分命名空间 `{ "<id>": {键: 值} }`。
+
+    复用主配置的原子写模式（`.tmp` + `os.replace`）与 RLock（对齐
+    `core/config.py` `Config.save`）。惰性加载：没有插件碰配置就零 IO、不建
+    文件（接口规范 §8）。异常策略（施工单 P2 §4）：文件缺失按空配置；读取
+    失败、JSON 损坏、根非对象、命名空间非字典——原文另存
+    `plugins_config.broken-<时间戳>.json` 后按空/清洗继续，绝不拖累启动。
+    """
+
+    def __init__(self, path: Path | None = None):
+        self._path = path if path is not None else _PLUGIN_CONFIG_FILE
+        self._lock = threading.RLock()
+        self._data: dict | None = None       # None = 尚未加载
+
+    # ------------------------------------------------------------ 加载与抢救
+    def _ensure(self) -> None:
+        """锁内惰性加载；任何读不动的情况都降级为空配置并留诊断。"""
+        if self._data is not None:
+            return
+        try:
+            raw = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self._data = {}
+            return
+        except OSError as e:
+            crash.warn(f"plugin-config 读取失败，按空配置继续：{e!r}")
+            self._data = {}
+            return
+        try:
+            parsed = json.loads(raw)
+        except Exception as e:  # noqa: BLE001
+            self._rescue(raw, f"JSON 解析失败：{e!r}")
+            return
+        if not isinstance(parsed, dict):
+            self._rescue(raw, f"根不是对象（{type(parsed).__name__}）")
+            return
+        clean: dict = {}
+        for pid, ns in parsed.items():
+            if isinstance(pid, str) and isinstance(ns, dict):
+                clean[pid] = ns
+            else:
+                crash.warn(f"plugin-config 丢弃损坏命名空间 {pid!r}（类型 {type(ns).__name__}）")
+        self._data = clean
+
+    def _rescue(self, text: str, reason: str) -> None:
+        """读不动的原文另存一份再按空继续（对齐主配置 `_rescue` 的策略）。
+
+        秒级时间戳撞名（同秒两次损坏）时加 `-1` / `-2` 后缀续位，不覆盖历次
+        抢救；另存失败不炸启动，只在诊断里说清。
+        """
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = self._path.with_name(f"{self._path.stem}.broken-{stamp}.json")
+        n = 1
+        while path.exists():
+            n += 1
+            path = self._path.with_name(f"{self._path.stem}.broken-{stamp}-{n - 1}.json")
+        try:
+            path.write_text(text, encoding="utf-8")
+            saved = f"，原文另存 {path.name}"
+        except Exception:  # noqa: BLE001
+            saved = "（原文另存失败，只能放弃）"
+        crash.warn(f"plugin-config 损坏已按空配置继续（{reason}）{saved}")
+        self._data = {}
+
+    # ------------------------------------------------------------ 读写（锁内）
+    def get(self, plugin_id: str, key: str, default=None):
+        with self._lock:
+            self._ensure()
+            ns = self._data.get(plugin_id)
+            return default if ns is None else ns.get(key, default)
+
+    def set(self, plugin_id: str, key: str, value) -> None:
+        with self._lock:
+            self._ensure()
+            self._data.setdefault(plugin_id, {})[key] = value
+            self._flush()
+
+    def delete(self, plugin_id: str, key: str) -> None:
+        with self._lock:
+            self._ensure()
+            ns = self._data.get(plugin_id)
+            if ns is not None and key in ns:
+                del ns[key]
+                self._flush()                 # 键本来就不存在：不动文件
+
+    def _flush(self) -> None:
+        """锁内调用：全量原子写盘。失败向上抛（PluginConfig 记诊断后再抛）。"""
+        text = json.dumps(self._data, ensure_ascii=False, indent=2)
+        tmp = self._path.with_suffix(".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, self._path)
+
+
+class PluginConfig:
+    """单个插件的配置视图（P2 公共 API，见接口规范 §5）：绑定发现期注入的
+    plugin_id，插件没有任何途径指定或窥视别的命名空间。
+
+    - 键必须是非空 str；值必须 JSON 兼容（dict / list / str / bool / int /
+      有限 float / None，嵌套同理，≤32 层），越界当场 TypeError / ValueError，
+      不悄悄转字符串（施工单 P2 §3）。
+    - `get` 缺键返回调用方 default；`set` / `delete` 立即原子落盘，键不变时
+      `delete` 不动文件；落盘失败先记 crash 诊断再向调用方抛 OSError——
+      不静默假成功。
+    - 实例只读：身份与仓引用不可替换（防线同 PluginContext）。
+    """
+
+    __slots__ = ("_store", "_pid")
+
+    def __init__(self, store: PluginConfigStore, plugin_id: str):
+        object.__setattr__(self, "_store", store)
+        object.__setattr__(self, "_pid", plugin_id)
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"PluginConfig 只读，拒绝写入 {name!r}")
+
+    def __delattr__(self, name):
+        raise AttributeError(f"PluginConfig 只读，拒绝删除 {name!r}")
+
+    @staticmethod
+    def _check_value(value, depth: int = 0) -> None:
+        if depth > 32:
+            raise ValueError("配置嵌套超过 32 层")
+        if value is None or isinstance(value, (str, bool, int)):
+            return
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise ValueError("配置不支持 NaN / Inf（JSON 无法稳定表达）")
+            return
+        if isinstance(value, dict):
+            for k, v in value.items():
+                if not isinstance(k, str):
+                    raise TypeError(f"配置字典键必须是 str，得到 {type(k).__name__}")
+                PluginConfig._check_value(v, depth + 1)
+            return
+        if isinstance(value, list):
+            for v in value:
+                PluginConfig._check_value(v, depth + 1)
+            return
+        raise TypeError(f"不支持的配置类型 {type(value).__name__}（只支持 JSON 兼容值）")
+
+    def _key(self, key) -> str:
+        if not isinstance(key, str) or not key:
+            raise TypeError("配置键必须是非空 str")
+        return key
+
+    def get(self, key: str, default=None):
+        return self._store.get(self._pid, self._key(key), default)
+
+    def set(self, key: str, value) -> None:
+        self._key(key)
+        self._check_value(value)
+        try:
+            self._store.set(self._pid, key, value)
+        except OSError as e:
+            crash.warn(f"plugin/{self._pid} 配置写入失败：{e!r}")
+            raise
+
+    def delete(self, key: str) -> None:
+        try:
+            self._store.delete(self._pid, self._key(key))
+        except OSError as e:
+            crash.warn(f"plugin/{self._pid} 配置删除失败：{e!r}")
+            raise
 
 
 class PluginContext:
@@ -97,27 +277,29 @@ class PluginContext:
 
     - `plugin_id` / `api_version`：只读身份，由管理器按发现结果注入；
     - `log`：PluginLog 实例；
+    - `config`：PluginConfig 实例（P2 落地）——绑定本插件的独立配置命名空间；
     - 其余属性一律 `__getattr__` 动态透传宿主 ctx——`ctx.island` / `ctx.pages`
       都是插件加载**之后**才挂上（app.py），必须透传引用，不能做属性快照。
 
     写入分类（复审二次修正）：
-    - `_LOCKED_ATTRS` 里的身份字段与内部槽位只读，赋值 / 删除一律
-      AttributeError——插件不能改身份、换宿主引用或替换日志（施工单验收
-      「插件 ID 不可由插件代码覆盖」；`object.__setattr__` 级伪造不在防线内，
-      同进程无沙箱是规范 §1 的前提）；
+    - `_LOCKED_ATTRS` 里的身份字段、内部槽位、日志与配置入口只读，赋值 / 删除
+      一律 AttributeError——插件不能改身份、换宿主引用、替换日志或配置视图
+      （施工单验收「插件 ID 不可由插件代码覆盖」；`object.__setattr__` 级伪造
+      不在防线内，同进程无沙箱是规范 §1 的前提）；
     - **其余属性赋值 / 删除原样透传宿主**，保持 P1 前旧共享命名空间行为：
       `ctx.foo = 1` 后宿主与所有门面都可见，`del ctx.foo` 同理。
 
     透传属于兼容层，不是插件稳定 API（规范 §5.1）：插件页面按旧方式读
-    `ctx.media` 等继续工作，但新插件代码应只依赖上面三样与规范后续正式化的分组。
+    `ctx.media` 等继续工作，但新插件代码应只依赖上面几样与规范后续正式化的分组。
     """
 
-    __slots__ = ("_host", "_pid", "log")
+    __slots__ = ("_host", "_pid", "log", "config")
 
-    def __init__(self, host, plugin_id: str):
+    def __init__(self, host, plugin_id: str, store: PluginConfigStore):
         object.__setattr__(self, "_host", host)
         object.__setattr__(self, "_pid", plugin_id)
         object.__setattr__(self, "log", PluginLog(plugin_id))
+        object.__setattr__(self, "config", PluginConfig(store, plugin_id))
 
     def __setattr__(self, name, value):
         if name in _LOCKED_ATTRS:
@@ -145,10 +327,12 @@ class PluginContext:
 class PluginManager:
     """扫描、按配置加载、收集页面。一阶段不提供运行时启停。"""
 
-    def __init__(self, ctx, builtin_dir: Path | None = None, external_dir: Path | None = None):
+    def __init__(self, ctx, builtin_dir: Path | None = None, external_dir: Path | None = None,
+                 config_path: Path | None = None):
         self.ctx = ctx
         self.builtin_dir = builtin_dir if builtin_dir is not None else _BUILTIN_DIR
         self.external_dir = external_dir if external_dir is not None else DATA_DIR / "plugins"
+        self.config_store = PluginConfigStore(config_path)   # 惰性：不碰配置就零 IO
         self.pages: list = []                 # load_enabled 收集到的页面
         self._all: dict[str, object] = {}     # name -> module（仅已启用过的）
         self._loaded: dict[str, tuple] = {}   # name -> (module, pages)，留给二阶段
@@ -239,12 +423,13 @@ class PluginManager:
     def _setup(self, name: str, module, taken: set) -> list:
         """校验并收集该插件的页面；`taken` 是共享的可变集合，接受的 key 写回去。
 
-        传给 setup 的是每插件一个的 PluginContext 门面（P1），不是裸宿主 ctx。
+        传给 setup 的是每插件一个的 PluginContext 门面（P1，含 P2 的独立配置
+        视图），不是裸宿主 ctx。
         """
         setup = getattr(module, "setup", None)
         if not callable(setup):
             raise RuntimeError("插件没有可调用的 setup(ctx)")
-        pages = setup(PluginContext(self.ctx, name))
+        pages = setup(PluginContext(self.ctx, name, self.config_store))
         if pages is None:
             pages = []
         out: list = []
