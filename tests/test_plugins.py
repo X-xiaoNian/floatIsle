@@ -272,10 +272,27 @@ class PluginTests(unittest.TestCase):
             pc.plugin_id = "forge"
         with self.assertRaises(AttributeError):
             pc.api_version = 99
+        # 复审修正：槽位也封死——改身份 / 换宿主 / 换日志 / 删除统统拒写
+        for name in ("_pid", "_host", "log"):
+            with self.assertRaises(AttributeError):
+                setattr(pc, name, None)
+            with self.assertRaises(AttributeError):
+                delattr(pc, name)
+        self.assertEqual(pc.plugin_id, "hello")       # 折腾一轮后身份未动
         # 宿主属性透传：读得到、宿主缺失时 AttributeError
         self.assertEqual(pc.host_marker, "host-ok")
         with self.assertRaises(AttributeError):
             pc.no_such_attribute_anywhere
+
+    def test_plugin_log_prefix_immutable(self):
+        log = PluginLog("hello")
+        with self.assertRaises(AttributeError):
+            log._prefix = "plugin/forged"
+        with self.assertRaises(AttributeError):
+            delattr(log, "_prefix")
+        with patch.object(crash_mod, "note") as note:
+            log.info("still-hello")
+        self.assertIn("plugin/hello still-hello", note.call_args.args[0])
 
     def test_setup_receives_context_with_identity(self):
         self._put(self.builtin, "hello", IDENT)

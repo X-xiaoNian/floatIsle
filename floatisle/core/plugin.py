@@ -48,12 +48,22 @@ class PluginLog:
     `plugin/<id>` 前缀；crash 没有独立 error 档，error 与 warning 同走 crash.warn
     （`!!` 标记行）。自身任何故障都只丢当条日志——不能反向影响插件加载与主程序
     （接口规范 §8）。
+
+    实例只读：`__setattr__` / `__delattr__` 一律拒写，防插件改 `_prefix` 伪造
+    日志身份。`object.__setattr__` / C 级手段不在防线内——同进程无沙箱是
+    规范 §1 的前提，防的是普通插件代码的赋值与删除。
     """
 
     __slots__ = ("_prefix",)
 
     def __init__(self, plugin_id: str):
-        self._prefix = f"plugin/{plugin_id}"
+        object.__setattr__(self, "_prefix", f"plugin/{plugin_id}")
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"PluginLog 只读，拒绝写入 {name!r}")
+
+    def __delattr__(self, name):
+        raise AttributeError(f"PluginLog 只读，拒绝删除 {name!r}")
 
     def _emit(self, text, is_warn: bool = False, tb: str | None = None) -> None:
         try:
@@ -81,11 +91,15 @@ class PluginLog:
 class PluginContext:
     """每插件一个的上下文门面（P1 公共 API，见接口规范 §5）。
 
-    - `plugin_id` / `api_version`：只读身份，由管理器按发现结果注入，插件改写
-      直接 AttributeError；
+    - `plugin_id` / `api_version`：只读身份，由管理器按发现结果注入；
     - `log`：PluginLog 实例；
     - 其余属性一律 `__getattr__` 动态透传宿主 ctx——`ctx.island` / `ctx.pages`
       都是插件加载**之后**才挂上（app.py），必须透传引用，不能做属性快照。
+
+    实例只读：`__setattr__` / `__delattr__` 一律拒写，`_host` / `_pid` / `log`
+    槽位与身份字段同样封死——插件不能改身份、不能换宿主引用、不能替换日志
+    （施工单验收「插件 ID 不可由插件代码覆盖」落到普通赋值层面；`object.__setattr__`
+    级伪造不在防线内，同进程无沙箱是规范 §1 的前提）。
 
     透传属于兼容层，不是插件稳定 API（规范 §5.1）：插件页面按旧方式读
     `ctx.media` 等继续工作，但新插件代码应只依赖上面三样与规范后续正式化的分组。
@@ -94,9 +108,15 @@ class PluginContext:
     __slots__ = ("_host", "_pid", "log")
 
     def __init__(self, host, plugin_id: str):
-        self._host = host
-        self._pid = plugin_id
-        self.log = PluginLog(plugin_id)
+        object.__setattr__(self, "_host", host)
+        object.__setattr__(self, "_pid", plugin_id)
+        object.__setattr__(self, "log", PluginLog(plugin_id))
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"PluginContext 是只读门面，拒绝写入 {name!r}")
+
+    def __delattr__(self, name):
+        raise AttributeError(f"PluginContext 是只读门面，拒绝删除 {name!r}")
 
     @property
     def plugin_id(self) -> str:
