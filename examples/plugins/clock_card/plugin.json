@@ -1,0 +1,14 @@
+{
+  "id": "clock_card",
+  "name": "时钟卡示例",
+  "description": "目录型插件的完整骨架：plugin.json + 页面 + 起停钩子 + 私有配置",
+  "version": "1.0.0",
+  "api_version": 1,
+  "dependency_mode": "hybrid",
+  "dependencies": {
+    "python": ">=3.12",
+    "packages": {
+      "PySide6-Essentials": ">=6.8"
+    }
+  }
+}

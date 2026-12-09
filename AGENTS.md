@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                35 个 unittest 文件，875 个用例
+├─ tests\                36 个 unittest 文件，917 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -323,7 +323,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**875 个用例全过**（`test_life_host` 109 / `test_agent_providers` 94 / `test_agent_page` 77 / `test_plugins` 69 / `test_custom_theme` 49 / `test_plugdeps` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_life_leads` 18 / `test_config` 16 / `test_mail_accounts` 16 / `test_feishu_calendar` 15 / `test_petface` 14 / `test_settings_page` 14 / `test_agent_watch` 14 / `test_favicon` 12 / `test_mail_dedupe` 12 / `test_living` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_clip_pin` 8 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_desktop` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 44 秒。
+当前基线：**917 个用例全过**（`test_life_host` 109 / `test_agent_providers` 94 / `test_agent_page` 77 / `test_plugins` 69 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_plugin_ui` 32 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_life_leads` 18 / `test_config` 16 / `test_mail_accounts` 16 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_petface` 14 / `test_settings_page` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_resilience` 11 / `test_longshot` 10 / `test_rest` 10 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_desktop` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 48 秒。
 
 测试五条纪律：
 
@@ -354,6 +354,9 @@ cd D:\wisland-src
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
 | `tests/test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村 / 山）、Photon 摊平与 503 降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、查询缓存、页面候选面板回归、候选面板底色跟随主题（四套色板实测像素）、`add_place` 判重、`relocate()` 覆写坐标 |
 | `tests/test_life_host.py` | 100 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（CompactView 借形象视图演完即还、滚轮转走不拉回、最短借时、pet 视图只记时刻不借、直显气泡期间脸站图标位陪演并与气泡联动同退场）；G2.2 T1 情绪调制（候选池分布 / 时长调制与夹紧 / 固定种子可复现 / 无快照回退 G2 映射 / 候选全在 flash 白名单）、T4 A1 人格默认与传参覆盖、系统提醒交互感池与吞噬情绪池分档、eager/down 入池；G4 事件信封（session 哈希 / 过期 / notify 不外溢）+ AgentRhythm 七例 + agent_influence 开关门 |
+| `tests/test_plugins.py` | 69 | 插件加载器全链（P1–P4）：`PluginContext` 门面与作用域日志、`ctx.config` 按 ID 隔离与原子写 / 损坏抢救、`on_start`/`on_stop` 顺序与幂等闸、`ctx.events` 四路登记事件 + 命名空间发布 + 深拷贝载荷 + 递归与嵌套上限、`ctx.tasks` 共享线程池 + 协作式取消 + 单插件在册上限 16 + 关闭后拒新任务 |
+| `tests/test_plugdeps.py` | 56 | P5 依赖声明与检查：PEP 440 子集版本比较（六运算符 / 通配 / 预发布 / 本地版本 / 认不出就不给虚假满足）、`Env` 规范化与别名、manifest 路径规则与字段校验、逐项状态与报告语义、`plan_load` 拓扑与环、静态与运行时依赖阻断的多层传播、三处口径一致、环境零改动 |
+| `tests/test_plugin_ui.py` | 32 | P6 外部插件体验：外部单文件 / 包目录显示、无 manifest 回退、破损 manifest 不拖垮列表、未启用不 import（`.flag` sentinel）、启用 vs 加载 vs 启动三态区分、重启提示、依赖 / 导入 / setup 失败诊断与阶段、重扫不执行代码、`skipped()` 逐条原因、八套色板下状态行对比度 ≥2.0、开关写配置无回归；`ExamplePluginTests` 把 `examples/plugins/` 当生产代码钉住（真加载 / 钩子真跑 / `theme.G` 码位存在 / manifest 声明的发行名真装着） |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。
 

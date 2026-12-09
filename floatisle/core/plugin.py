@@ -109,6 +109,78 @@ def _clip(text: str, limit: int = _REASON_CLIP) -> str:
 #: 插件 API 版本的唯一权威定义（施工单 P1 §3.1）。语义变化时升版本，不回退。
 PLUGIN_API_VERSION = 1
 
+#: 诊断用的失败阶段标识（P6）。界面按这张表给中文名，别在界面里自己拼字符串——
+#: 阶段名是管理器的事实，UI 只负责翻译。
+STAGE_METADATA = "metadata"       # plugin.json 读取 / 结构校验
+STAGE_DEPS = "deps"               # 依赖检查（包 / 插件 / 模式 / API 版本）
+STAGE_IMPORT = "import"           # 模块导入
+STAGE_SETUP = "setup"             # setup(ctx) 与页面收集
+STAGE_START = "start"             # on_start 钩子
+STAGE_STOP = "stop"               # on_stop 钩子
+
+STAGE_LABELS = {
+    STAGE_METADATA: "元信息",
+    STAGE_DEPS: "依赖检查",
+    STAGE_IMPORT: "导入",
+    STAGE_SETUP: "setup",
+    STAGE_START: "启动钩子",
+    STAGE_STOP: "退出钩子",
+}
+
+#: 界面状态码（P6）。全部由真实簿记推出：开关读 `cfg`，加载结果读 `_states`，
+#: 失败阶段读 `_stages`，元信息错误读 `read_manifest()`。没有后端事实的状态
+#: （「热重载中」「已卸载」这类）不在这张表里，界面也不许自己编。
+UI_DISABLED = "disabled"              # 开关未开
+UI_PENDING = "pending"                # 开关开了，但本次进程还没尝试加载（重启后生效）
+UI_LOADED = "loaded"                  # import + setup 成功
+UI_STARTED = "started"                # on_start 也过了
+UI_STOPPED = "stopped"                # 退出钩子跑完
+UI_FAILED = "failed"                  # 导入 / setup / on_start 抛错
+UI_BLOCKED_DEPS = "blocked_deps"      # 依赖检查没过，或被不可用的依赖连坐
+UI_BLOCKED_META = "blocked_meta"      # plugin.json 读不出来或结构非法
+
+UI_STATUS_LABELS = {
+    UI_DISABLED: "未启用",
+    UI_PENDING: "已启用 · 待重启生效",
+    UI_LOADED: "已加载",
+    UI_STARTED: "已启动",
+    UI_STOPPED: "已停止",
+    UI_FAILED: "启动失败",
+    UI_BLOCKED_DEPS: "依赖不满足",
+    UI_BLOCKED_META: "元信息错误",
+}
+
+
+def plugin_status(*, enabled: bool, state: str = "", stage: str = "",
+                  manifest_problem: str = "") -> tuple[str, str]:
+    """把「开关 + 生命周期状态 + 失败阶段」压成一个状态码与中文名。
+
+    优先级说明：`manifest_problem` 是**文件层面**的缺陷（JSON 坏了 / 字段类型不对），
+    与启不启用无关，所以它压在开关之上；其余一律先看开关——开关没开的插件根本没参与
+    过加载，把它标成「启动失败」是凭空造状态（施工单 P6 §4/§5）。
+
+    返回 `(code, label)`：`code` 供界面挑颜色，`label` 直接显示，界面不做二次翻译。
+    """
+    if manifest_problem:
+        return UI_BLOCKED_META, UI_STATUS_LABELS[UI_BLOCKED_META]
+    if not enabled:
+        return UI_DISABLED, UI_STATUS_LABELS[UI_DISABLED]
+    if state == "loaded":
+        return UI_LOADED, UI_STATUS_LABELS[UI_LOADED]
+    if state == "started":
+        return UI_STARTED, UI_STATUS_LABELS[UI_STARTED]
+    if state in ("stopping", "stopped"):
+        return UI_STOPPED, UI_STATUS_LABELS[UI_STOPPED]
+    if state == "failed":
+        return UI_FAILED, UI_STATUS_LABELS[UI_FAILED]
+    if state == "blocked":
+        if stage == STAGE_METADATA:
+            return UI_BLOCKED_META, UI_STATUS_LABELS[UI_BLOCKED_META]
+        return UI_BLOCKED_DEPS, UI_STATUS_LABELS[UI_BLOCKED_DEPS]
+    # 开关开了但还没有加载结果：本次进程启动时它还不存在（手动重扫才发现的），
+    # 或者 `load_enabled()` 尚未跑过。这张表里唯一诚实的说法就是「待重启生效」。
+    return UI_PENDING, UI_STATUS_LABELS[UI_PENDING]
+
 #: 全部插件配置共用的落盘文件（P2）。与主程序 config.json 物理隔离，data/ 不进仓库。
 _PLUGIN_CONFIG_FILE = DATA_DIR / "plugins_config.json"
 
@@ -835,6 +907,11 @@ class PluginManager:
         # ---- P5 依赖检查 ----
         self.env = env                        # 环境快照注入（测试用）；None = 启动时现取
         self._reports: dict[str, plugdeps.DependencyReport] = {}   # name -> 检查结果
+        # ---- P6 诊断（界面用；与生命周期状态分开记，避免把「依赖满足」当「运行正常」）----
+        self._stages: dict[str, str] = {}     # name -> 失败/停下所在阶段（"" = 未涉及）
+        self._errors: dict[str, str] = {}     # name -> 一句话错误摘要
+        self._scans = 0                       # 手动重新扫描次数（只读目录，不加载）
+        self._found: dict[str, Path] | None = None   # 发现快照；None = 还没有人扫过
 
     # ------------------------------------------------------------ 发现
     def discover(self) -> list[tuple[str, Path]]:
@@ -859,6 +936,78 @@ class PluginManager:
                 elif entry.is_dir() and (entry / "__init__.py").is_file():
                     found.setdefault(entry.name, entry)
         return sorted(found.items())
+
+    def plugin_dirs(self) -> list[dict]:
+        """两个插件目录的真实位置（界面用来告诉用户「东西放哪」）。
+
+        路径全部来自本对象实际持有的 `builtin_dir` / `external_dir`，不由界面拼字符串，
+        也不假设 `data/` 一定叫这个名字——`DATA_DIR` 变了这里跟着变。
+        """
+        out = []
+        for path, label, hint in ((self.external_dir, "自写插件", "放这里，不进仓库"),
+                                  (self.builtin_dir, "内置插件", "随程序自带，通常为空")):
+            try:
+                exists = path.is_dir()
+            except OSError:  # noqa: BLE001  —— 目录不可读也只影响显示
+                exists = False
+            out.append({"path": str(path), "label": label, "hint": hint, "exists": exists})
+        return out
+
+    def skipped(self) -> list[dict]:
+        """目录里看着像插件、但 `discover()` 不会收的条目（P6「入口无效」诊断）。
+
+        两种典型：目录缺 `__init__.py`（复制时漏了文件，或解压成了一层多余外壳），
+        以及 `_` 开头的条目被当成私有内容跳过。这两类在界面上原本完全不可见——
+        用户放好插件却发现列表里没有它，无从查起，所以单独列出来。
+
+        读的是发现快照对应的两个目录，不 import、不执行任何插件代码。
+        """
+        out: list[dict] = []
+        for base in (self.external_dir, self.builtin_dir):
+            try:
+                if not base.is_dir():
+                    continue
+                entries = sorted(base.iterdir())
+            except OSError as e:  # noqa: BLE001 —— 目录不可读就在这块报一条
+                out.append({"name": base.name, "path": str(base),
+                            "reason": f"目录无法读取：{e}", "kind": "dir"})
+                continue
+            for entry in entries:
+                name = entry.name
+                if name == "__pycache__":
+                    continue
+                if entry.is_file():
+                    if name.startswith("_") or entry.suffix != ".py":
+                        out.append({"name": name, "path": str(entry),
+                                    "reason": "不是 .py 文件（或以 _ 开头，视为私有）",
+                                    "kind": "file"})
+                    continue
+                if entry.is_dir():
+                    if not (entry / "__init__.py").is_file():
+                        out.append({"name": name, "path": str(entry),
+                                    "reason": "目录里没有 __init__.py，不会当成插件",
+                                    "kind": "dir"})
+                    continue
+                out.append({"name": name, "path": str(entry),
+                            "reason": "既不是文件也不是目录", "kind": "other"})
+        return out
+
+    def rescan(self) -> list[dict]:
+        """手动重新扫描：只重读两个目录，刷新发现快照，**不加载也不卸载任何插件**。
+
+        不 import、不跑 setup、不改 `plugins.enabled`、不碰生命周期状态——已加载的插件
+        保持原样，新出现的插件只是「被发现」，要生效仍然得启用 + 重启（施工单 P6 §7）。
+        """
+        self._found = dict(self.discover())
+        self._scans += 1
+        crash.note(f"plugin 手动重新扫描：发现 {len(self._found)} 个插件（不加载）")
+        return self.list_all()
+
+    def discovered(self) -> dict[str, Path]:
+        """发现快照：最近一次 `load_enabled()` / `rescan()` 的结果；没扫过就现扫一次。"""
+        if self._found is None:
+            self._found = dict(self.discover())
+        return dict(self._found)
 
     # ------------------------------------------------------------ 配置
     def enabled(self) -> list[str]:
@@ -898,10 +1047,13 @@ class PluginManager:
         self._order.clear()
         self._facades.clear()
         self._reports.clear()
+        self._stages.clear()
+        self._errors.clear()
         self._stopped = False
         self._events_hub = PluginEventHub(self.ctx)
         self._tasks_hub = PluginTasksHub()
         found = dict(self.discover())
+        self._found = found                   # 发现快照：界面重扫 / 列列表都读它，不再重复扫盘
         taken = set(existing)                 # 跨插件累积：先加载的插件占住的 key，后来的让位
         for name in found:
             if name not in want:
@@ -923,6 +1075,9 @@ class PluginManager:
             if report.ok:
                 continue
             self._states[name] = "blocked"
+            # P6 诊断：元信息读坏与「依赖不满足」是两件事，阶段要分开记
+            self._stage_of(name, STAGE_METADATA if problem is not None else STAGE_DEPS,
+                           report.summary())
             unavailable[name] = _clip(report.summary())
             crash.warn(f"plugin/{name} 依赖检查未通过，跳过加载：{report.summary()}")
         order, blocked = plugdeps.plan_load(edges, unavailable)
@@ -933,6 +1088,7 @@ class PluginManager:
             self._reports[name].fail(plugdeps.STATUS_UNAVAILABLE, reason)
             reason_of[name] = _clip(reason)
             root.setdefault(name, reason_of[name])
+            self._stage_of(name, STAGE_DEPS, reason)
             crash.warn(f"plugin/{name} 依赖不可用，跳过加载：{reason}")
         # ---- 加载（拓扑序；每步都复核依赖是否真的就绪）----
         for name in order:
@@ -943,24 +1099,47 @@ class PluginManager:
                 self._reports[name].fail(plugdeps.STATUS_UNAVAILABLE, reason)
                 reason_of[name] = _clip(reason)
                 root.setdefault(name, root.get(dep, reason_of[name]))
+                self._stage_of(name, STAGE_DEPS, reason)
                 crash.warn(f"plugin/{name} 依赖不可用，跳过加载：{reason}")
                 continue
             path = found[name]
             try:
                 module = self._import(name, path)
-                self._all[name] = module
-                pages = self._setup(name, module, taken)
-                self._states[name] = "loaded"
-                self._order.append(name)
-                if pages:
-                    self.pages.extend(pages)
-                    self._loaded[name] = (module, pages)
             except Exception as e:  # noqa: BLE001
                 self._states[name] = "failed"
-                reason_of[name] = f"加载失败：{e!r}"
+                reason_of[name] = f"加载失败（导入）：{e!r}"
                 root.setdefault(name, _clip(reason_of[name]))
-                crash.warn(f"plugin/{name} 加载失败: {e!r}")
+                self._stage_of(name, STAGE_IMPORT, reason_of[name])
+                crash.warn(f"plugin/{name} 导入失败: {e!r}")
+                continue
+            self._all[name] = module
+            try:
+                pages = self._setup(name, module, taken)
+            except Exception as e:  # noqa: BLE001
+                self._states[name] = "failed"
+                reason_of[name] = f"加载失败（setup）：{e!r}"
+                root.setdefault(name, _clip(reason_of[name]))
+                self._stage_of(name, STAGE_SETUP, reason_of[name])
+                crash.warn(f"plugin/{name} setup 失败: {e!r}")
+                continue
+            self._states[name] = "loaded"
+            self._order.append(name)
+            if pages:
+                self.pages.extend(pages)
+                self._loaded[name] = (module, pages)
         return self.pages
+
+    def _stage_of(self, name: str, stage: str, text: str) -> None:
+        """记一条失败诊断（阶段 + 一句话摘要）。首条胜出，后到的只补摘要为空的情况。
+
+        阶段是管理器的事实，界面只按 `STAGE_LABELS` 翻译；不在这里写中文，
+        免得同一件事在日志与界面里两种措辞。
+        """
+        if not self._stages.get(name):
+            self._stages[name] = stage
+        flat = " ".join(str(text or "").split())
+        if flat and not self._errors.get(name):
+            self._errors[name] = _clip(flat, 240)
 
     def _unready_dep(self, deps) -> str | None:
         """返回第一个「状态不是 loaded」的依赖插件名；全都就绪（或没声明）时 None。
@@ -1038,6 +1217,7 @@ class PluginManager:
                 self._states[name] = "started"
             except Exception as e:  # noqa: BLE001
                 self._states[name] = "failed"
+                self._stage_of(name, STAGE_START, f"on_start 失败：{e!r}")
                 crash.warn(f"plugin/{name} on_start 失败: {e!r}")
 
     def stop_all(self) -> None:
@@ -1078,6 +1258,7 @@ class PluginManager:
                 try:
                     hook(facade)
                 except Exception as e:  # noqa: BLE001
+                    self._stage_of(name, STAGE_STOP, f"on_stop 失败：{e!r}")
                     crash.warn(f"plugin/{name} on_stop 失败: {e!r}")
             self._states[name] = "stopped"    # 抛过错也判 stopped：清理机会已给到
 
@@ -1100,23 +1281,50 @@ class PluginManager:
         P5 补充：`plugin.json` 只解析 JSON（不执行插件代码），因此未启用插件也能显示
         声明里的 `name` / `version` / 依赖模式与本次检查结论（`dependency_*` 几项）。
         没声明过元信息的插件，这几个字段是空串 / 空列表，不影响旧界面。
+
+        P6 补充：`stage` / `stage_label` / `error` / `manifest_problem` 四项给出「哪一步
+        出的问题」，界面据此显示诊断详情；`state` 仍是生命周期状态，两者不混为一谈
+        （依赖满足不等于运行成功）。元信息读坏时 `manifest_problem` 非空且 `state`
+        为空——那种插件根本没参与过加载，不属于生命周期状态机。
+
+        读的是发现快照（最近一次 `load_enabled()` / `rescan()`），不再每次扫盘。
         """
         out = []
         want = set(self.enabled())
-        for name, path in self.discover():
+        found = self.discovered()
+        for name, path in sorted(found.items()):
             module = self._all.get(name)
-            meta, _problem = plugdeps.read_manifest(name, path)
+            meta, problem = plugdeps.read_manifest(name, path)
             declared_title = meta.get("name") if isinstance(meta, dict) else None
             report = self._reports.get(name)
+            enabled = name in want
+            state = self._states.get(name, "")
+            stage = self._stages.get(name, "")
+            code, label = plugin_status(enabled=enabled, state=state, stage=stage,
+                                        manifest_problem=problem or "")
             info = {"name": name, "title": name, "description": "",
                     "builtin": path.parent == self.builtin_dir,
-                    "enabled": name in want, "loaded": name in self._facades,
-                    "state": self._states.get(name, ""),
+                    "enabled": enabled, "loaded": name in self._facades,
+                    "state": state,
+                    "status": code, "status_label": label,
                     "version": str(meta.get("version") or "") if isinstance(meta, dict) else "",
+                    "api_version": (meta.get("api_version")
+                                    if isinstance(meta, dict)
+                                    and isinstance(meta.get("api_version"), int)
+                                    and not isinstance(meta.get("api_version"), bool) else None),
                     "dependency_mode": (plugdeps.declared_mode(meta)
                                         if isinstance(meta, dict) else ""),
+                    "dependency_mode_supported": (report.mode_supported
+                                                  if report is not None
+                                                  else plugdeps.declared_mode(meta)
+                                                  in plugdeps.SUPPORTED_MODES),
                     "dependency_status": report.status if report is not None else "",
                     "dependency_reasons": list(report.reasons) if report is not None else [],
+                    "stage": stage,
+                    "stage_label": STAGE_LABELS.get(stage, ""),
+                    "error": self._errors.get(name, ""),
+                    "manifest_problem": problem or "",
+                    "kind": "dir" if path.is_dir() else "file",
                     "path": str(path)}
             if isinstance(declared_title, str) and declared_title:
                 info["title"] = declared_title
@@ -1126,4 +1334,4 @@ class PluginManager:
             elif isinstance(meta, dict) and isinstance(meta.get("description"), str):
                 info["description"] = meta["description"]
             out.append(info)
-        return sorted(out, key=lambda x: x["name"])
+        return out

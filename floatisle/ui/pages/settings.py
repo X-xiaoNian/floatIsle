@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -1574,28 +1575,37 @@ class SettingsPage(Page):
             Row("扫描间隔", self._num("agent.watch_interval_s", 30, 3600, apply=apply_watch),
                 "秒，下限 30；首轮只记基线，不会把历史会话全弹一遍"))
 
-        # ---- 插件（一阶段：重启生效，docs/plugins/phase1-implementation.md） ----
+        # ---- 插件（重启生效；P6 外部插件体验：放哪 / 什么状态 / 为什么没起来） ----
         # plugins.enabled 是列表不是布尔，所以这里用裸 Switch 逐项写，不走 _switch。
+        # 卡片结构固定（目录 + 重扫 + 动态列表 + 说明），只有中间那块随扫描重建，
+        # 这样重扫不必整页重建，也不会把搜索状态机的引用搅乱。
         def plugin_card():
             pm = getattr(self.ctx, "plugins", None)
-            note = Label("改动重启后生效。目录：floatisle/plugins/（内置）、data/plugins/（自写，"
-                         "目录不存在就忽略）", 10.5, level=3, wrap=True)
-            infos = pm.list_all() if pm is not None else []
-            if not infos:
-                return self._card("service", "插件", Label("没有发现任何插件", 10.5, level=3),
-                                  note)
+            self._plugin_mgr = pm
             rows = []
-            for info in infos:
-                sw = Switch(bool(info["enabled"]))
+            for d in (pm.plugin_dirs() if pm is not None else []):
+                btn = PillButton("打开", G.OPEN, height=24)
+                btn.clicked.connect(lambda _=False, p=d["path"]: self._open_dir(p))
+                tail = "" if d["exists"] else "（还没创建）"
+                rows.append(Row(d["label"], btn, f"{d['path']}{tail}"))
 
-                def on_toggled(on, name=info["name"]):
-                    pm.set_enabled(name, bool(on))
-                    self._applied(f"插件 {name} 已{'启用' if on else '停用'}（重启后生效）")
+            scan = PillButton("重新扫描", G.REFRESH, height=24)
+            scan.clicked.connect(self._rescan_plugins)
+            self._plugin_scan_note = Label("", 10.5, level=3)
+            rows.append(Row("", hbox(scan, self._plugin_scan_note, spacing=8)))
+            self._plugin_box = QtWidgets.QWidget()
+            self._plugin_list = vbox(spacing=2)
+            self._plugin_box.setLayout(self._plugin_list)
+            rows.append(self._plugin_box)
 
-                sw.toggled.connect(on_toggled)
-                desc = info["description"] or ("内置插件" if info["builtin"] else "自写插件")
-                rows.append(Row(f"{info['title']}（{info['name']}）", sw, desc))
-            return self._card("service", "插件", *rows, note)
+            card = self._card(
+                "service", "插件", *rows,
+                Label("开关只写 config.json，不会热加载：任何加载 / 卸载都要重启浮屿。"
+                      "状态是上一次启动的真实结果，「已启用 · 待重启生效」表示开关已打开、"
+                      "还没尝试加载。把插件（.py 文件或带 __init__.py 的目录）丢进上面的目录，"
+                      "点「重新扫描」只会重新读目录，不会执行插件代码。", 10.5, level=3, wrap=True))
+            self._fill_plugins()
+            return card
 
         return [("trans", tr), ("service", w), ("mail", mail), ("feishu", feishu),
                 ("service", agent_card), ("service", plugin_card())]
@@ -1734,6 +1744,145 @@ class SettingsPage(Page):
             _os.startfile(str(target))  # noqa: S606
         except OSError as e:
             self.state.setText(str(e))
+
+    # ---------------------------------------------------------------- 插件
+    def _open_dir(self, path: str):
+        """打开插件目录；不存在就先建出来（`data/plugins` 首次使用是空的）。"""
+        target = Path(path)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(target))  # noqa: S606
+        except OSError as e:
+            self.state.setText(f"{target} 打不开：{e}")
+            return
+        if not target.is_dir():
+            return
+        self._fill_plugins()          # 目录建出来后「（还没创建）」这句要跟着消失
+
+    def _rescan_plugins(self):
+        """只重读目录：不加载、不卸载、不 import 新插件（施工单 P6 §7）。"""
+        pm = self._plugin_mgr
+        if pm is None:
+            return
+        try:
+            infos = pm.rescan()
+        except OSError as e:
+            self._plugin_scan_note.setText(f"扫描失败：{e}")
+            return
+        self._fill_plugins(infos)
+        self._plugin_scan_note.setText(f"已重新扫描：发现 {len(infos)} 个插件（未加载）")
+        self._applied("插件目录已重新扫描（只更新列表，不加载插件）")
+
+    def _plugin_detail(self, name: str):
+        """把单个插件的完整诊断写进本次崩溃日志，列表里只留一句话。"""
+        from ...core import crash as _crash
+        pm = self._plugin_mgr
+        infos = pm.list_all() if pm is not None else []
+        info = next((i for i in infos if i["name"] == name), None)
+        if info is None:
+            return
+        report = (pm.reports() if pm is not None else {}).get(name) or {}
+        lines = [f"插件 {name} 诊断（设置页按钮）",
+                 f"状态：{info['status']} / {info['status_label']}",
+                 f"阶段：{info['stage'] or '-'} / {info['stage_label'] or '-'}",
+                 f"路径：{info['path']}",
+                 f"启用：{info['enabled']}  已加载：{info['loaded']}",
+                 f"版本：{info['version'] or '-'}  依赖模式：{info['dependency_mode'] or '-'}",
+                 f"元信息问题：{info['manifest_problem'] or '-'}",
+                 f"错误摘要：{info['error'] or '-'}"]
+        for r in info["dependency_reasons"]:
+            lines.append(f"依赖原因：{r}")
+        for c in report.get("checks") or []:
+            lines.append(f"检查项 {c.get('kind')}/{c.get('name')}："
+                         f"{c.get('status')} {c.get('detail')}")
+        _crash.note("\n".join(lines))
+        self._sync_crash_note()
+        self._applied(f"{name} 的诊断已写进崩溃日志（上面「崩溃记录」可打开目录）")
+
+    def _fill_plugins(self, infos: list | None = None):
+        """重建插件列表块（卡片本身不动，重扫不必整页重来）。"""
+        pm = self._plugin_mgr
+        while self._plugin_list.count():
+            it = self._plugin_list.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        if pm is None:
+            self._plugin_list.addWidget(Label("插件管理器未就绪", 10.5, level=2))
+            return
+        if infos is None:
+            infos = pm.list_all()
+        if not infos:
+            self._plugin_list.addWidget(
+                Label("没有发现任何插件。把 .py 文件或带 __init__.py 的目录放进上面两个目录，"
+                      "然后点「重新扫描」。", 10.5, level=2, wrap=True))
+        for info in infos:
+            self._plugin_list.addWidget(self._plugin_row(info))
+        skipped = pm.skipped()
+        if skipped:
+            self._plugin_list.addWidget(
+                Label("目录里被忽略的条目（不会当成插件加载）", 11, W.DemiBold, level=2))
+            for s in skipped:
+                self._plugin_list.addWidget(self._skipped_row(s))
+
+    def _plugin_row(self, info: dict) -> "Row":
+        """一行一个插件：标题 + 状态说明 + 需要的按钮 + 开关。
+
+        说明传的是 `Label` 控件而不是字符串：`Row` 对字符串说明一律套 `level=3`，
+        而八套色板实测 `text3` 对卡片底最差只有 1.70（ink）/ 1.82（dark）对比度——
+        状态词是用户来这里唯一要看的东西，不能是最淡的一档。控件走 `level=2`
+        （同一实测最差 2.12），同时手动补 `note_text` 让跨组搜索仍能搜到插件名。
+        """
+        name = info["name"]
+        sw = Switch(bool(info["enabled"]))
+
+        def on_toggled(on, _name=name):
+            pm = self._plugin_mgr
+            if pm is not None:
+                pm.set_enabled(_name, bool(on))
+            self._applied(f"插件 {_name} 已{'启用' if on else '停用'}（重启后生效）")
+
+        sw.toggled.connect(on_toggled)
+        text = self._plugin_status_text(info)
+        title = f"{info['title']}（{name}）" if info["title"] != name else name
+        if info["status"] in ("failed", "blocked_deps", "blocked_meta"):
+            # 只有真出问题的插件才给「详情」——写进崩溃日志，列表里不堆多行堆栈。
+            btn = PillButton("详情", height=22)
+            btn.clicked.connect(lambda _=False, n=name: self._plugin_detail(n))
+            control = QtWidgets.QWidget()
+            control.setLayout(hbox(btn, sw, spacing=6))
+        else:
+            control = sw
+        line = Label(text, 10.5, level=2, wrap=True)
+        line.setToolTip(f"{info['status']}｜{info['path']}")
+        row = Row(title, control, line)
+        row.note_text = text          # 搜索用：Row 只在 note 是字符串时才填
+        return row
+
+    def _plugin_status_text(self, info: dict) -> str:
+        """状态一句话：状态词 + 为什么会这样 + 版本 / 依赖模式 / 来源。"""
+        bits = [info["status_label"]]
+        if info["error"]:
+            bits.append(info["error"])
+        elif info["manifest_problem"]:
+            bits.append(info["manifest_problem"])
+        elif info["dependency_reasons"]:
+            bits.append("；".join(info["dependency_reasons"]))
+        meta = []
+        if info["version"]:
+            meta.append(f"v{info['version']}")
+        if info["dependency_mode"]:
+            mode = info["dependency_mode"]
+            meta.append(mode if info["dependency_mode_supported"]
+                        else f"{mode}（本版本不支持）")
+        meta.append("内置" if info["builtin"] else "自写")
+        bits.append(" · ".join(meta))
+        return "｜".join(bits)
+
+    def _skipped_row(self, entry: dict) -> "Row":
+        tag = Label("已忽略", 10.5, level=2)
+        return Row(entry["name"], tag, f"{entry['reason']}｜{entry['path']}")
 
     def _autostart_switch(self, enabled_fn, set_fn) -> Switch:
         """config 是唯一事实来源：开关读 cfg，点一下写 cfg + 注册表，失败就回弹。"""
