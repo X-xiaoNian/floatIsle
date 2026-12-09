@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**87 个 .py、约 34 317 行**。
+规模基线（统计方法见 8.2）：**87 个 .py、约 34 402 行**。
 
-按包：`ui/` 16 262（25 = 顶层 16 + `pages/` 9） · `services/` 9 703（23 = 顶层 18 + `agent/` 5，agent 子包 1 608） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 452（10 = 顶层 7 + `life/` 3） · 根 `app.py` + `__init__.py` 1 027（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 16 262（25 = 顶层 16 + `pages/` 9） · `services/` 9 703（23 = 顶层 18 + `agent/` 5，agent 子包 1 608） · `live/` 1 880（11） · `snip/` 2 148（9） · `core/` 2 528（10 = 顶层 7 + `life/` 3） · 根 `app.py` + `__init__.py` 1 027（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                34 个 unittest 文件，796 个用例
+├─ tests\                34 个 unittest 文件，806 个用例
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
@@ -322,7 +322,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**796 个用例全过**（`test_life_host` 109 / `test_agent_page` 77 / `test_agent_providers` 94 / `test_custom_theme` 49 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_life_leads` 18 / `test_config` 16 / `test_mail_accounts` 16 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_petface` 14 / `test_settings_page` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_resilience` 11 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 36 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_desktop` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 40 秒。
+当前基线：**806 个用例全过**（`test_life_host` 109 / `test_agent_page` 77 / `test_agent_providers` 94 / `test_custom_theme` 49 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_life_leads` 18 / `test_config` 16 / `test_mail_accounts` 16 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_petface` 14 / `test_settings_page` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_resilience` 11 / `test_longshot` 10 / `test_rest` 10 / `test_plugins` 46 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_desktop` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 40 秒。
 
 测试五条纪律：
 

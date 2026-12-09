@@ -17,9 +17,7 @@ core 红线（AGENTS.md §2）：本模块只依赖标准库与 `cfg`，**不 im
   的搜索路径**（目录型靠 submodule_search_locations 支持相对导入）；
 - 同名冲突外部让位内置；
 - import / setup 逐插件 try，失败记 crash.warn 跳过，不拖累启动与别的插件；
-- 页面 key 与原生页面或其它插件重复：只丢该页，插件不连坐（错误隔离到页粒度）；
-- 模块级 `shutdown(ctx)` 不调用（重启生效用不上），`_loaded` 表记录哪些插件
-  有它，给后续生命周期阶段留口。
+- 页面 key 与原生页面或其它插件重复：只丢该页，插件不连坐（错误隔离到页粒度）。
 
 P1（施工单-P1-上下文接口.md）：`setup` 收到的不再是裸宿主 ctx，而是每插件一个的
 `PluginContext` 门面——`plugin_id` / `api_version` 只读身份 + `ctx.log` 日志入口
@@ -30,6 +28,12 @@ P2（施工单-P2-插件独立配置.md）：门面新增 `ctx.config`（`Plugin
 plugin_id 严格隔离的配置读写，单文件落 `data/plugins_config.json`（与主配置
 物理隔离；惰性加载零 IO、原子写、损坏抢救，全部对齐主配置机制）；键值限
 JSON 兼容类型，插件无任何途径跨命名空间或写入主程序配置。
+
+P3（施工单-P3-生命周期管理.md）：可选模块级钩子 `on_start(ctx)` / `on_stop(ctx)`。
+`start_all()` 由 app.py 在「island 已显示 + 服务已 start」后调用；`stop_all()` 由
+shutdown() 最先调用，幂等且按加载逆序清理。状态簿记见 `states()`；`_loaded` 表
+只是 `(module, pages)` 的存量记录，生命周期以 `_states` / `_order` / `_facades`
+为准。
 """
 from __future__ import annotations
 
@@ -374,7 +378,12 @@ class PluginManager:
         self.config_store = PluginConfigStore(config_path)   # 惰性：不碰配置就零 IO
         self.pages: list = []                 # load_enabled 收集到的页面
         self._all: dict[str, object] = {}     # name -> module（仅已启用过的）
-        self._loaded: dict[str, tuple] = {}   # name -> (module, pages)，留给二阶段
+        self._loaded: dict[str, tuple] = {}   # name -> (module, pages)，存量记录（list_all 兼容）
+        # ---- P3 生命周期簿记（真实状态，非 UI 文案）----
+        self._states: dict[str, str] = {}     # name -> disabled/loaded/started/failed/stopping/stopped
+        self._order: list[str] = []           # 到达 loaded 的插件，按加载顺序（退出逆序用它）
+        self._facades: dict[str, PluginContext] = {}   # name -> setup 成功后发给它的门面
+        self._stopped = False                 # stop_all 已执行过：退出幂等闸
 
     # ------------------------------------------------------------ 发现
     def discover(self) -> list[tuple[str, Path]]:
@@ -429,18 +438,27 @@ class PluginManager:
         want = set(self.enabled())
         if not want:
             return self.pages                 # 空配置：连目录都不扫，零开销
+        # 重新加载 = 生命周期重来一遍（正常只在启动时调用一次）
+        self._states.clear()
+        self._order.clear()
+        self._facades.clear()
+        self._stopped = False
         taken = set(existing)                 # 跨插件累积：先加载的插件占住的 key，后来的让位
         for name, path in self.discover():
             if name not in want:
+                self._states[name] = "disabled"
                 continue                      # 未启用：不 import（设计稿原则 2）
             try:
                 module = self._import(name, path)
                 self._all[name] = module
                 pages = self._setup(name, module, taken)
+                self._states[name] = "loaded"
+                self._order.append(name)
                 if pages:
                     self.pages.extend(pages)
                     self._loaded[name] = (module, pages)
             except Exception as e:  # noqa: BLE001
+                self._states[name] = "failed"
                 crash.warn(f"plugin/{name} 加载失败: {e!r}")
         return self.pages
 
@@ -463,12 +481,13 @@ class PluginManager:
         """校验并收集该插件的页面；`taken` 是共享的可变集合，接受的 key 写回去。
 
         传给 setup 的是每插件一个的 PluginContext 门面（P1，含 P2 的独立配置
-        视图），不是裸宿主 ctx。
+        视图），不是裸宿主 ctx；门面存进 `_facades` 供生命周期钩子复用。
         """
         setup = getattr(module, "setup", None)
         if not callable(setup):
             raise RuntimeError("插件没有可调用的 setup(ctx)")
-        pages = setup(PluginContext(self.ctx, name, self.config_store))
+        facade = PluginContext(self.ctx, name, self.config_store)
+        pages = setup(facade)
         if pages is None:
             pages = []
         out: list = []
@@ -482,7 +501,63 @@ class PluginManager:
                 continue
             taken.add(p.key)
             out.append(p)
+        self._facades[name] = facade          # setup 成功：生命周期后续用它
         return out
+
+    # ------------------------------------------------------------ 生命周期（P3）
+    def start_all(self) -> None:
+        """主程序就绪后调用（app.py：island.show + 服务 start 之后）。
+
+        只对到达 loaded 的插件按**加载顺序**逐个调用可选 `on_start(ctx)`——
+        收到与 setup 相同的门面。没有钩子视作 started（它已就绪运行）；钩子
+        抛错标记 failed（页面保留），不牵连其他插件（施工单 P3 §3）。
+        """
+        for name in list(self._order):
+            if self._states.get(name) != "loaded":
+                continue                      # failed / 已 stopped：跳过
+            module = self._all.get(name)
+            hook = getattr(module, "on_start", None) if module is not None else None
+            if not callable(hook):
+                self._states[name] = "started"
+                continue
+            try:
+                hook(self._facades[name])
+                self._states[name] = "started"
+            except Exception as e:  # noqa: BLE001
+                self._states[name] = "failed"
+                crash.warn(f"plugin/{name} on_start 失败: {e!r}")
+
+    def stop_all(self) -> None:
+        """退出收尾（app.py shutdown 最先调用）。
+
+        幂等：重复触发（多重退出路径 / aboutToQuit 二次进入）直接返回，有效
+        清理只做一次。对 setup 成功的插件按**加载逆序**逐个调用可选
+        `on_stop(ctx)`——包括 on_start 失败的插件：setup 期创建的页面与资源
+        不因启动失败而免于清理（语义在文档与测试固定，施工单 P3 §3/§4）。
+        单个钩子抛错记诊断继续，不阻止其他插件；不设看门狗——契约同原生
+        服务（stop 必须快速返回，AGENTS §5.1），Python 无法终止线程，强行
+        超时只会把钩子挪出 Qt 主线程。
+        """
+        if self._stopped:
+            return
+        self._stopped = True
+        for name in reversed(list(self._order)):
+            facade = self._facades.get(name)
+            if facade is None:
+                continue                      # 没到过 loaded：不在清理范围
+            self._states[name] = "stopping"
+            module = self._all.get(name)
+            hook = getattr(module, "on_stop", None) if module is not None else None
+            if callable(hook):
+                try:
+                    hook(facade)
+                except Exception as e:  # noqa: BLE001
+                    crash.warn(f"plugin/{name} on_stop 失败: {e!r}")
+            self._states[name] = "stopped"    # 抛过错也判 stopped：清理机会已给到
+
+    def states(self) -> dict[str, str]:
+        """生命周期状态快照（副本；调用方改动不影响簿记）。"""
+        return dict(self._states)
 
     # ------------------------------------------------------------ 出参
     def list_all(self) -> list[dict]:
@@ -493,7 +568,8 @@ class PluginManager:
             module = self._all.get(name)
             info = {"name": name, "title": name, "description": "",
                     "builtin": path.parent == self.builtin_dir,
-                    "enabled": name in want, "loaded": name in self._loaded,
+                    "enabled": name in want, "loaded": name in self._facades,
+                    "state": self._states.get(name, ""),
                     "path": str(path)}
             if module is not None:
                 info["title"] = str(getattr(module, "title", "") or name)

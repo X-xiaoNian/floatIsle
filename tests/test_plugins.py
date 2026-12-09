@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from copy import deepcopy
 from pathlib import Path
@@ -163,11 +164,77 @@ def setup(ctx):
     return []
 '''
 
+HOOKED = '''
+def setup(ctx):
+    ctx.hook_log.append("setup:" + ctx.plugin_id)
+    return []
+
+
+def on_start(ctx):
+    ctx.hook_log.append("start:" + ctx.plugin_id)
+
+
+def on_stop(ctx):
+    ctx.hook_log.append("stop:" + ctx.plugin_id)
+'''
+
+BADSTART = '''
+def setup(ctx):
+    ctx.hook_log.append("setup:" + ctx.plugin_id)
+    return []
+
+
+def on_start(ctx):
+    ctx.hook_log.append("start:" + ctx.plugin_id)
+    raise RuntimeError("start 炸了")
+
+
+def on_stop(ctx):
+    ctx.hook_log.append("stop:" + ctx.plugin_id)
+'''
+
+BADSTOP = '''
+def setup(ctx):
+    ctx.hook_log.append("setup:" + ctx.plugin_id)
+    return []
+
+
+def on_stop(ctx):
+    ctx.hook_log.append("stop:" + ctx.plugin_id)
+    raise RuntimeError("stop 炸了")
+'''
+
+SETUP_FAIL_HOOKS = '''
+def setup(ctx):
+    raise RuntimeError("setup 炸了")
+
+
+def on_start(ctx):
+    ctx.hook_log.append("start:" + ctx.plugin_id)
+
+
+def on_stop(ctx):
+    ctx.hook_log.append("stop:" + ctx.plugin_id)
+'''
+
+SLOWSTOP = '''
+import time
+
+
+def setup(ctx):
+    return []
+
+
+def on_stop(ctx):
+    time.sleep(0.05)
+'''
+
 
 class Ctx:
     def __init__(self):
         self.seen = []                       # 撞 P1 正式 API 的 log 改名避让
         self.host_marker = "host-ok"
+        self.hook_log = []                   # P3 钩子经写透传记录时序
 
 
 class PluginTests(unittest.TestCase):
@@ -647,6 +714,171 @@ class PluginConfigTests(unittest.TestCase):
         with self.assertRaises(AttributeError):
             delattr(pc, "config")
         self.assertEqual(pc.config._pid, "hello")
+
+
+class PluginLifecycleTests(unittest.TestCase):
+    """P3 生命周期（施工单-P3 §7 的 11 项）。钩子经宿主写透传把时序记进
+    ctx.hook_log，状态断言用 mgr.states()（真实簿记，非 UI 文案）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for o in (patch.dict(cfg.data, plugins={}), patch.object(cfg, "save")):
+            o.start()
+            self.addCleanup(o.stop)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.builtin = Path(self._tmp.name) / "builtin"
+        self.builtin.mkdir()
+        self.ctx = Ctx()
+
+    def mgr(self) -> PluginManager:
+        return PluginManager(self.ctx, builtin_dir=self.builtin,
+                             external_dir=Path(self._tmp.name) / "data_plugins")
+
+    def _put(self, name: str, src: str):
+        self.builtin.mkdir(parents=True, exist_ok=True)
+        (self.builtin / f"{name}.py").write_text(src, encoding="utf-8")
+
+    # ---- 1 + 4：setup 后按约定时机 on_start；on_stop 按加载逆序
+    def test_lifecycle_order(self):
+        self._put("a", HOOKED)
+        self._put("b", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["a", "b"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        self.assertEqual(self.ctx.hook_log, ["setup:a", "setup:b"])
+        m.start_all()
+        self.assertEqual(self.ctx.hook_log[-2:], ["start:a", "start:b"])
+        m.stop_all()
+        self.assertEqual(self.ctx.hook_log[-2:], ["stop:b", "stop:a"])   # 逆序清理
+        self.assertEqual(m.states(), {"a": "stopped", "b": "stopped"})
+
+    # ---- 2：无钩子的旧插件照常工作
+    def test_legacy_plugin_without_hooks(self):
+        self._put("hello", GOOD)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        m = self.mgr()
+        pages = m.load_enabled({"home"})
+        self.assertEqual([p.key for p in pages], ["hello", "hello2"])
+        m.start_all()
+        m.stop_all()                                   # 无钩子：两次调用都无异常
+        self.assertEqual(m.states(), {"hello": "stopped"})
+        self.assertEqual(self.ctx.seen, ["setup:hello"])   # setup 照常跑（GOOD 记 seen）
+        self.assertEqual(self.ctx.hook_log, [])            # 没有任何钩子日志
+
+    # ---- 3：on_start 抛错不牵连其他插件
+    def test_on_start_failure_isolated(self):
+        self._put("a", BADSTART)
+        self._put("b", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["a", "b"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()                                  # a 的 on_start 抛错被吞
+        self.assertEqual(m.states()["a"], "failed")
+        self.assertEqual(m.states()["b"], "started")
+        self.assertIn("start:b", self.ctx.hook_log)    # b 照常启动
+
+    # ---- 4b（§3 语义固定）：on_start 失败的插件退出时照样拿到 on_stop
+    def test_on_start_failed_still_gets_on_stop(self):
+        self._put("a", BADSTART)
+        cfg.data["plugins"] = {"enabled": ["a"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        self.assertEqual(m.states()["a"], "failed")
+        m.stop_all()
+        self.assertIn("stop:a", self.ctx.hook_log)     # setup 期资源也要清理
+        self.assertEqual(m.states()["a"], "stopped")
+
+    # ---- 5：on_stop 抛错不阻止其他插件清理
+    def test_on_stop_failure_isolated(self):
+        self._put("a", BADSTOP)
+        self._put("b", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["a", "b"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        m.stop_all()                                   # a 的 on_stop 抛错被吞
+        self.assertIn("stop:b", self.ctx.hook_log)     # b 清理到位
+        self.assertIn("stop:a", self.ctx.hook_log)     # a 也拿到了清理机会
+        self.assertEqual(m.states(), {"a": "stopped", "b": "stopped"})
+
+    # ---- 6 + 9：重复触发退出只做一次有效清理
+    def test_stop_idempotent_single_effective_pass(self):
+        self._put("a", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["a"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        m.stop_all()
+        stops = [l for l in self.ctx.hook_log if l.startswith("stop:")]
+        self.assertEqual(stops, ["stop:a"])
+        m.stop_all()                                   # 二次触发：直接返回
+        m.start_all()                                  # 退出后再启动：无钩子再跑
+        stops = [l for l in self.ctx.hook_log if l.startswith("stop:")]
+        starts = [l for l in self.ctx.hook_log if l.startswith("start:")]
+        self.assertEqual(stops, ["stop:a"])            # 仍然只有一次
+        self.assertEqual(starts, ["start:a"])
+
+    # ---- 7：setup 失败的插件不进启动钩子、也不进清理
+    def test_setup_failed_never_enters_lifecycle(self):
+        self._put("a", SETUP_FAIL_HOOKS)
+        self._put("b", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["a", "b"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        self.assertEqual(m.states()["a"], "failed")
+        m.start_all()
+        self.assertNotIn("start:a", self.ctx.hook_log)
+        self.assertIn("start:b", self.ctx.hook_log)
+        m.stop_all()
+        self.assertNotIn("stop:a", self.ctx.hook_log)  # 没到过 loaded：不在清理范围
+        self.assertIn("stop:b", self.ctx.hook_log)
+
+    # ---- 8：未启用插件没有生命周期调用
+    def test_disabled_plugin_no_lifecycle(self):
+        self._put("quiet", HOOKED)
+        self._put("hello", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["hello"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        m.stop_all()
+        self.assertNotIn(":quiet", "".join(self.ctx.hook_log))
+        self.assertEqual(m.states()["quiet"], "disabled")
+
+    # ---- 10：清理有界——多个慢钩子全部执行完、总耗时有宽松上界
+    def test_stop_completes_bounded(self):
+        self._put("a", SLOWSTOP)
+        self._put("b", SLOWSTOP)
+        cfg.data["plugins"] = {"enabled": ["a", "b"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        t0 = time.monotonic()
+        m.stop_all()
+        elapsed = time.monotonic() - t0
+        self.assertEqual(m.states(), {"a": "stopped", "b": "stopped"})
+        self.assertLess(elapsed, 5.0)                  # 0.1s 实际工作 vs 5s 宽松上界
+
+    # ---- 簿记卫生：states() 是副本；list_all 的 loaded / state 字段与真实一致
+    def test_states_snapshot_and_list_all_fields(self):
+        self._put("a", HOOKED)
+        self._put("quiet", HOOKED)
+        cfg.data["plugins"] = {"enabled": ["a"]}
+        m = self.mgr()
+        m.load_enabled({"home"})
+        m.start_all()
+        snap = m.states()
+        snap["a"] = "tampered"
+        self.assertEqual(m.states()["a"], "started")   # 快照改动不回写
+        info = {x["name"]: x for x in m.list_all()}
+        self.assertTrue(info["a"]["loaded"] and info["a"]["state"] == "started")
+        self.assertFalse(info["quiet"]["loaded"])
+        self.assertEqual(info["quiet"]["state"], "disabled")
 
 
 if __name__ == "__main__":

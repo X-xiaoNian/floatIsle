@@ -950,10 +950,19 @@ def main():
     if island.living is not None:
         island.living.set_own_hwnd(int(island.winId()))
         sync_debug()
+    # 插件生命周期（P3）：主程序就绪（island 已显示、服务已 start）后再启动插件自身工作
+    try:
+        ctx.plugins.start_all()
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
 
     def shutdown():
         from .core import crash
         crash.note("收到退出请求，开始收尾")
+        try:
+            ctx.plugins.stop_all()            # P3：最先清理插件（幂等，加载逆序）
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"插件退出钩子失败：{e}")
         try:
             ctx.rest.stop()
         except Exception as e:  # noqa: BLE001
