@@ -126,7 +126,22 @@ class Switch(QtWidgets.QWidget, Themed):
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         t = clamp(self.knob.x, 0.0, 1.0)
-        off, on = theme.track(), theme.on_color()
+        # 关态轨道不用 track()：八套色板里它只有 ~13% alpha，与卡片混完后对比只有
+        # 1.31~1.53——关着的开关整个隐形（2026-12-10 用户在 sky 下找不到插件开关实测）。
+        # 这里把 text3 预合成到「卡片 + 典型玻璃」上画成不透明色：深浅色板实测轨道
+        # 对卡底 3.3~4.5、白滑块对新轨道 1.5~4.5，且渲染结果确定，回归测试可直接采样。
+        glass = QtGui.QColor(60, 64, 71) if theme.dark else QtGui.QColor(246, 249, 252)
+        base = theme.card()
+        a = base.alphaF()
+        base = QtGui.QColor(round(base.red() * a + glass.red() * (1 - a)),
+                            round(base.green() * a + glass.green() * (1 - a)),
+                            round(base.blue() * a + glass.blue() * (1 - a)))
+        t3 = theme.text3()
+        a = t3.alphaF()
+        off = QtGui.QColor(round(t3.red() * a + base.red() * (1 - a)),
+                           round(t3.green() * a + base.green() * (1 - a)),
+                           round(t3.blue() * a + base.blue() * (1 - a)))
+        on = theme.on_color()
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QtGui.QColor(round(off.red() + (on.red() - off.red()) * t),
                                 round(off.green() + (on.green() - off.green()) * t),
@@ -135,6 +150,8 @@ class Switch(QtWidgets.QWidget, Themed):
         p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
         d = r.height() - 6
         x = r.x() + 3 + (r.width() - 6 - d) * t
+        # 滑块描一圈深色边：深色板轨道是 text3 画出来的浅灰，白滑块靠这圈轮廓站得住
+        p.setPen(QtGui.QPen(QtGui.QColor(0, 0, 0, 80), 1.0))
         p.setBrush(QtGui.QColor(255, 255, 255, 242))
         p.drawEllipse(QtCore.QRectF(x, r.y() + 3, d, d))
 
@@ -1803,7 +1820,8 @@ class SettingsPage(Page):
 
     def _fill_plugins(self, infos: list | None = None):
         """重建插件列表块（卡片本身不动，重扫不必整页重来）。"""
-        pm = self._plugin_mgr
+        # 建卡可能早于 ctx.plugins 就绪（页面构造顺序兜底）：填补时再取一次
+        pm = self._plugin_mgr = getattr(self.ctx, "plugins", None) or self._plugin_mgr
         while self._plugin_list.count():
             it = self._plugin_list.takeAt(0)
             w = it.widget()
@@ -1927,3 +1945,4 @@ class SettingsPage(Page):
         """每次打开设置页都对齐一次：右键菜单也能改主题，那边改完这里得跟上。"""
         super().on_show()
         self._sync_custom_box()
+        self._fill_plugins()          # 插件加载状态以打开时的真实进程状态为准

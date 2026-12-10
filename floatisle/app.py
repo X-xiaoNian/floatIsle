@@ -305,6 +305,13 @@ def main():
     ctx.windows.notice.connect(lambda t: ctx.island and ctx.island.activity({"glyph": _G().MESSAGE, "title": t}, 5.0))
     ctx.island = None
 
+    # 插件管理器必须先于页面构造：SettingsPage.__init__ 建插件卡时就要读
+    # ctx.plugins，此前「先页面后管理器」的顺序让卡片永远显示「插件管理器未就绪」、
+    # 开关根本出不来（2026-12-10 用户实测）。load_enabled 仍留在 pages 之后：
+    # existing_keys 要拿全部内建页的 key 才能挡住撞车。
+    from .core.plugin import PluginManager
+    ctx.plugins = PluginManager(ctx)
+
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
              PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx),
              SettingsPage(ctx)]
@@ -312,8 +319,6 @@ def main():
     # 插件一阶段（docs/plugins/phase1-implementation.md）：在 Island 构造前拼进
     # pages，导航栏 / hidden_pages 过滤 / 右键菜单全部自动。此时服务已全部就绪，
     # 插件页的 setup(ctx) 拿得到全套；坏插件在管理器里逐个隔离。
-    from .core.plugin import PluginManager
-    ctx.plugins = PluginManager(ctx)
     pages = pages + ctx.plugins.load_enabled(existing_keys={p.key for p in pages})
     ctx.pages = {p.key: p for p in pages}
     P = ctx.pages

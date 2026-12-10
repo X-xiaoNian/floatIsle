@@ -19,7 +19,8 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from floatisle.core.config import cfg  # noqa: E402
-from floatisle.ui.pages.settings import GROUPS, Row, SettingsPage  # noqa: E402
+from floatisle.ui.pages.settings import GROUPS, Row, SettingsPage, Switch  # noqa: E402
+from floatisle.ui.theme import PALETTES, theme  # noqa: E402
 from floatisle.ui.widgets import Label, ScrollArea  # noqa: E402
 
 
@@ -246,6 +247,81 @@ class LabelCtorTests(unittest.TestCase):
         self.assertEqual(lbl.text(), "123")
         lbl2 = Label(0, 10)                              # falsy 兜成空串
         self.assertEqual(lbl2.text(), "")
+
+
+def _over(fg: QtGui.QColor, bg: QtGui.QColor) -> QtGui.QColor:
+    """fg 按 alpha 合成到 bg 上，返回不透明结果色。"""
+    a = fg.alphaF()
+    return QtGui.QColor(round(fg.red() * a + bg.red() * (1 - a)),
+                        round(fg.green() * a + bg.green() * (1 - a)),
+                        round(fg.blue() * a + bg.blue() * (1 - a)))
+
+
+def _ratio(a: QtGui.QColor, b: QtGui.QColor) -> float:
+    """WCAG 对比度。"""
+    def lum(c: QtGui.QColor) -> float:
+        def ch(v: float) -> float:
+            v /= 255.0
+            return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+        return 0.2126 * ch(c.red()) + 0.7152 * ch(c.green()) + 0.0722 * ch(c.blue())
+    la, lb = lum(a), lum(b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+class SwitchOffVisibilityTests(unittest.TestCase):
+    """关态开关必须看得见（2026-12-10 插件卡实测回归）。
+
+    旧实现关态轨道用 track()，八套色板里只有 ~13% alpha，与卡片混完后对比
+    1.31~1.53——用户在 sky 下找不到插件开关。钉住：渲染真 Switch、把像素合成到
+    「卡片 + 玻璃」底上（深色板配深玻璃、浅色板配浅玻璃，贴近真实使用面），
+    八套色板轨道对比 ≥2.0、白滑块对轨道 ≥1.5（深色板轨道是浅灰，另有深色描边补轮廓）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self._mode = theme.pal_name
+
+    def tearDown(self):
+        theme.set_mode(self._mode)
+
+    def _sample_avg(self, img: QtGui.QImage, xs, ys) -> QtGui.QColor:
+        rs = gs = bs = n = 0
+        for y in ys:
+            for x in xs:
+                c = img.pixelColor(x, y)
+                if c.alpha() > 0:
+                    rs += c.red()
+                    gs += c.green()
+                    bs += c.blue()
+                    n += 1
+        self.assertGreaterEqual(n, 12, "轨道采样点不足（圆角内透明区太多）")
+        return QtGui.QColor(round(rs / n), round(gs / n), round(bs / n))
+
+    def test_off_switch_track_visible_in_every_palette(self):
+        sw = Switch(False)
+        sw.resize(44, 24)
+        worst_track, worst_knob = {}, {}
+        for name in PALETTES:
+            theme.set_mode(name)
+            sw.update()
+            QtWidgets.QApplication.processEvents()
+            img = sw.grab().toImage()
+            glass = QtGui.QColor("#343840") if theme.dark else QtGui.QColor("#f0f3f6")
+            bg = _over(theme.card(), glass)                # 卡片合成到玻璃上
+            track = _over(self._sample_avg(img, range(27, 41), (10, 12, 14)), bg)
+            knob = _over(img.pixelColor(13, 12), track)    # 关态滑块停在左端
+            worst_track[name] = _ratio(track, bg)
+            worst_knob[name] = _ratio(knob, track)
+            self.assertGreaterEqual(worst_track[name], 2.0,
+                                    f"{name} 关态轨道对卡底只有 {worst_track[name]:.2f}")
+            self.assertGreaterEqual(worst_knob[name], 1.5,
+                                    f"{name} 白滑块对轨道只有 {worst_knob[name]:.2f}")
+        self.assertGreaterEqual(min(worst_track.values()), 2.0)
+        self.assertGreaterEqual(min(worst_knob.values()), 1.5)
 
 
 if __name__ == "__main__":
