@@ -307,10 +307,25 @@ class GlowTests(unittest.TestCase):
         self.addCleanup(T.theme.set_mode, self._mode)
         T.theme.set_mode("sky")
         self.assertEqual((T.theme.glow().red(), T.theme.glow().green(), T.theme.glow().blue()),
-                         (50, 171, 253))
+                         (156, 202, 235))
         T.theme.set_mode("rouge")
         self.assertEqual((T.theme.glow().red(), T.theme.glow().green(), T.theme.glow().blue()),
-                         (255, 124, 162))
+                         (240, 191, 209))
+
+    def test_glow_is_high_key_light_not_accent_raw(self):
+        """呼吸灯是「光」不是色块（2026-12-10 调色）：除 dark 保持纯白外，
+        内置色板的 glow 必须是高明度（L≥72%）、中低饱和（S≤70%）的白掺色相——
+        旧值直接搬 accent 原色，在 tint 玻璃上像颜料，呼吸起伏时更明显。"""
+        from PySide6 import QtGui
+        for name, pal in T.PALETTES.items():
+            if name == "dark":
+                self.assertEqual(tuple(pal["glow"]), (255, 255, 255))
+                continue
+            c = QtGui.QColor(*pal["glow"])
+            h, s, v, _ = c.getHslF()
+            self.assertGreaterEqual(v, 0.72, f"{name}: 明度 {v:.2f} 太低，会变回颜料色块")
+            self.assertLessEqual(s, 0.70, f"{name}: 饱和度 {s:.2f} 太高，会变回颜料色块")
+            self.assertGreater(s, 0.10, f"{name}: 饱和度 {s:.2f} 太低，色相身份没了")
 
 
 if __name__ == "__main__":
