@@ -2,8 +2,8 @@
 """Claude Code Hook 独立落盘脚本（stdlib only，不 import 浮屿任何模块）。
 
 由 Claude Code 直接调起（hook 命令形如
-`& "python.exe" "hook.py" stop --data-dir "D:/.../claude_panel"`，见探针实测报告 §1：
-hook 命令在本机经 Windows PowerShell 5.1 执行，必须用 `&` 调用形式 + 带引号路径）。
+`"python.exe" "hook.py" stop --data-dir "D:/.../claude_panel"`，裸引号形式：
+cmd 与 Git Bash 都能执行，见 hookconfig 模块 docstring）。
 
 职责只有一个：读 stdin JSON → 最小校验 → 组装内部事件 → 原子落盘 inbox/。
 绝不阻断 Claude Code：任何异常都安全退出、退出码恒为 0（探针实测 exit 2 会

@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -185,6 +186,50 @@ def _basename(path: str) -> str:
     return os.path.basename(str(path or ""))
 
 
+def _user_text(message) -> str:
+    """用户消息里第一段可读文本（跳过 tool_result / 系统标签行），限长。
+
+    标题兜底用：无 ai-title 的历史会话光靠目录名只能得到「TH-CMS会话」这种
+    没有信息量的标题；首条用户输入通常就是会话目的（"分析登录逻辑"）。
+    """
+    if isinstance(message, str):
+        text = message
+    elif isinstance(message, dict):
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    t = part.get("text")
+                    if isinstance(t, str):
+                        parts.append(t)
+            text = " ".join(parts)
+        else:
+            return ""
+    else:
+        return ""
+    text = re.sub(r"<system-reminder>.*?</system-reminder>", " ", text,
+                  flags=re.S)                 # 整块系统提醒（含正文）不参与标题
+    text = re.sub(r"<[^>]+>", " ", text)          # 其余标签只去壳保留内容
+    text = " ".join(text.split())
+    if not text:
+        return ""
+    low = text.lower()
+    if low.startswith(("caveat:", "[request interrupted", "this session is being continued")):
+        return ""
+    return text[:40]
+
+
+def _short_title(text: str, limit: int = 24) -> str:
+    """用户首句 → 卡片标题：限长、去尾部标点。"""
+    text = str(text or "").strip().rstrip(".,;:!?。，；：！？ ")
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "…"
+
+
 class ClaudeProvider(BaseProvider):
     """读 `~/.claude/projects/<escaped>/<uuid>.jsonl`。
 
@@ -281,6 +326,7 @@ class ClaudeProvider(BaseProvider):
         good = 0
         bad = 0
         title = ""
+        first_user_text = ""
         cwd = ""
         model = ""
         started = 0
@@ -340,6 +386,8 @@ class ClaudeProvider(BaseProvider):
                                 crash.note("agent/claude 同 id 的 usage 不一致: %s" % mid)
                 if row.get("isSidechain") is True:
                     continue
+                if kind == "user" and not first_user_text:
+                    first_user_text = _user_text(message)   # 标题兜底（会话目的）
                 count += 1
                 last_kind = kind
                 if kind == "assistant" and isinstance(message, dict):
@@ -362,8 +410,12 @@ class ClaudeProvider(BaseProvider):
 
         session_id = _stem(path)
         if not title:
-            tail = os.path.basename(cwd.rstrip("\\/")) if cwd else ""
-            title = tail + " 会话" if tail else _NO_TITLE
+            # 优先用首条用户输入当标题（会话目的），目录名兜底（"TH-CMS会话"）
+            if first_user_text:
+                title = _short_title(first_user_text)
+            else:
+                tail = os.path.basename(cwd.rstrip("\\/")) if cwd else ""
+                title = tail + " 会话" if tail else _NO_TITLE
         if not cwd:
             cwd = _parent_dir_name(path)
 

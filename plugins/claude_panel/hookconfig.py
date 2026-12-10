@@ -1,12 +1,18 @@
 # -*- coding: utf-8 -*-
 """Hooks 配置片段生成（设计稿 §11）：路径全部运行时解析，绝不硬编码开发机路径。
 
-实测要点（探针报告 §1）：命令必须写成 PowerShell `&` 调用形式（本机 hook 经
-Windows PowerShell 5.1 执行）；每个 matcher 项必须带 `matcher` 键（交互 TUI
-强校验）；三个事件都要订阅——UserPromptSubmit 是等待状态唯一实测可靠的清除信号。
+实测要点（2026-12-10 真机回归，2.1.121）：Claude Code 在 Windows 上可能经
+**cmd** 或 **Git Bash** 执行 hook。两种壳的兼容矩阵：
+- PowerShell 的 `& "exe" ...` 调用形式：cmd/bash 都报语法错误 → 会话报错；
+- `cmd /c ""exe" ..."` 包装：cmd 可以，但 bash 会把 cmd 启动成交互式静默挂起；
+- **裸引号 `"exe" "script" args`（采用）**：cmd 与 Git Bash 双壳实测均可执行、
+  stdin 正常透传、exit 0（PowerShell 不认这种形式，但 Claude Code 不用 PS）。
+三个事件都要订阅——UserPromptSubmit 是等待状态唯一实测可靠的清除信号；
+每个 matcher 项必须带 `matcher` 键（交互 TUI 强校验）。
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -40,16 +46,50 @@ def plugin_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def user_settings_path() -> Path:
+    """Claude Code 用户级设置文件路径（只读检测用，绝不代写）。"""
+    return Path.home() / ".claude" / "settings.json"
+
+
+def hook_config_present(settings_path: Path | str | None = None) -> bool:
+    """用户 settings.json 里是否已登记本插件的 hook 命令（只读、容错）。
+
+    用于页面区分「未安装」与「已配置但尚未收到事件」：只做存在性判断，
+    不解析执行，不代写文件；文件缺失 / 损坏一律按「不存在」处理。
+    """
+    path = Path(settings_path) if settings_path else user_settings_path()
+    try:
+        node = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    hooks = node.get("hooks") if isinstance(node, dict) else None
+    if not isinstance(hooks, dict):
+        return False
+    for entries in hooks.values():
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            handlers = item.get("hooks") if isinstance(item, dict) else None
+            for h in handlers or []:
+                cmd = h.get("command") if isinstance(h, dict) else None
+                if isinstance(cmd, str) and "claude_panel" in cmd \
+                        and "hook.py" in cmd:
+                    return True
+    return False
+
+
 def hook_command(event_tag: str, data_dir: str,
                  interpreter: str | None = None, script: str | None = None) -> str:
-    """单条 hook 命令：`& "<解释器>" "<hook.py>" <tag> --data-dir "<数据目录>"`。
+    """单条 hook 命令：`"<解释器>" "<hook.py>" <tag> --data-dir "<目录>"`。
 
-    路径一律双引号包裹（空格 / 中文实测安全）；data_dir 由插件显式传入
-    （设计稿 §5.6：脚本目录 ≠ 数据目录，两个路径各自解析、不得互相假定）。
+    裸引号形式（见模块 docstring）：cmd 与 Git Bash 都能执行；不要加 `&`
+    （cmd/bash 语法错误）也不要加 `cmd /c` 包装（bash 下静默挂起）。路径一律
+    双引号包裹（空格 / 中文实测安全）；data_dir 由插件显式传入（设计稿 §5.6：
+    脚本目录 ≠ 数据目录，两个路径各自解析、不得互相假定）。
     """
     interp = interpreter or interpreter_path()
     py = script or str(plugin_dir() / "hook.py")
-    return '& "%s" "%s" %s --data-dir "%s"' % (interp, py, event_tag, data_dir)
+    return '"%s" "%s" %s --data-dir "%s"' % (interp, py, event_tag, data_dir)
 
 
 def build_snippet(data_dir: str, interpreter: str | None = None,

@@ -10,7 +10,7 @@
 
 | 项 | 实测结果 |
 | --- | --- |
-| hook 命令的 shell | **Windows PowerShell 5.1**（GBK 代码页）。`"exe" "script" args` 形式**不会被执行**（PowerShell 把引号串当字符串字面量）；必须写 `& "exe" "script" args` 调用形式 |
+| hook 命令的 shell | **2026-12-10 真机回归（2.1.121）修正**：真实会话可能经 **cmd** 或 **Git Bash** 执行 hook。`& "exe" ...`（PowerShell 形式）在 cmd/bash 里都是语法错误、会让会话报错；`cmd /c "..."` 包装在 cmd 可以但 bash 下会启动交互式 cmd 静默挂起；**最终采用裸引号形式 `"exe" "script" args`——cmd 与 Git Bash 双壳实测可执行、stdin 透传、exit 0**。原探针的 PowerShell 结论仅适用于手动探针环境 |
 | 路径含空格与中文 | `& "D:/.../python.exe" "D:/.../dir with 空格/probe.py" stop` 实测触发成功，正斜杠可用 |
 | settings 格式 | `{"hooks": {"事件名": [{"matcher": "", "hooks": [{"type": "command", "command": "...", "timeout": 秒}]}]}}`。**交互 TUI 强制要求每项带 `matcher` 键**（缺失弹 Settings Warning 并整体忽略该事件）；`-p` 模式宽松。`matcher: ""` 两边都接受 |
 | `-p` 模式的加载源 | 项目级 / local settings 的 hooks **不加载**（即使 `--setting-sources user,project,local`，实测静默忽略）；`--settings <文件或内联 JSON>` 的 hooks **加载**（用 claude.exe 直调；经 claude.cmd 的 batch 层会破坏参数引号） |
@@ -91,7 +91,7 @@ v1 结论（对齐设计 §8.1）：按 exe ∈ {WindowsTerminal, cmd, conhost, 
 
 ## 5. 对设计稿的修正（按实测）
 
-1. **配置片段必须带 `matcher` 键且用 PowerShell 调用形式**：`& "python.exe" "hook.py" stop --data-dir "..."`；
+1. **配置片段必须带 `matcher` 键且用裸引号命令形式**：`"python.exe" "hook.py" stop --data-dir "..."`（2026-12-10 修正：`&` 形式在 cmd/bash 下语法报错；`cmd /c` 包装在 bash 下静默挂起；裸引号形式 cmd+bash 双壳通过）；
 2. **Stop 的摘要在 `last_assistant_message`**，不是 `message`；
 3. **UserPromptSubmit 纳入 v1 订阅**（设计 §19 允许：「若目标版本支持且字段可靠，纳入 v1 的可选清除信号」）——它是等待状态唯一实测可靠的清除信号；
 4. headless / 后台会话不产生 Notification——插件对「没装 hooks」与「装了但只有后台会话」显示同一中性状态（设计 §17.5 的「已配置但尚无事件」）。

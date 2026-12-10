@@ -6,7 +6,10 @@ cwd 出现在标题里的情况有但不可靠。因此：
 
 - 只有「强匹配且唯一」才自动聚焦：标题包含 cwd 尾段（大小写不敏感、段长 ≥3）；
 - 弱匹配（标题恰为 claude / 终端类进程）只作候选展示，不自动选择；
-- 多候选 / 零候选一律返回失败原因，由界面给「新开终端」兜底；
+- **Agent 宿主应用（如 Orca 这类在应用内跑 Claude Code 的工作台）**：外部无法
+  直接选中其应用内标签页（Electron 单窗口、标题恒为 Orca、无会话深链），能做到
+  的最优解是聚焦宿主主窗口，由用户自己切标签——绝不为此新开终端窗口；
+- 多候选 / 零候选且无宿主 → 返回失败原因，由界面给「新开终端」兜底；
 - 不做跨进程 stdin 注入、不模拟 Enter（§8.2 严格限制）。
 """
 from __future__ import annotations
@@ -18,6 +21,10 @@ TERMINAL_EXES = {
     "cmd.exe", "powershell.exe", "pwsh.exe", "wezterm.exe",
     "alacritty.exe", "mintty.exe", "tabby.exe",
 }
+
+#: 在应用内托管 Claude Code 会话的工作台（Electron 单窗口，无会话深链）
+AGENT_HOST_EXES = {"orca.exe"}
+AGENT_HOST_TITLE = "orca"
 
 #: 交互式 Claude Code 的实测标题（探针报告 §3）
 CLAUDE_TITLE = "claude"
@@ -69,6 +76,26 @@ def decide_focus(windows: list[dict], cwd: str) -> tuple[int | None, str]:
     if cands:
         return None, "weak_only:%d" % len(cands)
     return None, "no_candidate"
+
+
+def agent_host_hwnd(windows: list[dict]) -> int | None:
+    """会话宿主应用（Orca 等）的主窗口句柄：标题恰为 Orca 的最优先，其次进程名。
+
+    单窗口内托管多个会话，外部没有选中应用内标签页的手段，只做窗口聚焦。
+    """
+    exact, by_exe = [], []
+    for win in windows or []:
+        title = str(win.get("title") or "").strip().lower()
+        exe = os.path.basename(str(win.get("exe") or "").lower())
+        hwnd = int(win.get("hwnd") or 0)
+        if not hwnd:
+            continue
+        if title == AGENT_HOST_TITLE:
+            exact.append(win)
+        elif exe in AGENT_HOST_EXES:
+            by_exe.append(win)
+    pool = exact or by_exe
+    return int(pool[0].get("hwnd") or 0) if pool else None
 
 
 def open_new_terminal(raw_id: str, cwd: str) -> tuple[bool, str]:

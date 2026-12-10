@@ -823,6 +823,21 @@ class TerminalTests(unittest.TestCase):
         wins = [{"hwnd": 7, "title": "WISLAND-SRC - bash", "exe": "pwsh.exe"}]
         self.assertEqual(decide_focus(wins, "d:/WISLAND-SRC")[0], 7)
 
+    def test_agent_host_orca_detected(self):
+        """会话宿主应用（Orca）：标题恰为 Orca 时取该窗口；外部只做窗口聚焦。"""
+        from claude_panel.terminal import agent_host_hwnd
+        wins = [{"hwnd": 40, "title": "Orca", "exe": "C:\\apps\\orca\\Orca.exe"},
+                {"hwnd": 41, "title": "Orca", "exe": "C:\\apps\\orca\\Orca.exe"}]
+        self.assertEqual(agent_host_hwnd(wins), 40)
+        self.assertIsNone(agent_host_hwnd([{"hwnd": 1, "title": "浏览器",
+                                            "exe": "msedge.exe"}]))
+
+    def test_agent_host_prefers_exact_title(self):
+        from claude_panel.terminal import agent_host_hwnd
+        wins = [{"hwnd": 50, "title": "Claude Code - Orca", "exe": "C:\\a\\Orca.exe"},
+                {"hwnd": 51, "title": "Orca", "exe": "C:\\a\\Orca.exe"}]
+        self.assertEqual(agent_host_hwnd(wins), 51)    # 标题全等的优先
+
 
 @unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class HookConfigTests(unittest.TestCase):
@@ -835,13 +850,18 @@ class HookConfigTests(unittest.TestCase):
         self.assertIn("/s/hook.py", text)
         self.assertNotIn("wisland", text)            # 不得硬编码开发机路径
 
-    def test_snippet_powershell_call_form(self):
+    def test_snippet_plain_quoted_form(self):
+        """2026-12-10 回归：cmd 与 Git Bash 都执行裸引号形式；
+        `&`（语法错误）与 `cmd /c` 包装（bash 下静默挂起）都不用。"""
         from claude_panel import hookconfig
         node = json.loads(hookconfig.build_snippet("D:/x y", interpreter="D:/p python.exe",
                                                    script="D:/h k/hook.py"))
         cmd = node["hooks"]["Notification"][0]["hooks"][0]["command"]
         self.assertEqual(cmd,
-                         '& "D:/p python.exe" "D:/h k/hook.py" notification --data-dir "D:/x y"')
+                         '"D:/p python.exe" "D:/h k/hook.py" notification '
+                         '--data-dir "D:/x y"')
+        self.assertFalse(cmd.startswith("&"), "cmd/bash 不接受 & 调用形式")
+        self.assertFalse(cmd.startswith("cmd /c"), "cmd /c 包装在 bash 下静默挂起")
 
     def test_snippet_three_events_with_matcher(self):
         from claude_panel import hookconfig
@@ -882,6 +902,10 @@ class PageTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="cp_page_"))
         self.ctx, self.cfgdata = make_ctx()
+        # 隔离真实用户 settings.json（开发机上可能真的配了 hooks，会污染状态判定）
+        o = patch("claude_panel.hookconfig.hook_config_present", return_value=False)
+        o.start()
+        self.addCleanup(o.stop)
         with patch("claude_panel.paths.default_root", return_value=self.root):
             from claude_panel import setup as plugin_setup
             pages = plugin_setup(self.ctx)
@@ -948,7 +972,7 @@ class PageTests(unittest.TestCase):
                              message="permission to use Bash"))
         self.page.rebuild()
         self.assertTrue(self.page.guide.isHidden())
-        self.assertEqual(self.page.chip_wait._n, 1)
+        self.assertEqual(self.page.kpi_wait._n, 1)
         cards = self.cards_in(self.page.wait_body)
         self.assertEqual(len(cards), 1)
         self.assertIn("权限确认", cards[0].status.text())
@@ -1131,6 +1155,186 @@ class PageTests(unittest.TestCase):
                 popup.close()
         finally:
             theme.set_mode(was)
+
+
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
+class DashboardTests(unittest.TestCase):
+    """仪表盘视图（§17 新版）：KPI 口径 / 趋势真实性 / 时间线脱敏 / 未知不摊入 / 视图切换。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="cp_dash_"))
+        self.ctx, self.cfgdata = make_ctx()
+        # 隔离真实用户 settings.json（开发机上可能真的配了 hooks）
+        o = patch("claude_panel.hookconfig.hook_config_present", return_value=False)
+        o.start()
+        self.addCleanup(o.stop)
+        with patch("claude_panel.paths.default_root", return_value=self.root):
+            from claude_panel import setup as plugin_setup
+            pages = plugin_setup(self.ctx)
+        self.page = pages[0]
+        self.panel = self.ctx.claude_panel
+        # 生产环境里 on_start 会建数据目录；测试直接消费事件，先补齐归档目录
+        from claude_panel import paths as pl_paths
+        pl_paths.ensure_dirs(self.root)
+
+    def flush_cards(self):
+        """冲掉 deleteLater 滞留的旧卡（同 cards_in 的做法）。"""
+        QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        QtWidgets.QApplication.processEvents()
+
+    def tearDown(self):
+        from claude_panel import on_stop as plugin_on_stop
+        try:
+            plugin_on_stop(self.ctx)
+        except Exception:                            # noqa: BLE001
+            pass
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def put(self, name, node):
+        d = self.root / "inbox"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(json.dumps(node), encoding="utf-8")
+
+    def ev(self, eid, etype="stop", ntype=None, sid="s1", message="m"):
+        return {"schema_version": 1, "event_id": eid, "session_id": sid,
+                "cwd": "D:/work/proj", "event_type": etype,
+                "notification_type": ntype, "message": message,
+                "timestamp": "2026-12-09T23:47:00+0800",
+                "source": "claude_code_hook"}
+
+    def consume(self, node):
+        self.put("a.json", node)
+        self.panel.hooks.store.load()
+        self.panel.hooks.poll()
+        QtWidgets.QApplication.processEvents()
+
+    def sess(self, raw_id, cwd="D:/work/proj", title="t", updated_ms=None):
+        from floatisle.services.agent.model import AgentSession
+        return AgentSession(id="claude:%s" % raw_id, provider_id="claude", title=title,
+                            working_directory=cwd,
+                            updated_at=updated_ms if updated_ms is not None
+                            else st_mod.now_ms(),
+                            metadata={"raw_id": raw_id})
+
+    def test_kpi_counts_and_permission_subline(self):
+        self.consume(self.ev("e1", etype="notification", ntype="permission_prompt"))
+        self.consume(self.ev("e2", etype="notification", ntype="idle_prompt", sid="s2"))
+        self.assertEqual(self.page.kpi_wait._n, 2)
+        self.assertIn("1 项等待权限确认", self.page.kpi_wait._sub)
+        self.assertEqual(self.page.kpi_end._n, 0)
+
+    def test_stop_event_feeds_ended_kpi(self):
+        node = self.ev("e1", etype="stop")
+        from datetime import datetime
+        node["timestamp"] = datetime.now().astimezone().isoformat()  # 须在 6h TTL 内
+        self.consume(node)
+        self.assertEqual(self.page.kpi_end._n, 1)
+        self.assertEqual(self.page.kpi_wait._n, 0)
+
+    def test_trend_only_draws_with_real_history(self):
+        """无 Hook 历史：趋势不出图（§17.3 不伪造曲线）；有事件后画真实桶。"""
+        self.page.rebuild()
+        self.assertIsNone(self.page.trend_card._values)
+        self.assertIn("Hooks", self.page.trend_card._empty_text)
+        self.consume(self.ev("e1", etype="stop"))
+        values, labels = self.page._trend_series()
+        self.assertEqual(sum(values), 1)          # 刚消费的那条
+        self.assertEqual(len(values), len(labels), 6)
+
+    def test_timeline_marks_unbound_and_never_shows_message(self):
+        node = self.ev("e9", etype="notification", ntype="permission_prompt",
+                       message="非常私密的等待内容")
+        node["session_id"] = None
+        self.consume(node)
+        rows = self.page._timeline_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["sub"], "未关联会话")
+        self.assertEqual(rows[0]["title"], "权限等待")
+        self.assertNotIn("非常私密的等待内容", str(rows))
+
+    def test_dist_unknown_not_merged(self):
+        """装了 hooks 后无活动的扫描会话计为「未知」，不摊入其他状态（§17.4）。"""
+        self.consume(self.ev("e1", etype="stop"))          # 已消费 1 条 = hooks 在装
+        old = st_mod.now_ms() - 3600_000                   # 1 小时前，窗口外
+        self.page._on_sessions([self.sess("x1", updated_ms=old)])
+        c = self.page.dist_card._counts
+        self.assertEqual(c["未知"], 1)
+        self.assertEqual(c["等待"] + c["活动中"] + c["已结束"] + c["未知"], 1)
+
+    def test_focus_primary_card_and_compact_rows(self):
+        self.consume(self.ev("e1", etype="notification", ntype="permission_prompt"))
+        self.consume(self.ev("e2", etype="notification", ntype="idle_prompt", sid="s2"))
+        from claude_panel.page import SessionCard, WaitRow
+        self.flush_cards()
+        primary = self.page.focus_primary.findChildren(SessionCard)
+        self.assertEqual(len(primary), 1)
+        self.assertEqual(primary[0].item["state"], st_mod.ST_WAITING_PERMISSION)
+        rows = self.page.focus_rows.findChildren(WaitRow)
+        self.flush_cards()
+        rows = self.page.focus_rows.findChildren(WaitRow)
+        self.assertEqual(len(rows), 1)                     # idle_prompt 降级为紧凑行
+
+    def test_view_switch_defaults_to_dashboard(self):
+        from claude_panel.page import SessionCard
+        self.assertEqual(self.page.stack.currentIndex(), 0)
+        self.page._switch_view(1)
+        self.assertEqual(self.page.stack.currentIndex(), 1)
+        self.page.rebuild()                                # 换视图不重置用户选择
+        self.assertEqual(self.page.stack.currentIndex(), 1)
+        # 会话管理视图里三组卡仍然重建
+        self.consume(self.ev("e1", etype="notification", ntype="idle_prompt"))
+        self.page._switch_view(1)
+        QtWidgets.QApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.assertEqual(len(self.page.wait_body.findChildren(SessionCard)), 1)
+
+    def test_hooks_pill_three_states(self):
+        self.page.rebuild()
+        self.assertIn("未安装", self.page.hooks_pill._text)
+        self.consume(self.ev("e1", etype="stop"))
+        self.assertIn("已连接", self.page.hooks_pill._text)
+        self.put("bad.json", "{not-json")
+        self.panel.hooks.poll()
+        self.page.rebuild()
+        self.assertIn("异常", self.page.hooks_pill._text)
+
+    def test_hooks_pill_configured_but_no_events(self):
+        """settings.json 已登记 hook 但尚无事件：中性「已配置 · 等待首个事件」，
+        不得显示「未安装」（§17.9 也不能假装已连接）。"""
+        with patch("claude_panel.hookconfig.hook_config_present", return_value=True):
+            self.page.rebuild()
+        self.assertIn("已配置", self.page.hooks_pill._text)
+        self.assertIn("等待首个事件", self.page.hooks_pill._text)
+        self.assertTrue(self.page.guide.isHidden())       # 引导横幅非阻断
+        self.assertFalse(self.page.dash_hint.isHidden())  # 但仍给中性提示
+
+    def test_consumed_evidence_survives_restart(self):
+        """历史/事件状态里留有消费记录也算证据：重启（含强杀没来得及 flush）后
+        不倒退回「未安装」/「已配置待事件」。"""
+        self.consume(self.ev("e1", etype="stop"))
+        self.panel.hooks._consumed_count = 0              # 模拟重启后计数器归零
+        self.panel.hooks.store.history_lines = []         # 模拟强杀：历史没落盘
+        self.page.rebuild()
+        self.assertIn("已连接", self.page.hooks_pill._text)
+
+    def test_dashboard_empty_state_when_nothing(self):
+        self.page.rebuild()
+        self.assertFalse(self.page.dash_empty.isHidden())
+        self.assertIn("没有发现", self.page.dash_empty.text())
+        self.page._on_sessions([self.sess("x1", "D:/repo/a", "修复登录")])
+        self.assertTrue(self.page.dash_empty.isHidden())
+
+    def test_recent_list_prefers_waiting_and_dedupes(self):
+        self.consume(self.ev("e1", etype="notification", ntype="permission_prompt"))
+        self.page._on_sessions([self.sess("s1", title="项目重构")])
+        rows = self.page.recent_list._rows
+        self.assertTrue(rows)
+        self.assertEqual(len({r["item"]["key"] for r in rows}), len(rows))
+        self.assertEqual(rows[0]["state"], "等待权限")
 
 
 @unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
