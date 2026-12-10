@@ -163,29 +163,6 @@ class _RightClickHook:
         self._proc = None
 
 
-class _Veil(QtWidgets.QWidget):
-    """内容渐显用的"玻璃面纱"：盖在内容上，画和灵动岛完全相同的玻璃，不透明度从 1 降到 0。
-    普通子控件、与灵动岛同一次绘制，不会像 QGraphicsOpacityEffect 那样出现没有玻璃底的帧。"""
-
-    def __init__(self, island):
-        super().__init__(island)
-        self.island = island
-        self.alpha = 0.0
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.hide()
-
-    def paintEvent(self, e):
-        if self.alpha <= 0.002:
-            return
-        p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
-        p.setOpacity(self.alpha)
-        p.translate(-self.x(), -self.y())
-        self.island._paint_glass(p, self.island.path, crossfade=False)
-        p.end()
-
-
 class _BlankDoubleClick(QtCore.QObject):
     """灵动岛展开后，双击空白区域（不是按钮 / 输入框等控件）也切换 悬停展开 ↔ 长关。"""
 
@@ -334,7 +311,6 @@ class Island(QtWidgets.QWidget):
         self.nav.drag_requested.connect(self.begin_drag)
         self.nav.reordered.connect(self._on_nav_reordered)
         self.content.hide()
-        self.veil = _Veil(self)
         self._opacity: QtWidgets.QGraphicsOpacityEffect | None = None
         default = cfg.get("island.last_tab") or cfg.get("island.default_tab", "home")
         self._page_key = default if default in self.nav.keys() else self.nav.keys()[0]
@@ -506,6 +482,12 @@ class Island(QtWidgets.QWidget):
             self._reassert_topmost()                  # 展开瞬间必须立刻在最上面，不等看门狗
             self.compact_a.to(0, 900, 1.0)
             self.poke.snap(0.0)                       # 展开时清掉按压形变
+            # 清掉上一轮「不缩回目标以下」的地板状态：收起期间那段逻辑不跑，
+            # _floor_t 还停在展开尺寸、_floor_on 也还是 True，不清的话第二次
+            # 以后的展开会在第一帧就把弹簧吸附到目标尺寸——形状整块弹开，
+            # 只剩内容淡入（实测 sw 一帧从 157 跳到 640）。
+            self._floor_t.clear()
+            self._floor_on.clear()
             w, h = self.target_size()
             self.sw.to(w, 420, 0.62)
             self.sh.to(h, 420, 0.62)
@@ -524,7 +506,6 @@ class Island(QtWidgets.QWidget):
         self.expanded = False
         self.content_a.snap(0)
         self.content.hide()                   # 立即隐藏内容，玻璃形状再收回胶囊
-        self.veil.hide()
         self.release_focus()
         if self.passthrough():
             self._apply_passthrough()
@@ -706,10 +687,39 @@ class Island(QtWidgets.QWidget):
         self.neck_s.snap(0)
 
     # ================================================================ 每帧
+    def _set_interval(self, ms: int):
+        """只在目标值与当前值不同时才改间隔。
+
+        对运行中的 QTimer 调 setInterval() 会**重建定时器**（计时从改的那一刻重新
+        开始），每帧都调一次等于把周期变成「本帧耗时 + 间隔」。展开这种重绘要
+        8~9ms 的阶段，16ms 档会因此掉成 ~32ms 一帧（实测 work=8ms + 每帧
+        setInterval 时帧间隔中位数 31.5ms）。所以只在档位真变了才写。"""
+        if self.timer.interval() != ms:
+            self.timer.setInterval(ms)
+
+    def _animating(self) -> bool:
+        """是否硬动画在跑（形变 / 内容显隐 / 液体颈 / 拖拽）：这些必须全速帧，
+        不能等 100ms 的常态心跳。"""
+        if self.mode != "anchored":
+            return True
+        for s in (self.sw, self.sh, self.content_a, self.compact_a, self.neck_s):
+            if not s.rest:
+                return True
+        return False
+
+    def _shaping(self) -> bool:
+        """形状正在变（展开 / 收起 / 吸附 / 拖拽）：此时玻璃要每帧重画整块，
+        描边和形变波都退到简化路径（见 _update_geometry 与 paintEvent 的说明）。"""
+        return self.mode != "anchored" or not (self.sw.rest and self.sh.rest)
+
     def _kick(self):
         if not self.timer.isActive():
             self._last = time.perf_counter()
             self.timer.start()
+        elif self.timer.interval() > 16 and self._animating():
+            # 常态心跳（AMBIENT_MS）或 33ms 档期间启动了硬动画：立刻拉回全速档，
+            # 否则展开 / 收起的第一帧要等下一次心跳，最多晚 100ms 才动起来。
+            self.timer.setInterval(16)
 
     def _needs_frames(self) -> bool:
         if self.mode != "anchored" or self.drips or self._bd_prev is not None:
@@ -784,17 +794,15 @@ class Island(QtWidgets.QWidget):
                         self.compact_a.to(1, 420, 1.0)
         else:
             w, h = self.target_size()
-            # 形状长到完整尺寸后才显示内容（之后不会再缩到比内容小），全程不需要遮罩
+            # 形状长到完整尺寸后才显示内容（之后不会再缩到比内容小），全程不需要遮罩。
+            # 内容直接显示，不再盖一层「玻璃面纱」渐显：面纱是半透明子控件，每帧
+            # alpha 一变就要连下面整页子控件一起重画（页面一堆 1~2ms 的小控件），
+            # 实测展开末段每帧 20ms+，60fps 掉成 30fps。
             if self.sh.x >= h - 1 and self.sw.x >= w - 1 and self.content_a.target < 1:
-                self.content_a.snap(0)
-                self.content_a.to(1, 700, 1.0)
+                self.content_a.snap(1)
                 tw, th = self.target_size()
                 self.content.setGeometry(self._content_rect(tw, th, self.body))
                 self.content.show()
-                self.veil.setGeometry(self.content.geometry())
-                self.veil.alpha = 1.0
-                self.veil.show()
-                self.veil.raise_()
 
         for s in (self.sw, self.sh, self.fx, self.fy, self.along, self.gap, self.neck_s,
                   self.content_a, self.compact_a, self.poke):
@@ -849,19 +857,10 @@ class Island(QtWidgets.QWidget):
             self.neck_edge = self.edge
             self.neck_s.to(1)
 
-        # 收起时：内容淡出完成后隐藏
+        # 收起时：内容立即隐藏（不做透明度渐变，理由见展开处的注释）
         if not self.expanded and self.content.isVisible() and self.content_a.x < 0.05:
             self.content.hide()
             self._set_content_opacity(0)
-        if self.veil.isVisible():
-            a = clamp(1.0 - self.content_a.x, 0.0, 1.0)
-            if a <= 0.01 or not self.content.isVisible():
-                self.veil.hide()
-            else:
-                self.veil.alpha = a
-                if self.veil.geometry() != self.content.geometry():
-                    self.veil.setGeometry(self.content.geometry())
-                self.veil.update()
 
         self._update_geometry()
         if not self.expanded:
@@ -882,16 +881,16 @@ class Island(QtWidgets.QWidget):
             self.compact.pet.tilt = self.compact.press[0] * (1 - side_w) * 14.0
         if not self._needs_frames() and self.mode == "anchored":
             self.timer.stop()
-            self.timer.setInterval(16)
+            self._set_interval(16)
         elif self._ambient_only():
             # 纯常态：tick 也降到 100ms（重绘由 _frame_due 同步节流）；动画一动，busy/弹簧
             # 判定立刻把档位拉回 16/33ms
-            self.timer.setInterval(AMBIENT_MS)
+            self._set_interval(AMBIENT_MS)
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
             # 只有常态动画：表情 / 音乐律动 / 提醒时 60fps，空闲（只有圆角呼吸）时 30fps
-            self.timer.setInterval(16 if self.compact.busy() else 33)
+            self._set_interval(16 if self.compact.busy() else 33)
         else:
-            self.timer.setInterval(16)
+            self._set_interval(16)
 
     # ================================================================ 形状计算
     def _nearest_edge(self, body: QtCore.QRectF) -> tuple[str, float]:
@@ -1032,12 +1031,18 @@ class Island(QtWidgets.QWidget):
             radii = (base_r,) * 4
 
         speed = math.hypot(vx, vy)
-        playing_wave = (self.mode == "anchored" and not strip and not self.expanded and self.compact.mode() == "media"
+        # 形变波（媒体 / 活岛呼吸 / 按压）要按 4px 采样成几百个点的多边形。粗画笔描边
+        # 的代价跟着顶点数走：展开 / 收起动画期间形状还在动，这点波纹本来也看不出来，
+        # 却把三层阴影描边拖到 40ms 一帧（实测收起前几帧 stroke 45ms、元素 900 个，
+        # 静止时只有 91 个元素 / 3ms）。形变过程中一律退回圆角矩形路径，动画结束再还原。
+        shaping = self._shaping()
+        playing_wave = (self.mode == "anchored" and not strip and not self.expanded
+                        and not shaping and self.compact.mode() == "media"
                         and self.compact.playing())
-        poking = self.mode == "anchored" and not strip and abs(self.poke.x) > 0.01
+        poking = self.mode == "anchored" and not strip and not shaping and abs(self.poke.x) > 0.01
         living_wave = None
         if (self.living is not None and self.mode == "anchored" and not strip
-                and not self.expanded and not poking):
+                and not self.expanded and not poking and not shaping):
             living_wave = self.living.wave(min(w, h) / 2 + 12)
         if speed > 30 or playing_wave or poking or living_wave is not None:
             pts = body_points(lbody, radii, 4.0)
@@ -1246,8 +1251,8 @@ class Island(QtWidgets.QWidget):
         p.strokePath(path, QtGui.QPen(QtGui.QBrush(rg), 1.0))
         self._paint_rest(p, path, bb)
 
-    def _paint_glass(self, p: QtGui.QPainter, path: QtGui.QPainterPath, crossfade: bool = True):
-        """毛玻璃底 + 色调 + 光泽（灵动岛本体与内容渐显面纱共用）。"""
+    def _paint_glass(self, p: QtGui.QPainter, path: QtGui.QPainterPath):
+        """毛玻璃底 + 色调 + 光泽（灵动岛本体）。"""
         base_opacity = p.opacity()
         # 2) 毛玻璃底（新截图与上一张交叉淡入，避免跳变）
         state = self.backdrop.state
@@ -1262,14 +1267,12 @@ class Island(QtWidgets.QWidget):
                 p.fillPath(path, br)
                 p.setOpacity(base_opacity)
         else:
-            if crossfade:
-                self._bd_prev = None
+            self._bd_prev = None
             if br is not None:
                 p.fillPath(path, br)
             else:
                 p.fillPath(path, QtGui.QColor(128, 128, 128, 200))
-        if crossfade:
-            self._bd_shown = state
+        self._bd_shown = state
         # 3) 色调 + 纵向光泽
         p.fillPath(path, theme.tint_brush(self.body))
         if self.living is not None:
