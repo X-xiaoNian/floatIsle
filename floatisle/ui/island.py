@@ -49,10 +49,16 @@ AMBIENT_MS = 100                 # 纯常态重绘间隔（§6.3-① 脏标记�
 DROP_SLACK = 40.0                # 拖放感应带：胶囊外这一圈都算落点、都会出吞噬表情
 DROP_BAND_A = 1                  # 感应带的 alpha，1 就能被分层窗口命中（肉眼看不见）
 DROP_BAND_REACH = 48.0           # 感应带提前量：光标进到离本体这么近就先铺，拖得到才吞得下
+TOPMOST_REASSERT_S = 5.0         # 置顶看门狗周期：Windows 会把岛从 topmost 带里挤下去（详见
+                                 # __init__ 计时器区注释），每 5 s 重新断言一次 HWND_TOPMOST
 
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TRANSPARENT = 0x00000020
+HWND_TOPMOST = -1
+SWP_NOACTIVATE = 0x0010
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
 WM_HOTKEY = 0x0312
 HSHELL_FLASH = 0x8006
 MOD = {"alt": 0x1, "ctrl": 0x2, "control": 0x2, "shift": 0x4, "win": 0x8}
@@ -68,6 +74,9 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 user32.RegisterWindowMessageW.restype = wintypes.UINT
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.SetWindowPos.restype = wintypes.BOOL
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, wintypes.UINT]
 
 
 def parse_hotkey(s: str) -> tuple[int, int] | None:
@@ -338,6 +347,13 @@ class Island(QtWidgets.QWidget):
         self.timer.timeout.connect(self._tick)
         self.poll = QtCore.QTimer(self, interval=25, timeout=self._poll_hover)
         self._click_timer = QtCore.QTimer(self, singleShot=True, timeout=self._single_click)
+        # 置顶看门狗：岛带 WindowStaysOnTopHint，但 Windows 只在窗口创建时按样式位摆一次
+        # Z 序；之后锁屏 / 全屏应用切换 / 其它程序动 Z 序（实测 Orca 最小化了仍排在本岛
+        # 上面）都会把岛挤到 topmost 带外——样式位不丢、排位会丢，岛从此被普通窗口盖住。
+        # 解法是定期用 SetWindowPos(HWND_TOPMOST) 重新断言，一次调用就能顶回带首。
+        self._topmost_watch = QtCore.QTimer(self, interval=int(TOPMOST_REASSERT_S * 1000),
+                                            timeout=self._reassert_topmost)
+        self._topmost_watch.start()
         self._dbl_filter = _BlankDoubleClick(self)
         QtWidgets.QApplication.instance().installEventFilter(self._dbl_filter)
         self.backdrop.ready.connect(self._on_backdrop)
@@ -486,6 +502,7 @@ class Island(QtWidgets.QWidget):
             self.show_page(page)
         if not self.expanded:
             self.expanded = True
+            self._reassert_topmost()                  # 展开瞬间必须立刻在最上面，不等看门狗
             self.compact_a.to(0, 900, 1.0)
             self.poke.snap(0.0)                       # 展开时清掉按压形变
             w, h = self.target_size()
@@ -1762,6 +1779,12 @@ class Island(QtWidgets.QWidget):
             self._rhook.install()
         else:
             self._rhook.remove()
+
+    def _reassert_topmost(self):
+        """把岛顶回 topmost 带首（被别的窗口挤下去时的自救，周期见 TOPMOST_REASSERT_S）。"""
+        if self.isVisible():
+            user32.SetWindowPos(int(self.winId()), HWND_TOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
     def capture_visible(self) -> bool:
         return not bool(cfg.get("island.exclude_from_capture", False))
