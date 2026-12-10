@@ -83,13 +83,16 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                36 个 unittest 文件，933 个用例
+├─ tests\                37 个 unittest 文件（933 基线用例 + test_claude_panel 插件测试）
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
-├─ docs\                 PROJECT.md / packaging.md / snip.md + 19 张截图
+├─ docs\                 PROJECT.md / packaging.md / snip.md / 插件\ + 截图
+├─ plugins\              插件源码目录，**进仓库**（当前只有 claude_panel/）
 ├─ .github\workflows\    build.yml（打 tag 才出包）
 ├─ models\               ASR 模型缓存，**不进仓库**（当前只有 dict\）
-├─ data\                 运行期状态，**不进仓库**（见 4.1）
+├─ data\                 运行期状态，**不进仓库**（见 4.1）；其中 data\plugins 是指向
+│                        仓库 plugins\ 的目录联接（junction）——主程序默认扫
+│                        external_dir=data/plugins，联接让它零改动读到仓库插件
 ├─ scratch\              临时截图 / 草稿脚本，**不进仓库**
 ├─ .venv\                Python 3.12.10 + PySide6 6.12.0，**不要手改**
 ├─ config.json           用户实际配置，**不进仓库**（里面有 API Key）
@@ -103,6 +106,8 @@ D:\wisland-src\
 ```
 
 `.gitattributes` 定了换行：`*.py` / `*.txt` 强制 `eol=lf`，`*.bat` 用 `crlf`，`*.vbs` 当二进制。**新加的脚本按这个走**，别让 `core.autocrlf` 把整文件标成改动。
+
+**`plugins/claude_panel/`（Claude Code 控制面板插件，2026-12-10 进仓库）**：独立小插件，主程序零改动——PluginManager 默认扫 `external_dir=data/plugins`，而 `data\plugins` 是指向仓库 `plugins\` 的 junction（重建命令：`mklink /J data\plugins plugins`，须在 `data\plugins` 不存在时执行）。Hook 落盘在 `data/claude_panel/`（inbox/processed/failed/history.json，**不进仓库**）；把 hook 挂进用户 `~/.claude/settings.json` 的片段在页面「复制 Hooks 配置」里，**不要代写该文件**。测试在 `tests/test_claude_panel.py`（CI 无插件目录时整文件 skip，不影响主程序基线）；设计文档在 `docs/插件/ClaudeCode控制面板-设计.md`。改插件代码同样走第 3 节质量门，测试用 `python -m unittest tests.test_claude_panel --buffer`。
 
 最大的几个文件（行数为 2026-12-09 实测，会随改动浮动）：
 

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """claude_panel 插件测试（设计稿 §20 质量门槛）。
 
-插件本体在 `data/plugins/claude_panel/`（自用插件，data/ 不进仓库）。CI 没有这个
-目录时整文件 skip——skip 不是失败，主程序基线不受影响；本机开发环境完整跑。
+插件本体在仓库 `plugins/claude_panel/`（进仓库的插件目录）；运行期主程序扫描的
+`data/plugins/` 是指向它的目录联接（junction），主程序零改动。CI 没有这个目录时
+整文件 skip——skip 不是失败，主程序基线不受影响；本机开发环境完整跑。
 
 覆盖：
 - hook.py 独立进程实测（subprocess）：合法/非法/超长/容量/原子性/恒 exit 0；
@@ -31,7 +32,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6 import QtCore, QtWidgets
 
-PLUGIN_DIR = Path(__file__).resolve().parent.parent / "data" / "plugins" / "claude_panel"
+PLUGIN_DIR = Path(__file__).resolve().parent.parent / "plugins" / "claude_panel"
 HAVE_PLUGIN = (PLUGIN_DIR / "__init__.py").is_file()
 if HAVE_PLUGIN and str(PLUGIN_DIR.parent) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR.parent))
@@ -1080,6 +1081,14 @@ class PageTests(unittest.TestCase):
                              message="非常私密的等待内容"))
         self.page._toggle_diag()
         self.assertNotIn("非常私密的等待内容", self.page.diag.text())
+
+    def test_show_menu_no_import_error(self):
+        """更多菜单可构建（回归：menu_qss 是 theme 单例方法，曾误当模块级函数导入）。"""
+        from floatisle.ui.theme import theme
+        bg, fg, sel = theme.menu_qss()           # 接口存在且返回三元组
+        self.assertTrue(all(isinstance(c, str) for c in (bg, fg, sel)))
+        menu = self.page._build_menu()           # 构建与弹出分离，测试不进模态 exec
+        self.assertEqual(len(menu.actions()), 3)  # 复制配置 / 诊断开关 / 清理历史
 
     def test_unwire_stops_rebuilds(self):
         """断开后 events_changed 不再触达页面（mock 必须在接线前替换类方法）。"""

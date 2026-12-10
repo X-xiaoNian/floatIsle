@@ -469,7 +469,7 @@ v1 开发完成后至少验证：
 
 ## 16. 放置与交付说明
 
-开发阶段插件先放在 `data/plugins/claude_panel/`，保持自用插件定位，不纳入主程序内置功能。若未来需要随安装包分发，再单独评估安装布局和 manifest，不属于本次 v1 设计范围。
+插件源码放在仓库 `plugins/claude_panel/`（2026-12-10 起进仓库）；运行期主程序扫描的 `data/plugins/` 是指向它的目录联接（junction），PluginManager 与主程序零改动。保持自用插件定位，不纳入主程序内置功能，也不随安装包分发（打包脚本不碰 `plugins/`）。若未来需要随安装包分发，再单独评估安装布局和 manifest，不属于本次 v1 设计范围。
 
 本文件是 v1 的完整开发规格。开发 AI 应按本文一次性完成实现、测试和自查；不需要等待用户逐阶段确认。遇到本文明确列为待实测的外部行为，应先在目标环境探针验证，再按结果实现并记录证据。
 
@@ -905,7 +905,7 @@ Hook 未安装时提供一个轻量配置引导区域，不要把整页变成配
 
 ### 23.1 变更清单
 
-插件本体（`data/plugins/claude_panel/`，data/ 不进仓库，随工作区交付）：
+插件本体（仓库 `plugins/claude_panel/`，进仓库；运行期 `data/plugins/` 是指向它的 junction，data/ 不进仓库）：
 
 | 文件 | 职责 |
 | --- | --- |
@@ -935,7 +935,8 @@ Hook 未安装时提供一个轻量配置引导区域，不要把整页变成配
 
 ### 23.2 安装与启用步骤（本机已执行）
 
-1. 插件目录放 `data/plugins/claude_panel/`（已在）；
+1. 插件目录在仓库 `plugins/claude_panel/`（已迁入仓库；`data\plugins` 为指向它的
+   junction——重建：删除空 `data\plugins` 后 `mklink /J data\plugins plugins`）；
 2. `config.json` → `plugins.enabled` 加 `claude_panel`（已加）；
 3. 重启浮屿——PluginManager 扫描、P5 依赖检查、`setup(ctx)` 构造页面与双服务；
 4. （hooks 通道）页面「更多 → 复制 Hooks 配置」，把片段合并进
@@ -1020,3 +1021,17 @@ Hook 未安装时提供一个轻量配置引导区域，不要把整页变成配
    缺的事件键；
 6. 探针遗留（scratch/hook-probe/）已清理；临时截图脚本 scratch/shots_claude_panel.py
    按 AGENTS 约定留待收尾删除。
+
+### 23.9 验收后修正与仓库迁移（2026-12-10）
+
+1. **菜单 ImportError（用户实测报告）**：`page.py` `_show_menu` 写了
+   `from floatisle.ui.theme import menu_qss`——`menu_qss` 是 theme 单例的方法
+   （theme.py），不是模块级函数。修正为调 `theme.menu_qss()`；回归中发现同一
+   函数还有 `QtCore.QCursor` 应为 `QtGui.QCursor` 的第二个错，一并修正。
+2. **测试挂死修正**：回归测试原先补丁 `QMenu.exec` 拦不住 PySide6 的静态重载，
+   真实模态 `exec()` 把测试进程永久阻塞。生产代码改为「构建与弹出分离」
+   （`_build_menu()` / `_show_menu()`），测试直接调 `_build_menu()`，不再进模态。
+3. **插件进仓库**：按用户要求建仓库顶层 `plugins/` 目录，`claude_panel/` 迁入；
+   `data\plugins` 改为指向它的 junction（mklink /J），主程序 PluginManager 默认
+   扫 `data/plugins` 零改动读到插件。`tests/test_claude_panel.py` 的 `PLUGIN_DIR`
+   改指仓库路径；AGENTS.md 仓库布局、本文 §16/§23.1/§23.2 同步更新。

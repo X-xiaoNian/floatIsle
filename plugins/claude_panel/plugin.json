@@ -1,0 +1,14 @@
+{
+  "id": "claude_panel",
+  "name": "Claude Code 面板",
+  "description": "会话状态、等待事件与快速回到终端（Claude Code hooks 落盘 + 会话扫描双通道）",
+  "version": "1.0.0",
+  "api_version": 1,
+  "dependency_mode": "hybrid",
+  "dependencies": {
+    "python": ">=3.12",
+    "packages": {
+      "PySide6-Essentials": ">=6.8"
+    }
+  }
+}
