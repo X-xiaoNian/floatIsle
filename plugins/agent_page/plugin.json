@@ -1,0 +1,14 @@
+{
+  "id": "agent_page",
+  "name": "Agent 仪表盘",
+  "description": "Claude Code / DSH 本地会话工作台（KPI 概览 / Provider 筛选 / 会话列表与详情）。守望与生命感接线仍在主程序。",
+  "version": "1.0.0",
+  "api_version": 1,
+  "dependency_mode": "hybrid",
+  "dependencies": {
+    "python": ">=3.12",
+    "packages": {
+      "PySide6-Essentials": ">=6.8"
+    }
+  }
+}

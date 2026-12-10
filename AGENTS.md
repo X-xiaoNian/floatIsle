@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**88 个 .py、约 36 115 行**。
+规模基线（统计方法见 8.2）：**87 个 .py、约 34 721 行**（仓库顶层 `plugins/` 另有 claude_panel 11 个 + agent_page 2 个插件源码文件，不计入此数）。
 
-按包：`ui/` 16 486（25 = 顶层 16 + `pages/` 9） · `services/` 9 741（23 = 顶层 18 + `agent/` 5） · `core/` 4 086（11 = 顶层 8 + `life/` 3） · `snip/` 2 148（9） · `live/` 1 888（11） · 根 `app.py` + `__init__.py` 1 038（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 15 033（24 = 顶层 16 + `pages/` 8） · `services/` 9 793（23 = 顶层 18 + `agent/` 5） · `core/` 4 087（11 = 顶层 8 + `life/` 3） · `snip/` 2 148（9） · `live/` 1 888（11） · 根 `app.py` + `__init__.py` 1 044（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -83,11 +83,11 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                37 个 unittest 文件（933 基线用例 + test_claude_panel 插件测试）
+├─ tests\                37 个 unittest 文件（1073 基线用例，含 test_claude_panel 插件测试）
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md / 插件\ + 截图
-├─ plugins\              插件源码目录，**进仓库**（当前只有 claude_panel/）
+├─ plugins\              插件源码目录，**进仓库**（当前有 claude_panel/ 与 agent_page/）
 ├─ .github\workflows\    build.yml（打 tag 才出包）
 ├─ models\               ASR 模型缓存，**不进仓库**（当前只有 dict\）
 ├─ data\                 运行期状态，**不进仓库**（见 4.1）；其中 data\plugins 是指向
@@ -107,6 +107,8 @@ D:\wisland-src\
 
 `.gitattributes` 定了换行：`*.py` / `*.txt` 强制 `eol=lf`，`*.bat` 用 `crlf`，`*.vbs` 当二进制。**新加的脚本按这个走**，别让 `core.autocrlf` 把整文件标成改动。
 
+**`plugins/agent_page/`（Agent 仪表盘插件，2026-12-10 轻拆）**：原内建页 `ui/pages/agent.py`（1591 行）整体搬入 `page.py`，import 改绝对路径；页面自建 `AgentService`、不碰宿主 ctx，`setup(ctx)` 返回 `[AgentPage(ctx)]`，页面 key 仍是 `agent`（导航/隐藏页/主页 usage 按钮跳转全部无感）。**守望 `services/agent/watch.py` 与 `services/agent/{model,providers,service}` 留守主程序**——生命感（LifeHost.on_agent）、收起态脉搏数字、设置页 Agent 卡仍直连 `ctx.agent_watch`，插件停用只丢仪表盘页。测试 `tests/test_agent_page.py`（77 个，CI 无插件目录时整类 skip）。
+
 **`plugins/claude_panel/`（Claude Code 控制面板插件，2026-12-10 进仓库）**：独立小插件，主程序零改动——PluginManager 默认扫 `external_dir=data/plugins`，而 `data\plugins` 是指向仓库 `plugins\` 的 junction（重建命令：`mklink /J data\plugins plugins`，须在 `data\plugins` 不存在时执行）。Hook 落盘在 `data/claude_panel/`（inbox/processed/failed/history.json，**不进仓库**）；把 hook 挂进用户 `~/.claude/settings.json` 的片段在页面「复制 Hooks 配置」里，**不要代写该文件**。测试在 `tests/test_claude_panel.py`（CI 无插件目录时整文件 skip，不影响主程序基线）；设计文档在 `docs/插件/ClaudeCode控制面板-设计.md`。改插件代码同样走第 3 节质量门，测试用 `python -m unittest tests.test_claude_panel --buffer`。
 
 最大的几个文件（行数为 2026-12-09 实测，会随改动浮动）：
@@ -116,7 +118,6 @@ D:\wisland-src\
 | `ui/island.py` | 1927 | 主窗口：贴边、弹簧展开、毛玻璃、拖拽、命中、热键、页面栈 |
 | `ui/pages/home.py` | 1920 | 主页 + 消息页（含 Life Leads 消息牵引的直显降级渲染） |
 | `ui/pages/settings.py` | 1929 | 设置页（左栏十组索引 + 跨组搜索，`Row` 统一右对齐，含活岛效果、生命感开关与插件卡） |
-| `ui/pages/agent.py` | 1591 | Agent 页：会话仪表盘（KPI 概览 / 搜索与 Provider 筛选 / 会话列表 / 详情面板，页内自建 `AgentService`） |
 | `ui/pages/tools.py` | 1239 | 剪贴板页 + 翻译页（含实时字幕视图） |
 | `services/system.py` | 1239 | 音频设备、无线电、窗口枚举（含托盘唤出 `show_from_tray`）、性能采样 |
 | `ui/compact.py` | 1479 | 收起态三视图（时钟 / 形象 / 音乐）+ `PetFace` 表情 + 活动气泡与 Life Leads |
@@ -132,7 +133,7 @@ D:\wisland-src\
 | `core/` | `bg config crash langs life ocr plugin plugdeps __init__`（`life/` 是 G1 数字生命内核子包，`plugdeps.py` 是 P5 依赖检查，两者都纯标准库） |
 | `services/` | `audio clash clipboard favicon feishu feishu_calendar lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` + `agent/` 子包（`model providers service watch`） |
 | `ui/` | `absorb anim compact dragghost glass icons island life_host living lookup nav rest shape theme widgets __init__` |
-| `ui/pages/` | `agent base home info settings shots system tools __init__` |
+| `ui/pages/` | `base home info settings shots system tools __init__`（`agent` 已轻拆为 `plugins/agent_page/`） |
 | `live/` | `asr audio download http_util models paths pipeline segment service translate __init__` |
 | `snip/` | `annotate capture filing hotkey overlay pin service __init__` |
 | `learn/` | `dictionary dict_download service tokenizer wordbook __init__` |
@@ -140,7 +141,7 @@ D:\wisland-src\
 关键约定：
 
 - **16 个服务**挂在 `ctx.*` 上，全部在 `app.py:main()` 里按序构造（`app.py:234-251`）：`media audio brightness radio windows notify stocks weather clash translate lyrics clipboard mailcheck feishu live learn`，外加动作总线 `ctx.actions = Actions(ctx)`（`app.py:20`）。此后还陆续挂了 `ctx.rest`（休息教练）、`ctx.absorb`（可吞噬）、`ctx.feishu_calendar`、`ctx.agent_watch`（Agent 守望）、`ctx.perf`（性能采样）、`ctx.life_host`（生命感宿主，G2）——它们不在「16 个」的编号里，但同样在 `main()` 里按依赖顺序构造。
-- **10 个页面**是 `app.py:308` 的 `pages` 列表（其后还有 `PluginManager` 拼进来的插件页）。新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key/glyph/title/height`）+ 加进这个列表，导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 自动生成。
+- **9 个页面**是 `app.py` 里 `main()` 的 `pages` 列表（其后还有 `PluginManager` 拼进来的插件页：claude_panel 与 agent_page，见仓库顶层 `plugins/`）。新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key/glyph/title/height`）+ 加进这个列表，导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 自动生成。
 - 页面构造**需要 `ctx` 上全套服务**已就绪。想单独把某个页面拉起来验证，必须先把 16 个服务按 `main()` 的顺序都建出来，否则属性缺失。
 - `floatisle/ui/pages/__init__.py` 是**空文件**，`from floatisle.ui.pages import HomePage` 一定失败。按模块导入：`from floatisle.ui.pages.home import HomePage`。
 - 设置页的 key 是 **`cfg`**，不是 `set`。
@@ -180,8 +181,9 @@ D:\wisland-src\
 | `perf` | `ui/pages/system.py:352` `PerfPage` | 性能 | 296 |
 | `clip` | `ui/pages/tools.py:144` `ClipboardPage` | 剪贴板 | 400 |
 | `trans` | `ui/pages/tools.py:568` `TranslatePage` | 翻译 | 330 |
-| `agent` | `ui/pages/agent.py:1219` `AgentPage` | Agent | 620 |
 | `cfg` | `ui/pages/settings.py` `SettingsPage` | 设置 | 380 |
+
+**插件页**：`agent`（`plugins/agent_page/` `AgentPage`，标题 Agent，高 620，页内自建 `AgentService`）与 `claude_panel`（`plugins/claude_panel/` `ClaudePanelPage`）经 `PluginManager.load_enabled` 拼进导航；`plugins.enabled` 不含对应插件时该页不出现（`island.show_page` 对未知 key 直接忽略，主页 usage 按钮等跳转安全空转）。表头与构建细节见 §2.6 与仓库 `plugins/` 内各 `plugin.json`。
 
 **死页面**：无（2026-12-09 已把从未注册的 `TasksPage` 连同其独占的 `WinCard` 删除，备案见 §9.2；新页面照 §2.2 页面表注册）。
 
@@ -328,7 +330,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**933 个用例全过**（`test_life_host` 109 / `test_agent_providers` 94 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_agent_model` 18 / `test_life_leads` 18 / `test_config` 16 / `test_mail_accounts` 16 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_petface` 14 / `test_settings_page` 14 / `test_favicon` 12 / `test_living` 12 / `test_mail_dedupe` 12 / `test_resilience` 11 / `test_longshot` 10 / `test_rest` 10 / `test_clip_pin` 8 / `test_msg_row_click` 8 / `test_pages_extra` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_desktop` 4 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 47 秒。
+当前基线：**1073 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_config` 16 / `test_settings_page` 15 / `test_feishu_calendar` 15 / `test_petface` 14 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_desktop` 9 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 51 秒。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
 
 测试五条纪律：
 

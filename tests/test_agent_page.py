@@ -14,11 +14,18 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+PLUGIN_DIR = Path(__file__).resolve().parent.parent / "plugins" / "agent_page"
+HAVE_PLUGIN = (PLUGIN_DIR / "__init__.py").is_file()
+if HAVE_PLUGIN and str(PLUGIN_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_DIR.parent))
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -34,8 +41,8 @@ from floatisle.services.agent.model import (
 )
 from floatisle.services.agent.providers import ScanResult
 from floatisle.services.agent.service import RoundResult
-import floatisle.ui.pages.agent as agent_page
-from floatisle.ui.pages.agent import AgentPage, _ROW_H, _rel_time
+import plugins.agent_page.page as agent_page
+from plugins.agent_page.page import AgentPage, _ROW_H, _rel_time
 from floatisle.ui.pages.home import ACTIONS, PAGE_ACTIONS
 from floatisle.ui.theme import G, theme
 
@@ -107,6 +114,7 @@ class _Base(unittest.TestCase):
 
 
 # ---------------------------------------------------------------- 页面基本契约
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class BaseTests(_Base):
     def test_identity(self):
         self.assertEqual((self.page.key, self.page.glyph, self.page.title),
@@ -123,6 +131,7 @@ class BaseTests(_Base):
 
 
 # ---------------------------------------------------------------- Provider 筛选
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class FilterTests(_Base):
     """筛选维度按视觉稿改成 Provider（全部 / Claude Code / DeepSeek Harness / Cursor）。
 
@@ -178,6 +187,7 @@ class FilterTests(_Base):
 
 
 # ---------------------------------------------------------------- 搜索与排序
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class SearchSortTests(_Base):
     def setUp(self):
         super().setUp()
@@ -221,6 +231,7 @@ class SearchSortTests(_Base):
 
 
 # ---------------------------------------------------------------- 选中与详情
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class SelectTests(_Base):
     def setUp(self):
         super().setUp()
@@ -256,6 +267,7 @@ class SelectTests(_Base):
 
 
 # ---------------------------------------------------------------- 详情操作
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class DetailActionTests(_Base):
     def setUp(self):
         super().setUp()
@@ -274,25 +286,26 @@ class DetailActionTests(_Base):
         self.assertEqual(QtWidgets.QApplication.clipboard().text(), r"D:\wisland-src")
 
     def test_open_missing_directory_reports(self):
-        with patch("floatisle.ui.pages.agent.os.path.isdir", return_value=False), \
-                patch("floatisle.ui.pages.agent.bg.launch") as launch:
+        with patch("plugins.agent_page.page.os.path.isdir", return_value=False), \
+                patch("plugins.agent_page.page.bg.launch") as launch:
             self.page._on_action("open_dir")
         launch.assert_not_called()
         self.assertIn("目录不存在", self.page.status.text())
 
     def test_open_existing_directory_launches(self):
-        with patch("floatisle.ui.pages.agent.os.path.isdir", return_value=True), \
-                patch("floatisle.ui.pages.agent.bg.launch") as launch:
+        with patch("plugins.agent_page.page.os.path.isdir", return_value=True), \
+                patch("plugins.agent_page.page.bg.launch") as launch:
             self.page._on_action("open_dir")
         launch.assert_called_once_with(r"D:\wisland-src")
 
     def test_short_id_truncates(self):
-        from floatisle.ui.pages.agent import _short_id
+        from plugins.agent_page.page import _short_id
         self.assertEqual(_short_id("abc"), "abc")
         self.assertTrue(_short_id("abcdef01-2345-6789-abcd-ef0123456789").startswith("abcdef01…"))
 
 
 # ---------------------------------------------------------------- 详情折叠
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class LayoutTests(_Base):
     """详情是滑出层：默认收起；点会话展开；窄宽度下变成「一次只看一块」。
 
@@ -346,6 +359,7 @@ class LayoutTests(_Base):
 
 
 # ---------------------------------------------------------------- 刷新节流
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class GapTests(_Base):
     def test_gap_default_when_missing(self):
         cfg.data["agent"].pop("refresh_s", None)
@@ -397,6 +411,7 @@ class GapTests(_Base):
 
 
 # ---------------------------------------------------------------- 渲染
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class RenderTests(_Base):
     def test_refresh_disables_button_until_render(self):
         self.page.refresh()
@@ -471,6 +486,7 @@ class RenderTests(_Base):
 
 
 # ---------------------------------------------------------------- 空态
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class EmptyStateTests(_Base):
     def test_disabled_provider_wins(self):
         self.svc.enabled_list = []
@@ -497,6 +513,7 @@ class EmptyStateTests(_Base):
 
 
 # ---------------------------------------------------------------- 生命周期
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class LifecycleTests(_Base):
     def test_close_returns_true(self):
         self.assertTrue(self.page.close())
@@ -529,6 +546,7 @@ class LifecycleTests(_Base):
 
 
 # ---------------------------------------------------------------- 时间与行高
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class RelTimeTests(unittest.TestCase):
     NOW = 1764742800000
 
@@ -554,6 +572,7 @@ class RelTimeTests(unittest.TestCase):
         self.assertRegex(_rel_time(self.NOW - 40 * 86_400_000, self.NOW), r"^\d\d-\d\d$")
 
 
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class ListHitTests(_Base):
     def test_row_at_maps_y_to_index(self):
         self.render([_session("s%d" % i) for i in range(3)])
@@ -569,6 +588,7 @@ class ListHitTests(_Base):
 
 
 # ---------------------------------------------------------------- G3.2 capabilities
+@unittest.skipUnless(HAVE_PLUGIN, "插件目录不存在（CI / 未安装）")
 class CapabilityTests(_Base):
     """G3.2：详情面板按 manifest 的 can_open 门控「打开会话」，全名走 manifest。"""
 

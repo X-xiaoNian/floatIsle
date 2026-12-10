@@ -191,7 +191,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | 文件 | 行 | 职责 |
 | --- | ---: | --- |
 | `run.pyw` | — | 引导：检测到控制台就换 GUI 解释器重启；`_Tee` 把 stdout/stderr 写 `data/floatisle.log`；`--guard <pid>` 守护模式 |
-| `floatisle/app.py` | 1029 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 16 个服务 → 10 个页面 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
+| `floatisle/app.py` | 1032 | `main()`：QApplication → 崩溃记录 → 抢锁（`QLockFile`）→ 16 个服务 → PluginManager（先于页面：设置页建插件卡要读它）→ 9 个内建页面 → 插件页拼进 → Island → 热键 → 右键菜单；`Actions` 是页面调用的动作总线；`shutdown()` 收尾 |
 | `floatisle/core/config.py` | 446 | `DEFAULTS` + 点号路径读写；`save()` 走临时文件 + `os.replace` |
 | `floatisle/core/bg.py` | 96 | 线程池 + `run_bg(fn, on_done=, on_error=)`，结果回主线程；`on_ui_thread()` / `submit_bg()`（P4 插件任务复用同池） |
 | `floatisle/core/crash.py` | 540 | 会话日志、faulthandler、心跳、退出码解释、`data/crash/` 轮转（`KEEP = 40`） |
@@ -202,7 +202,7 @@ app.py ──► ui/ ──► services/ ──► core/
 
 16 个服务（`app.py` 里的 `ctx.*`）：`media` `audio` `brightness` `radio` `windows` `notify` `stocks` `weather` `clash` `translate` `lyrics` `clipboard` `mailcheck` `feishu` `live` `learn`，外加动作总线 `actions`。
 
-10 个页面（`app.py` 的 `pages` 列表，key / 标题 / 默认高度）：
+9 个内建页面（`app.py` 的 `pages` 列表，key / 标题 / 默认高度；插件页 `agent` 与 `claude_panel` 由 PluginManager 另行拼进）：
 
 | key | 标题 | 高 | 文件 |
 | --- | --- | ---: | --- |
@@ -214,10 +214,11 @@ app.py ──► ui/ ──► services/ ──► core/
 | `perf` | 性能 | 296 | 同上（`PerfPage`） |
 | `clip` | 剪贴板 | 400 | `ui/pages/tools.py`（同文件另有 `TranslatePage`）；页内分「剪贴板 / 截图」两类，截图网格在 `ui/pages/shots.py` 的 `ShotGallery` |
 | `trans` | 翻译 | 330 | 同上 |
-| `agent` | Agent | 620 | `ui/pages/agent.py` |
 | `cfg` | 设置 | 380 | `ui/pages/settings.py` |
 
-新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key` / `glyph` / `title` / `height`）+ 加进 `app.py:256` 的列表。导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 过滤后自动生成，不需要手动改图标组。
+**插件页**（经 `PluginManager.load_enabled` 拼进同一列表，`plugins.enabled` 不含即不出现）：`agent`（Agent，620，`plugins/agent_page/`，2026-12-10 自内建页轻拆）与 `claude_panel`（`plugins/claude_panel/`）。
+
+新页面 = 继承 `ui/pages/base.py` 的 `Page`（设 `key` / `glyph` / `title` / `height`）+ 加进 `app.py` 的列表。导航栏由 `Island.refresh_pages()` 按 `island.hidden_pages` 过滤后自动生成，不需要手动改图标组。
 
 ### UI 层
 
@@ -235,7 +236,7 @@ app.py ──► ui/ ──► services/ ──► core/
 | `services/favicon.py` | 420 | 站点图标抓取（直连 `favicon.ico` → favicon.im → DuckDuckGo，再退回解析 `<link rel=icon>`），落 `data/favicons/`；自带代理探测 |
 | `ui/pages/settings.py` | 1929 | 设置页：左栏十组索引（`GroupRail`，`RAIL_H=32` 一屏列全）+ 顶部跨组搜索（`show_hits` 按卡粒度命中）+ 单组显示（`show_group`）；`Row` 统一右对齐（`CTRL_W=240`）；`Switch` 定义在此文件；翻译卡片的密钥区按服务分两页；「服务 → 插件」卡片（P6）：目录行 +「打开」/「重新扫描」按钮、插件列表九态与失败态「详情」诊断 |
 | `ui/pages/system.py` | 313 | 控制中心 + 性能页（均已接进导航；死页 `TasksPage` 与其独占的 `WinCard` 已于 2026-12-09 删除） |
-| `ui/pages/agent.py` | 1591 | Agent 页：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达）；G3 起按钮按 manifest 的 `can_open` 门控（Cursor 不可开） |
+| `plugins/agent_page/page.py` | 1597 | Agent 页插件（2026-12-10 自 `ui/pages/agent.py` 轻拆，守望与 `services/agent/` 留守主程序）：仪表盘式「数据概览」（四张 KPI 卡 + 一条 Provider 堆叠条与图例）、「会话监控」（搜索 / Provider 胶囊 / 排序 + 紧凑两行会话卡，悬停显示完整路径）、点卡片滑出的详情面板（Token 2×2 + 会话信息 + 三个操作，再点同一张或 × 收回）、按 `agent.refresh_s` 节流；窄宽度改成列表/详情二选一并占满整宽。`_open_session()` 负责「打开会话」：Claude 走 `claude --resume`，Harness 只唤前台（桌面端不支持按会话直达）；G3 起按钮按 manifest 的 `can_open` 门控（Cursor 不可开） |
 | `ui/theme.py` | 563 | 八套配色（`PALETTES`，含 auto / custom 共 10 项 `THEME_NAMES`）、字体、`G` 图标码位 |
 | `ui/glass.py` · `ui/shape.py` · `ui/anim.py` · `ui/nav.py` | 237 / 298 / 64 / 236 | 毛玻璃取样、液态形状、弹簧、导航栏 |
 

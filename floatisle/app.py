@@ -262,7 +262,8 @@ def main():
     from .ui.pages.system import ControlsPage, PerfPage, styled_menu
     from .ui.pages.settings import SettingsPage
     from .ui.pages.tools import ClipboardPage, TranslatePage
-    from .ui.pages.agent import AgentPage
+    # Agent 页已轻拆为插件 plugins/agent_page/（2026-12-10）：经 PluginManager
+    # 的 load_enabled 拼进 pages，导航栏 / 隐藏页过滤与内建页走同一条路。
     from .ui.theme import KIND_COLORS, THEME_NAMES, G, theme
     from .ui.widgets import glyph_pixmap
 
@@ -313,7 +314,7 @@ def main():
     ctx.plugins = PluginManager(ctx)
 
     pages = [HomePage(ctx), MessagesPage(ctx), StocksPage(ctx), WeatherPage(ctx), ControlsPage(ctx),
-             PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx), AgentPage(ctx),
+             PerfPage(ctx), ClipboardPage(ctx), TranslatePage(ctx),
              SettingsPage(ctx)]
 
     # 插件一阶段（docs/plugins/phase1-implementation.md）：在 Island 构造前拼进

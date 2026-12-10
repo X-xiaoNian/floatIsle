@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Agent 页：把 Claude Code / DeepSeek Harness 的本地会话记录汇成一个工作台。
+"""Agent 页插件（agent_page）：把 Claude Code / DeepSeek Harness 的本地会话记录汇成一个工作台。原为内建页 ui/pages/agent.py，2026-12-10 轻拆为插件（守望 services/agent/watch.py 与生命感接线留守主程序，本插件只带仪表盘页面）。
 
 对外只有 `AgentPage`（导航第 8 项，key `agent`）。数据由
 `floatisle.services.agent.service.AgentService` 提供，本模块不认任何文件格式，
@@ -34,16 +34,16 @@ import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ...core import bg
-from ...core.config import cfg
-from ...services.agent.model import (STATUS_ACTIVE, STATUS_COMPLETED, STATUS_IDLE,
+from floatisle.core import bg
+from floatisle.core.config import cfg
+from floatisle.services.agent.model import (STATUS_ACTIVE, STATUS_COMPLETED, STATUS_IDLE,
                                      STATUS_LABELS, AgentSession, fmt_tokens,
                                      provider_full_name, provider_label)
-from ...services.agent.service import AgentService, RoundResult
-from ..theme import G, W, icon_font, theme, ui_font
-from ..widgets import (IconButton, Label, LineEdit, ScrollArea, Themed, glyph_pixmap,
+from floatisle.services.agent.service import AgentService, RoundResult
+from floatisle.ui.theme import G, W, icon_font, theme, ui_font
+from floatisle.ui.widgets import (IconButton, Label, LineEdit, ScrollArea, Themed, glyph_pixmap,
                        hbox, painter, vbox)
-from .base import Page
+from floatisle.ui.pages.base import Page
 
 Qt = QtCore.Qt
 QRectF = QtCore.QRectF

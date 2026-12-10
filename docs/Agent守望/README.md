@@ -25,7 +25,8 @@
 
 1. `AgentService`（`services/agent/service.py`）是**拉取式**的：`refresh(on_done) -> bool`，
    代次 + `_pending` 计数做逻辑取消，无信号、无定时器。Agent 页持有自己的实例
-   （`ui/pages/agent.py` 的 `__init__` 里 `self.service = AgentService()`），`on_show` + 手动按钮触发。
+   （`plugins/agent_page/page.py` 的 `__init__` 里 `self.service = AgentService()`，2026-12-10
+   自 `ui/pages/agent.py` 轻拆为插件），`on_show` + 手动按钮触发。
 2. `app.py` 里已经有第二个实例 `pulse_svc` + `agent_timer`（活岛「运行中 Agent 数量」脉搏），
    但它**只在 `living.context == "ide"` 且收起时才扫**，数的是 `status == STATUS_ACTIVE` 的会话。
 3. **关键缺口**：按架构文档修正意见 #1，Claude Provider **永不产出 `active`**（只有
