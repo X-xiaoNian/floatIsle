@@ -47,6 +47,7 @@ KEY_NAMES = {
     "island.exclude_from_capture": "出现在截图里",
     "island.passthrough": "鼠标穿透",
     "island.edge_strip": "收起时留细边",
+    "island.glow": "呼吸灯",
     "island.living.enabled": "活岛效果",
     "island.living.morph": "形态记忆",
     "island.living.visual": "活视觉",
@@ -1264,7 +1265,10 @@ class SettingsPage(Page):
             Row("自动轮换", self._choice(
                 "island.auto_cycle_s",
                 [("不轮换", 0), ("30 秒", 30), ("60 秒", 60), ("2 分钟", 120)]),
-                "时钟与形象交替；改完需重启生效"))
+                "时钟与形象交替；改完需重启生效"),
+            Row("呼吸灯", self._switch("island.glow",
+                                      lambda v: self.island and self.island.update()),
+                "收起态远侧边缘的呼吸光带；颜色跟配色走，自定义档可单独改色"))
 
         b = self._card(
             "feel",

@@ -1288,31 +1288,53 @@ class Island(QtWidgets.QWidget):
         p.fillPath(path, g)
 
     def _paint_rest(self, p: QtGui.QPainter, path: QtGui.QPainterPath, bb: QtCore.QRectF):
-        # 5) 常态动画：底边渐变呼吸——远侧边缘一道柔和光带，亮度以 ~5.2s 周期缓慢起伏。
+        # 5) 常态动画：底边渐变呼吸——远侧边缘一道柔和辉光，亮度以 ~5.2s 周期缓慢起伏。
         #    （2026-12-08 用户裁定替换旧「边缘流光」：游走高光太弱，浅色主题下完全不可见）
-        #    颜色跟主题走（theme.glow）：深色板白光，浅色板用自带饱和色——白光在浅色
-        #    玻璃上白上叠白看不见，饱和色才读得出来；自定义档可在设置页改。
-        t = time.perf_counter() - self._t0
-        if not self.expanded:
-            glow = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(t * 1.2))       # 呼吸系数 0.45~1.0
+        #    v2 结构（2026-12-10）：halo 外围弥散 + core 核心光 + rim 贴边亮线。真实辉光
+        #    都是「核心亮、外围散」的双层结构，单层线性渐变平得像色块；深色板用加色
+        #    混合（CompositionMode_Plus，光的真实叠加），浅色板 source-over（浅 tint 上
+        #    加色直接顶成白）。呼吸曲线 s^1.35 让峰更立体、谷更平稳，叠一路 0.04 的微
+        #    波动免得机械。颜色「白掺主题色相」（theme.glow）；设置页可整体关掉
+        #    （island.glow）。三层共用一条渐变轴，开销 = 三次 fillRect。
+        if not self.expanded and cfg.get("island.glow", True):
+            t = time.perf_counter() - self._t0
+            s = 0.5 + 0.5 * math.sin(t * 1.2)
+            glow = clamp(0.45 + 0.55 * (s ** 1.35) + 0.04 * math.sin(t * 2.7 + 0.9), 0.0, 1.0)
             gc = theme.glow()
-            gr, gg, gb = gc.red(), gc.green(), gc.blue()
-            a0 = int((90 if not theme.dark else 110) * glow)
+            base = (gc.red(), gc.green(), gc.blue())
+            a0 = (70 if theme.dark else 58) * glow   # v2 三层叠加 + 加色混合比单层亮得多，
+            p.save()                                  # 峰值从 110/90 压到这里（2026-12-10 用户反馈太亮）
             p.save()
             p.setClipPath(path)               # 光带只落在胶囊内部
+            if theme.dark:
+                p.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Plus)
             if self.edge in ("top", "bottom"):
                 y_far = bb.bottom() if self.edge != "bottom" else bb.top()
+                sign = -1.0 if self.edge != "bottom" else 1.0
                 band = max(14.0, bb.height() * 0.45)
-                g = QtGui.QLinearGradient(0, y_far, 0,
-                                          y_far - band if self.edge != "bottom" else y_far + band)
+
+                def band_fill(color, alpha, depth):
+                    g = QtGui.QLinearGradient(0.0, y_far, 0.0, y_far + sign * band * depth)
+                    g.setColorAt(0.0, QtGui.QColor(*color, round(alpha)))
+                    g.setColorAt(1.0, QtGui.QColor(*color, 0))
+                    p.fillRect(self.rect(), QtGui.QBrush(g))
             else:
                 x_far = bb.right() if self.edge == "left" else bb.left()
+                sign = -1.0 if self.edge == "left" else 1.0
                 band = max(14.0, bb.width() * 0.45)
-                g = QtGui.QLinearGradient(x_far, 0,
-                                          x_far - band if self.edge == "left" else x_far + band, 0)
-            g.setColorAt(0.0, QtGui.QColor(gr, gg, gb, a0))
-            g.setColorAt(1.0, QtGui.QColor(gr, gg, gb, 0))
-            p.fillRect(self.rect(), QtGui.QBrush(g))
+
+                def band_fill(color, alpha, depth):
+                    g = QtGui.QLinearGradient(x_far, 0.0, x_far + sign * band * depth, 0.0)
+                    g.setColorAt(0.0, QtGui.QColor(*color, round(alpha)))
+                    g.setColorAt(1.0, QtGui.QColor(*color, 0))
+                    p.fillRect(self.rect(), QtGui.QBrush(g))
+
+            def toward_white(k: float) -> tuple:
+                return tuple(round(v + (255 - v) * k) for v in base)
+
+            band_fill(base, a0 * 0.42, 1.00)           # halo：外围弥散
+            band_fill(toward_white(0.30), a0 * 0.62, 0.38)   # core：核心光
+            band_fill(toward_white(0.55), a0 * 0.72, 0.10)   # rim：贴边亮线
             p.restore()
         # 6) 收起状态内容（按压形变参数由 _tick 算好写进 compact，这里只读）
         if self.compact_a.x > 0.01 and (not self.edge_strip or self.mode == "drag"):

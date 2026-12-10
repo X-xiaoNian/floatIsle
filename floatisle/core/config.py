@@ -41,6 +41,7 @@ DEFAULTS: dict = {
         "pinned": False,            # 旧版"保持展开"（兼容）
         "compact_view": "clock",    # 收起态视图：clock / pet / music（滚轮切换）
         "edge_strip": False,        # 收起时仅显示沿吸附边的 4 像素细条
+        "glow": True,               # 收起态远侧边缘的呼吸光带（颜色跟配色 glow 走）
         "auto_cycle_s": 30,         # 时间天气与小形象自动轮换的间隔（秒），0 = 不轮换
         "passthrough": False,       # 可穿透：鼠标穿过灵动岛，只响应右键（不影响展开 / 收起）
         "autostart": False,         # 开机自启：启动时按它补写 HKCU\…\Run（设置页开关同步它）

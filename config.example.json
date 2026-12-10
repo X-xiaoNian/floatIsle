@@ -20,6 +20,7 @@
     "pinned": false,
     "compact_view": "clock",
     "edge_strip": false,
+    "glow": true,
     "auto_cycle_s": 30,
     "passthrough": false,
     "autostart": false,
