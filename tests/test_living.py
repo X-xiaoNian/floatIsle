@@ -78,7 +78,7 @@ class LivingMovingTests(unittest.TestCase):
         self.assertAlmostEqual(self.living._tint.x, 0.0, places=3)
 
     def test_proportion_alone_counts_as_moving(self):
-        """细长形变单独活动也不许丢帧（直接推弹簧：公开入口会连 pulse 一起动）。"""
+        """细长形变单独活动也不许丢帧（直接推弹簧验证；公开入口 _on_foreground 只动这一根）。"""
         self.living._proportion.to(1.0, 220.0, 0.8)
         self.assertTrue(self.living.moving())
         settle(self.living)
@@ -113,9 +113,8 @@ class LivingMovingTests(unittest.TestCase):
         self.assertFalse(self.living.moving())
 
     def test_every_spring_pins_moving_until_rest(self):
-        """五组弹簧逐个验证：离靶即活动，收敛即安静（判定与 step 集合一一对应）。"""
+        """四组弹簧逐个验证：离靶即活动，收敛即安静（判定与 step 集合一一对应）。"""
         cases = (
-            (self.living._pulse, 1.4, 190.0, 0.55),
             (self.living._bulge, 1.15, 240.0, 0.62),
             (self.living._tint, 0.35, 450.0, 0.9),
             (self.living._proportion, 1.0, 220.0, 0.8),
@@ -166,12 +165,15 @@ class LivingMovingTests(unittest.TestCase):
 
     def test_foreground_wakes_and_finally_quiets(self):
         """IDE 上下文：目标推进期间有帧；全部收敛后即使 context 还是 ide 也归于安静
-        （旧实现按 pulse 位置判活动，1.4 永远 > 0.05，展开态会永久 60fps 空转）。"""
+        （旧实现按 pulse 位置判活动，1.4 永远 > 0.05，展开态会永久 60fps 空转）。
+        另钉：IDE 前台只做细长尺寸记忆，不再产生任何边框形变波（2026-12-10 撤）。"""
         self.living._on_foreground(KIND_IDE)
         self.assertTrue(self.living.moving())
         settle(self.living)
         self.assertEqual(self.living.context, KIND_IDE)
-        self.assertFalse(self.living.moving(), "IDE 呼吸波只在收起态画；展开态静止后应停帧")
+        self.assertFalse(self.living.moving(), "IDE 细长形变收敛后应停帧")
+        self.assertIsNone(self.living.wave(100.0),
+                          "IDE 前台不得再返回形变波（呼吸波已撤）")
         # ide → media：mode 不变（都是 context），但弹簧目标变了，仍要唤醒
         self.events.clear()
         self.living._on_foreground(KIND_MEDIA)

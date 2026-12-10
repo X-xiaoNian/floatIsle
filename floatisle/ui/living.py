@@ -4,8 +4,7 @@
 这个模块是「Living Island」唯一允许判断前台窗口、唯一持有活岛状态的地方。
 `ui/island.py` 只从这里读三个数字：尺寸倍数、形变波函数、染色层，加上一个
 「要不要变成细边」的布尔；它不认识 ide / media / chat，也不认识任何服务。
-
-三个状态（规范 §1.4）：
+形变波只剩新消息鼓起一种（沿边框游走的 IDE 呼吸波已于 2026-12-10 撤掉）。
 
     idle       什么都没发生，岛跟以前完全一样
     context    前台应用给出上下文（IDE / 媒体 / 全屏 / 聊天）
@@ -27,7 +26,7 @@ from ..core.config import cfg
 from ..core.crash import note, warn
 from ..services.system import ForegroundWatcher, WindowService
 from .anim import Spring, clamp
-from .shape import bulge, pulse, tint as tint_color
+from .shape import bulge, tint as tint_color
 
 MODE_IDLE = "idle"
 MODE_CONTEXT = "context"
@@ -71,14 +70,13 @@ class Living(QtCore.QObject):
         self.started_at = time.perf_counter()
         self._mode_at = self.started_at
 
-        # 形变参数（弹簧，都归零就是「岛跟以前一样」）
-        self._pulse = Spring(0.0, 190.0, 0.55, 0.004)     # 呼吸幅度（像素）
+        # 形变参数（弹簧，都归零就是「岛跟以前一样」）。IDE 呼吸形变波已撤
+        # （2026-12-10 用户反馈效果不好）：不再有沿边框游走的正弦波，形变只剩鼓起。
         self._bulge = Spring(1.0, 240.0, 0.62, 0.002)     # 鼓起倍数
         self._tint = Spring(0.0, 150.0, 0.9, 0.004)       # 染色强度
         self._proportion = Spring(0.0, 220.0, 0.8, 0.004)  # 0=正常 1=细长
         self._absorb = Spring(0.0, 320.0, 0.7, 0.004)     # 0..1 吸入进度
         self._tint_col = QtGui.QColor(255, 255, 255)
-        self._phase = 0.0
         self._absorb_until = 0.0
         self._on_done = None
         self._reentry = MODE_IDLE     # 从吸入/卫星回到哪儿
@@ -116,7 +114,6 @@ class Living(QtCore.QObject):
         self._bump_on = False
         self._absorb_until = 0.0
         self._on_done = None
-        self._pulse.snap(0.0)
         self._bulge.snap(1.0)
         self._tint.snap(0.0)
         self._proportion.snap(0.0)
@@ -155,14 +152,13 @@ class Living(QtCore.QObject):
         moved = False
         if not self.morph:
             moved = self._target(self._proportion, 0.0, 220.0, 0.8)
-            moved = self._target(self._pulse, 0.0, 190.0, 0.55) or moved
         elif self.mode == MODE_ABSORBING:
             return
         else:
-            # 吸入期间不让前台抢状态；结束后自然回落
+            # 吸入期间不让前台抢状态；结束后自然回落。
+            # 前台是 IDE 只做「细长」尺寸记忆——沿边框的呼吸形变波已撤（效果不好）。
             self.set_mode(MODE_IDLE if kind == KIND_OTHER else MODE_CONTEXT, f"前台 {kind}")
             moved = self._target(self._proportion, 1.0 if kind == KIND_IDE else 0.0, 220.0, 0.8)
-            moved = self._target(self._pulse, 1.4 if kind == KIND_IDE else 0.0, 190.0, 0.55) or moved
         if moved:
             # 目标变了就要唤醒帧循环（island 的 timer 停着时只有这条信号能拉起来）
             self.effects_changed.emit()
@@ -249,27 +245,17 @@ class Living(QtCore.QObject):
         return wx, hy
 
     def wave(self, half_extent: float):
-        """合成形变波：呼吸 + 鼓起。没有效果时返回 None（deform 走原路径）。"""
+        """合成形变波：新消息鼓起。没有效果时返回 None（deform 走原路径）。
+
+        早期的 IDE 呼吸形变波（pulse 分支）已撤：沿边框游走的正弦波观感不好，
+        现在形变只来自 bump 的鼓起，静止时（鼓起幅度 <0.4%）返回 None。
+        """
         if not self.enabled:
             return None
-        a = self._pulse.x
         g = self._bulge.x - 1.0
-        if abs(a) < 0.05 and abs(g) < 0.004:
+        if abs(g) < 0.004:
             return None
-        phases = []
-        if abs(a) >= 0.05:
-            phases.append(pulse(a, self._phase, 2))
-        if abs(g) >= 0.004:
-            phases.append(bulge(1.0 + g * 0.35, half_extent))
-        if not phases:
-            return None
-        if len(phases) == 1:
-            return phases[0]
-
-        def both(px, py, nx, ny):
-            return phases[0](px, py, nx, ny) + phases[1](px, py, nx, ny)
-
-        return both
+        return bulge(1.0 + g * 0.35, half_extent)
 
     def tint_layer(self) -> QtGui.QColor | None:
         """叠在毛玻璃上的染色层；强度为 0 时返回 None（不额外画一次）。"""
@@ -301,10 +287,9 @@ class Living(QtCore.QObject):
     def step(self, dt: float):
         if not self.enabled:
             return
-        for s in (self._pulse, self._bulge, self._tint, self._proportion, self._absorb):
+        for s in (self._bulge, self._tint, self._proportion, self._absorb):
             if not s.rest:
                 s.step(dt)
-        self._phase += dt * 1.6
         # 鼓起分两段：先鼓到 1.15，到点（或已到位）再弹回 1.0
         if self._bump_on:
             self._bump_t += dt
@@ -323,7 +308,7 @@ class Living(QtCore.QObject):
         """还有没有需要推进的活动。这是 island._needs_frames() 的唯一活岛判据，
         必须与 step() 实际推进的集合一一对齐（规范 §4.3）：
 
-        - 五组弹簧任一未静止（pulse / bulge / tint / proportion / absorb）；
+        - 四组弹簧任一未静止（bulge / tint / proportion / absorb）；
         - 鼓起两段还没走完（bump 的「回弹半程」是纯时间状态，不是弹簧）；
         - 吸入期限未到（finish_absorb 由 step 在期限点触发，停帧就永远停在半路）。
 
@@ -331,7 +316,7 @@ class Living(QtCore.QObject):
         """
         if self._bump_on or self.mode == MODE_ABSORBING:
             return True
-        for s in (self._pulse, self._bulge, self._tint, self._proportion, self._absorb):
+        for s in (self._bulge, self._tint, self._proportion, self._absorb):
             if not s.rest:
                 return True
         return False
