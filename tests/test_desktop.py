@@ -51,6 +51,50 @@ class DesktopTests(unittest.TestCase):
         island.nav.set_current("stock", emit=True)
         self.assertEqual(island.stack.currentWidget().key, "stock")
 
+    def test_page_order_applied_from_config(self):
+        """拖拽排序持久化后，刷新页面按 island.page_order 重排（home 固定第一位）。"""
+        cfg.set("island.page_order", ["trans", "weather"])
+        island = self.make_island()
+        self.assertEqual(island.nav.keys(), ["home", "trans", "weather", "stock"])
+
+    def test_nav_reorder_persists_order(self):
+        island = self.make_island()
+        island._on_nav_reordered(["home", "trans", "weather", "stock"])
+        self.assertEqual(cfg.get("island.page_order"), ["trans", "weather", "stock"])
+        self.assertEqual(island.nav.keys(), ["home", "trans", "weather", "stock"])
+
+    def test_nav_drag_moves_item(self):
+        island = self.make_island()
+        nav = island.nav
+        nav._drag_key = "trans"
+        nav._reorder_to(0)                       # 拖到最左
+        self.assertEqual(nav.keys()[0], "trans")
+        self.assertEqual(nav.current(), "trans")  # 高亮跟随拖动物
+
+    def test_nav_rects_fit_when_many_items(self):
+        """页面很多时整排不得溢出窗口右侧（用户反馈：菜单多了挤出屏幕）。"""
+        from floatisle.ui.nav import NavBar
+        items = [("p%d" % i, "x", "第%d页" % i) for i in range(14)]
+        nav = NavBar(items)
+        nav.resize(616, 36)
+        rects = nav._rects()
+        self.assertEqual(len(rects), 14)
+        self.assertLessEqual(rects[-1].right(), 616.0)
+        self.assertGreaterEqual(rects[0].left(), 0.0)
+
+    def test_nav_selected_last_item_not_covered_by_right_buttons(self):
+        """选中最后一项（胶囊展开）时不得压到右侧按钮区（用户反馈）。"""
+        from floatisle.ui.nav import NavBar
+        items = [("p%d" % i, "x", "页%d" % i) for i in range(12)]
+        nav = NavBar(items)
+        nav.add_right_button("x", "刷新", lambda: None)
+        nav.add_right_button("x", "设置", lambda: None)
+        nav.resize(616, 36)
+        reserved = sum(b.width() + 2 for b in nav.right_buttons)
+        nav.set_items(items, items[-1][0])       # 最后一项选中并展开
+        rects = nav._rects()
+        self.assertLessEqual(rects[-1].right(), 616 - reserved - 6 + 0.5)
+
     def test_drag_to_left_monitor_and_restore_after_display_reorder(self):
         island = self.make_island()
         primary = QtGui.QGuiApplication.primaryScreen()

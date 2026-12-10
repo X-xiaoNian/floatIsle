@@ -26,6 +26,7 @@ LONG_PRESS_MS = 380
 class NavBar(QtWidgets.QWidget):
     changed = QtCore.Signal(str)
     drag_requested = QtCore.Signal(QtCore.QPoint)
+    reordered = QtCore.Signal(list)      # 拖拽排序后的 key 顺序（第一位通常是 home）
 
     def __init__(self, items: list[tuple[str, str, str]], parent=None, height: int = 36):
         super().__init__(parent)
@@ -36,6 +37,8 @@ class NavBar(QtWidgets.QWidget):
         self.badges: dict[str, int] = {}
         self.set_items(items, items[0][0])
         self._press_pos: QtCore.QPoint | None = None
+        self._press_index = -1         # 长按命中的图标下标（→ 进入拖拽排序）
+        self._drag_key: str | None = None
         self._lp = QtCore.QTimer(self, singleShot=True, interval=LONG_PRESS_MS, timeout=self._long_press)
         self._t = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._last = time.perf_counter()
@@ -118,7 +121,11 @@ class NavBar(QtWidgets.QWidget):
 
     def _rects(self) -> list[QtCore.QRectF]:
         """「主页」标签固定在播放器封面正上方；最后一个标签放在与之对称的位置，
-        中间的标签按比例均分间距，整排左右居中。没有锚点时整组居中。"""
+        中间的标签按比例均分间距，整排左右居中。没有锚点时整组居中。
+
+        溢出保护：间距先压到 2px；仍放不下就整体等比缩窄图标宽度——
+        页面多了以后绝不把整排挤出窗口（用户反馈：菜单多了右侧顶出屏幕）。
+        """
         widths = [max(ICON_W * 0.7, s.x) for s in self.w]
         n = len(widths)
         right = sum(b.width() + 2 for b in self.right_buttons)
@@ -138,11 +145,41 @@ class NavBar(QtWidgets.QWidget):
         else:
             gap = GAP
             left = (self.width() - right - (sum(widths) + gap * (n - 1))) / 2
+        avail = self.width() - right - 6
+        if n > 1:
+            need = sum(widths) + gap * (n - 1)
+            if need > avail:                     # 第一档：压缩间距
+                gap = max(2.0, (avail - sum(widths)) / (n - 1))
+                need = sum(widths) + gap * (n - 1)
+            if need > avail and sum(widths) > 0:  # 第二档：整体等比缩窄
+                scale = max(0.5, (avail - 2.0 * (n - 1)) / sum(widths))
+                widths = [w * scale for w in widths]
+                gap = 2.0
+                if ax is not None:
+                    left = ax - widths[0] / 2
+                else:
+                    left = (self.width() - right - (sum(widths) + gap * (n - 1))) / 2
         x = max(2.0, left)
         out = []
         for w in widths:
             out.append(QtCore.QRectF(x, 2, w, h - 4))
             x += w + gap
+        # 最终右侧钳制：锚点模式 left 钉在主页中心，最后一项展开时仍可能越过
+        # 右侧按钮区（用户反馈「选中最后一个时胶囊被遮住」）。先整体左移，
+        # 左移不够再等比缩窄，保证最后一个矩形不压到右侧按钮。
+        limit = self.width() - right - 6
+        if out and out[-1].right() > limit:
+            shift = min(out[-1].right() - limit, max(0.0, out[0].left() - 2.0))
+            if shift:
+                out = [r.translated(-shift, 0) for r in out]
+        if out and out[-1].right() > limit and sum(widths) > 0:
+            room = max(40.0, limit - 2.0 - gap * (n - 1))
+            scale = max(0.4, room / sum(widths))
+            x = max(2.0, limit - (sum(widths) * scale + gap * (n - 1)))
+            out = []
+            for w in widths:
+                out.append(QtCore.QRectF(x, 2, w * scale, h - 4))
+                x += w * scale + gap
         return out
 
     def _hit(self, pos: QtCore.QPointF) -> int:
@@ -153,6 +190,9 @@ class NavBar(QtWidgets.QWidget):
 
     # --- 交互 ---
     def mouseMoveEvent(self, e):
+        if self._drag_key is not None:       # 排序模式：拖到哪就换到哪
+            self._reorder_to(e.position().x())
+            return
         i = self._hit(e.position())
         if i != self._hover_i:
             if self._hover_i >= 0:
@@ -165,6 +205,7 @@ class NavBar(QtWidgets.QWidget):
         if self._press_pos is not None and (e.position().toPoint() - self._press_pos).manhattanLength() > 4:
             # 在空白处按住并移动 -> 立即拖动灵动岛
             self._press_pos = None
+            self._lp.stop()
             self.drag_requested.emit(QtGui.QCursor.pos())
 
     def leaveEvent(self, e):
@@ -180,17 +221,55 @@ class NavBar(QtWidgets.QWidget):
         if i >= 0:
             self.set_current(self.items[i][0], emit=True)
             self._press_pos = None
+            self._press_index = i            # 长按图标 -> 拖拽排序
         else:
             self._press_pos = e.position().toPoint()
+            self._press_index = -1
+        self._lp.start()
 
     def mouseReleaseEvent(self, e):
         self._lp.stop()
+        if self._drag_key is not None:
+            self._drag_key = None
+            self._press_index = -1
+            self._press_pos = None
+            self.setCursor(Qt.CursorShape.PointingHandCursor if self._hover_i >= 0
+                           else Qt.CursorShape.ArrowCursor)
+            self.reordered.emit(self.keys())  # 顺序交给 island 持久化
+            return
         self._press_pos = None
+        self._press_index = -1
 
     def _long_press(self):
+        if self._press_index >= 0 and self._press_index < len(self.items):
+            self._drag_key = self.items[self._press_index][0]
+            self._press_pos = None
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+            self._kick()
+            return
         if self._press_pos is not None:
             self._press_pos = None
             self.drag_requested.emit(QtGui.QCursor.pos())
+
+    def _reorder_to(self, x: float) -> None:
+        """把拖动中的标签移到鼠标所在位置（跨过多项时逐项交换）。"""
+        if self._drag_key is None:
+            return
+        rects = self._rects()
+        target = 0
+        for i, r in enumerate(rects):
+            if x >= r.center().x():
+                target = i
+        keys = self.keys()
+        if self._drag_key not in keys:
+            return
+        src = keys.index(self._drag_key)
+        if target == src:
+            return
+        for lst in (self.items, self.full_w, self.w, self.hover):
+            lst.insert(target, lst.pop(src))
+        self.index = self.keys().index(self._drag_key)
+        self._kick()
 
     def wheelEvent(self, e):
         d = -1 if e.angleDelta().y() > 0 else 1

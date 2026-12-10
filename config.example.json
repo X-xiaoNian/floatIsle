@@ -7,6 +7,7 @@
     "screen": 0,
     "screen_name": "",
     "hidden_pages": [],
+    "page_order": [],
     "theme": "auto",
     "custom_palette": {},
     "hide_fullscreen": false,

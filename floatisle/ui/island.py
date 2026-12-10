@@ -332,6 +332,7 @@ class Island(QtWidgets.QWidget):
         self._place_nav()
         self.nav.changed.connect(self.show_page)
         self.nav.drag_requested.connect(self.begin_drag)
+        self.nav.reordered.connect(self._on_nav_reordered)
         self.content.hide()
         self.veil = _Veil(self)
         self._opacity: QtWidgets.QGraphicsOpacityEffect | None = None
@@ -547,10 +548,22 @@ class Island(QtWidgets.QWidget):
 
     def refresh_pages(self):
         hidden = cfg.get("island.hidden_pages") or []
-        items = [(pg.key, pg.glyph, pg.title) for pg in self.pages if pg.key == "home" or pg.key not in hidden]
+        items = [(pg.key, pg.glyph, pg.title) for pg in self.pages
+                 if pg.key == "home" or pg.key not in hidden]
+        # 用户拖拽过的顺序优先（island.page_order 只存图标 key，home 永远第一位）
+        order = cfg.get("island.page_order") or []
+        if isinstance(order, list) and order:
+            rank = {str(key): i for i, key in enumerate(order)}
+            items.sort(key=lambda t: (0 if t[0] == "home"
+                                      else 1 + rank.get(t[0], len(order))))
         current = self._page_key if any(key == self._page_key for key, _, _ in items) else "home"
         self.nav.set_items(items, current)
         self.show_page(current)
+
+    def _on_nav_reordered(self, keys: list) -> None:
+        """导航图标拖拽排序后持久化（home 固定第一位，不写进配置）。"""
+        cfg.set("island.page_order", [k for k in keys if k != "home"], save=True)
+        self.refresh_pages()
 
     def show_page(self, key: str):
         keys = self.nav.keys()

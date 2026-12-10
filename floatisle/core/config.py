@@ -27,6 +27,7 @@ DEFAULTS: dict = {
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
+        "page_order": [],           # 导航图标顺序（长按图标拖拽排序后写入）；空 = 默认顺序
         "theme": "auto",            # auto / light / dark / rouge / sky / twilight / aurora
                                     # / coral / ink / custom（配色见 ui/theme.py 的 PALETTES）
         "custom_palette": {},       # theme == "custom" 时的色板覆盖；空 = 用 ui/theme.py 的内置默认

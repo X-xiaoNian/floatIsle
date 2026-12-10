@@ -35,6 +35,7 @@ Windows 10 / 11 x64 · Python 3.10+ · PySide6
 
 - **液态外形**：与屏幕边缘以表面张力相连；拖动时拉丝、断开，松手吸附最近的边
 - **跨屏拖动**：从收起的胶囊或展开后的导航栏空白处拖，在目标屏松手
+- **页签排序**：长按导航栏里的图标可以拖动排序，顺序记在 `island.page_order`，页面多了会自动压缩间距和图标宽度、不会挤出屏幕
 - **位置固定**：设置里可钉在中上 / 中下 / 中左 / 中右，选中后不能再拖动
 - **收起态**：时钟 / 小形象 / 正在播放，滚轮切换；开飞书日历条后时钟旁常驻「下一场会议 · 倒计时」，会前几分钟岛鼓一下
 - **小形象**：发光双眼跟着鼠标看，靠近时随机换表情，按压会被挤歪
@@ -212,6 +213,7 @@ def setup(ctx):
 | `translate.provider` / `api_key` / `youdao.*` | 翻译服务商与密钥 |
 | `hotkeys.*` | 全局热键 |
 | `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒、`living.life.enabled` 生命感与 `living.life.agent_influence` Agent 事件影响开关（关掉后守望气泡与收起态计数照常）、`living.life.agent_strength` Agent 事件影响强度 0~1（设置页「影响强度」滑杆，1=默认观感，0 等于安静）、`living.life.reduce_motion` 减少动态（消息直显不播牵引动画），生命感默认关） |
+| `island.page_order` / `hidden_pages` | 导航图标顺序（长按图标拖拽后自动写入，home 固定第一位）、隐藏的页面 |
 | `mail.imap` | 多邮箱账户 |
 | `feishu.*` / `feishu.calendar.*` | 飞书开放平台配置、日历条（需日历只读权限 + 重新授权） |
 | `agent.enabled` / `refresh_s` / `watch_*` | Agent 扫描范围（claude / dsh / cursor）、刷新间隔、守望提醒（会话说完 / 读取失败时气泡） |
