@@ -12,6 +12,7 @@ from PySide6 import QtCore, QtGui
 
 from ..core import crash
 from .anim import clamp, ease_out
+from .skits import SKIT_BUILDERS, build_script
 from .theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from .widgets import rounded_pixmap
 
@@ -104,6 +105,16 @@ class PetFace:
         # 表现快照（update 写、paint 读）：当前表情与眨眼系数 0..1
         self._m = "default"
         self.blink = 0.0
+        # 表情小剧场（Pet Life 2.0）：一串「步」组成的短动作，由 update() 在
+        # 既有推进节奏里步进（无帧即无消耗，窗口隐藏时冻结、恢复后过期自愈）。
+        # 优先级在 flash / surprise 之下：更高优先级表现一出现立即打断清场。
+        self._skit_name = ""           # 当前场名（"" = 没在演）
+        self._skit_steps: list = []    # [(表情, 视线覆盖|None, 结束时刻)]
+        self._skit_i = 0
+        self._skit_until = 0.0         # 整场兜底期限（monotonic）
+        self._skit_total = 0.0         # 名义时长（宿主借视图 / 排期记账用）
+        self._skit_mood = ""           # 当前步表情（update 写、m 决策读）
+        self._skit_look = None         # 当前步视线覆盖 (tx, ty) 或 None
 
     # ---------- 事件 ----------
     def react(self, kind: str = "surprise"):
@@ -135,6 +146,68 @@ class PetFace:
     def clear_flash(self):
         self.flash_mood = ""
         self.flash_until = 0.0
+
+    # ---------- 表情小剧场（Pet Life 2.0） ----------
+    def start_skit(self, name: str, rng=None) -> bool:
+        """开一场普通小剧场；已在演或名字不认识返回 False。
+
+        剧本按区间随机抽时长（同一场每次节奏不同）；生成异常一律当没这场，
+        不外抛不拖绘制路径（与 on_near / on_poke 回调同款隔离）。"""
+        if self._skit_name or name not in SKIT_BUILDERS:
+            return False
+        try:
+            steps = build_script(name, rng)
+        except Exception:                      # noqa: BLE001 — 剧本坏了当没有
+            crash.warn(f"小剧场 {name} 生成异常")
+            return False
+        if not steps:
+            return False
+        self._skit_name = name
+        self._skit_steps = steps
+        self._skit_i = 0
+        self._skit_until = steps[-1][2]
+        self._skit_total = max(0.0, steps[-1][2] - time.monotonic())
+        self._skit_mood = ""
+        self._skit_look = None
+        return True
+
+    def skit_active(self) -> bool:
+        return bool(self._skit_name)
+
+    def skit_total(self) -> float:
+        """本场名义时长（秒）；没在演返回 0。宿主借视图与排期记账用。"""
+        return self._skit_total
+
+    def _end_skit(self) -> None:
+        """清场：演完、被打断还是状态异常都从这里走，不留残相不漏任务。"""
+        self._skit_name = ""
+        self._skit_steps = []
+        self._skit_i = 0
+        self._skit_until = 0.0
+        self._skit_total = 0.0
+        self._skit_mood = ""
+        self._skit_look = None
+
+    def _skit_step(self, now: float) -> None:
+        """推进一步：更高优先级表现（flash / surprise / 靠近）一出现立即让位
+        （后到者赢，与既有规则一致）；超过兜底期限（含窗口隐藏冻结后恢复）
+        自动清场；否则给出当前步的表情与视线。"""
+        if (now < self.surprise_until or self._near
+                or (self.flash_mood and now < self.flash_until)):
+            self._end_skit()
+            return
+        if not self._skit_steps or now >= self._skit_until:
+            self._end_skit()
+            return
+        steps = self._skit_steps
+        while self._skit_i < len(steps) and now >= steps[self._skit_i][2]:
+            self._skit_i += 1
+        if self._skit_i >= len(steps):
+            self._end_skit()
+            return
+        mood, look, _end = steps[self._skit_i]
+        self._skit_mood = mood
+        self._skit_look = look
 
     def _pick(self):
         import random
@@ -174,9 +247,23 @@ class PetFace:
         elif self.flash_mood:
             self.flash_mood = ""
             self.flash_until = 0.0
+        # 小剧场（Pet Life 2.0）：普通短动作演在既有决策链之上、flash / surprise
+        # 之下；被打断、演完或状态异常都当场清场，弹簧按常规决策链自然回位。
+        if self._skit_name:
+            try:
+                self._skit_step(now)
+            except Exception:                      # noqa: BLE001 — 剧场坏了立刻清场
+                crash.warn("PetFace 小剧场步进异常")
+                self._end_skit()
+            if self._skit_name:
+                m = self._skit_mood
         # 视线（记住是否处于东张西望漂移，供 activity_level 分档）
         self._wander = not near and abs(look.x()) > 420 * s
-        if self._wander:
+        if self._skit_name:
+            self._wander = False                   # 剧场视线是演的，不是漂移
+        if self._skit_name and self._skit_look is not None:
+            tx, ty = self._skit_look               # 剧场步覆盖视线（如偷偷观察看向两侧）
+        elif self._wander:
             tx = math.sin(now * 0.55) * 0.8 + math.sin(now * 1.7) * 0.15
             ty = math.sin(now * 0.37) * 0.35
         else:

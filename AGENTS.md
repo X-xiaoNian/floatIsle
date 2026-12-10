@@ -71,9 +71,9 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 
 **唯一不能破的两条**（犯了会循环导入，启动直接崩）：`services/` 不许 import `ui/`；`core/` 不许 import 任何业务模块。`snip/` 反向依赖 `ui/` 是既成事实（用 `ui.theme` 画字），别扩大它——尤其别让 `ui/` 去 import `snip/`，那才是环。
 
-规模基线（统计方法见 8.2）：**87 个 .py、约 34 721 行**（仓库顶层 `plugins/` 另有 claude_panel 11 个 + agent_page 2 个插件源码文件，不计入此数）。
+规模基线（统计方法见 8.2）：**88 个 .py、约 35 057 行**（仓库顶层 `plugins/` 另有 claude_panel 11 个 + agent_page 2 个插件源码文件，不计入此数）。
 
-按包：`ui/` 15 033（24 = 顶层 16 + `pages/` 8） · `services/` 9 793（23 = 顶层 18 + `agent/` 5） · `core/` 4 087（11 = 顶层 8 + `life/` 3） · `snip/` 2 148（9） · `live/` 1 888（11） · 根 `app.py` + `__init__.py` 1 044（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
+按包：`ui/` 15 369（25 = 顶层 17 + `pages/` 8） · `services/` 9 793（23 = 顶层 18 + `agent/` 5） · `core/` 4 087（11 = 顶层 8 + `life/` 3） · `snip/` 2 148（9） · `live/` 1 888（11） · 根 `app.py` + `__init__.py` 1 044（2） · `learn/` 728（6） · `plugins/` 空 `__init__`（1）。
 
 行数是会变的，别背数字——`Get-ChildItem floatisle -Recurse -Filter *.py | ForEach-Object { ([System.IO.File]::ReadAllLines($_.FullName)).Count }` 现算。
 
@@ -132,7 +132,7 @@ D:\wisland-src\
 | --- | --- |
 | `core/` | `bg config crash langs life ocr plugin plugdeps __init__`（`life/` 是 G1 数字生命内核子包，`plugdeps.py` 是 P5 依赖检查，两者都纯标准库） |
 | `services/` | `audio clash clipboard favicon feishu feishu_calendar lyrics mailcheck media netease notify stocks system translate usage weather youdao __init__` + `agent/` 子包（`model providers service watch`） |
-| `ui/` | `absorb anim compact dragghost glass icons island life_host living lookup nav rest shape theme widgets __init__` |
+| `ui/` | `absorb anim compact dragghost glass icons island life_host living lookup nav rest shape skits theme widgets __init__` |
 | `ui/pages/` | `base home info settings shots system tools __init__`（`agent` 已轻拆为 `plugins/agent_page/`） |
 | `live/` | `asr audio download http_util models paths pipeline segment service translate __init__` |
 | `snip/` | `annotate capture filing hotkey overlay pin service __init__` |
@@ -206,7 +206,8 @@ D:\wisland-src\
 | `ui/anim.py` | 只有 `class Spring`（欠阻尼弹簧），所有动画都靠它 |
 | `ui/lookup.py` | 划词 / 生词本弹窗 `LookupPopup`（挂在 `learn` 上） |
 | `ui/pages/base.py` | `class Page`：`key/glyph/title/height` + `preferred_height/on_show/on_hide/want_focus` |
-| `ui/life_host.py` | 生命感适配层（G2）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、`LifeHost` 宿主（持内核、接信号、30s 问自主行为、`island.living.life.enabled` 开关） |
+| `ui/life_host.py` | 生命感适配层（G2）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、`LifeHost` 宿主（持内核、接信号、30s 问自主行为、`island.living.life.enabled` 开关）；Pet Life 2.0 起兼小剧场分派（自主决策 / Agent 摘要 → `SkitDirector` 排期升级成连贯小动作） |
+| `ui/skits.py` | 表情小剧场（Pet Life 2.0）：peek / sleepy / joy 三份剧本生成器（每步=既有表情+可选视线覆盖+随机时长）与 `SkitDirector` 排期口（同名冷却 / 全局间隔 / 概率 / 深夜窗）；剧场由 `PetFace.update()` 既有节奏步进，无新定时器线程 |
 
 ### 2.4 三个功能子系统（`live/` `learn/` `snip/`）
 
@@ -315,6 +316,9 @@ D:\wisland-src\
 | `COVER` / `ROW` / `MAX` | `ui/pages/home.py:109` / `ui/pages/info.py:29` / `ui/pages/tools.py:211` | 58 / 36 / 80 | 封面尺寸 / 列表行高 / 剪贴板单条预览上限 |
 | `_EVENT_RECURSION_MAX` / `_TASK_ACTIVE_MAX` | `core/plugin.py` | 8 / 16 | 插件事件分发嵌套深度上限（同名递归无条件拒绝）/ 单插件在册（排队+运行）任务上限，超限 submit 当场 RuntimeError |
 
+| `SKIT_GLOBAL_GAP_S` / `SKIT_NAME_GAP_S` / `NIGHT_GAP_S` | `ui/skits.py` | 240 / 480·1500·900 / 2700 | 小剧场全局间隔 / 三场同名冷却（peek·sleepy·joy）/ 深夜「困困了」加场冷却（秒） |
+| `NIGHT_HOURS` / 概率档 | `ui/skits.py` / `ui/life_host.py` | 23–5 点 / 0.30–0.60 | 深夜时段（本地钟）与四档小剧场概率（`SKIT_PROB_*`，见 life_host） |
+
 `POLL_MS` 在 `services/audio.py` 和 `services/notify.py` 里**同名不同值**，改之前确认自己改的是哪个文件。
 
 ---
@@ -330,7 +334,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**1073 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_config` 16 / `test_settings_page` 15 / `test_feishu_calendar` 15 / `test_petface` 14 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_desktop` 9 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 51 秒。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
+当前基线：**1102 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_config` 16 / `test_settings_page` 15 / `test_feishu_calendar` 15 / `test_petface` 14 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_desktop` 9 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 51 秒。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
 
 测试五条纪律：
 

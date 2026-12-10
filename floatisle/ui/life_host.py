@@ -34,6 +34,7 @@ from PySide6 import QtCore
 from ..core import crash
 from ..core.config import cfg
 from ..core.life.kernel import DEFAULT_INTENSITY, LifeCore
+from .skits import NIGHT_HOURS, SKIT_JOY, SKIT_PEEK, SKIT_SLEEPY, SkitDirector
 from ..core.life.model import (BEHAVIOR_ACKNOWLEDGE, BEHAVIOR_CELEBRATE,
                                 BEHAVIOR_COMFORT, BEHAVIOR_CURIOUS,
                                 BEHAVIOR_IDLE_VARIATION, BEHAVIOR_REST, PRIORITY_IDLE,
@@ -287,6 +288,27 @@ BEHAVIOR_FACES = {
 IDLE_FACE_S = 1.5         # 待机小变化的表情时长
 PEEK_TAIL_S = 1.0         # 表情时刻：闪完后再多留一会儿形象视图，别一闪而过
 
+# ------------------------------------------------ 小剧场（Pet Life 2.0，表现层编排）
+# 自主决策 → 小剧场的映射与概率：内核调度（节奏窗 / 冷却 / 抢占 / 概率门）原样
+# 运转，命中时表现适配层把「单次表情 flash」升级成「连贯小动作」；没命中、
+# 冷却中或脸不支持（测试替身）一律落回原 expression_for 路径，原表现零变化。
+# 三份剧本与排期口（同名冷却 / 全局间隔）在 ui/skits.py。
+SKIT_PROB_PEEK = 0.35        # 自主 curious → 偷偷观察
+SKIT_PROB_SLEEPY = 0.40      # 自主 rest → 困困了
+SKIT_PROB_JOY_IDLE = 0.30    # 自主 idle_variation → 突然开心（彩蛋）
+SKIT_PROB_JOY_AGENT = 0.60   # G4 R3「持续工作一波」摘要 → 突然开心
+NIGHT_PROB_S = 0.30          # 深夜「困困了」加场概率（另有独立 45min 冷却窗）
+AUTONOMOUS_SKITS = {
+    BEHAVIOR_CURIOUS: (SKIT_PEEK, SKIT_PROB_PEEK),
+    BEHAVIOR_REST: (SKIT_SLEEPY, SKIT_PROB_SLEEPY),
+    BEHAVIOR_IDLE_VARIATION: (SKIT_JOY, SKIT_PROB_JOY_IDLE),
+}
+
+
+def _night_hour() -> int:
+    """本地钟小时（深夜「困困了」的时段判定；测试注入点）。"""
+    return time.localtime().tm_hour
+
 
 def flash_duration(dec: BehaviorDecision) -> float:
     """决策对应的表情时长（表情时刻借视图要借多久就看它）。"""
@@ -537,7 +559,8 @@ class LifeHost(QtCore.QObject):
     """
 
     def __init__(self, living=None, face=None, home_face=None, island=None,
-                 clock=time.monotonic, seed=None, personality=None, parent=None):
+                 clock=time.monotonic, seed=None, personality=None,
+                 skits: SkitDirector | None = None, parent=None):
         super().__init__(parent)
         self._living = living
         self._face = face
@@ -549,6 +572,9 @@ class LifeHost(QtCore.QObject):
                               personality=personality if personality is not None
                               else A1_PERSONALITY)
         self._rng = random.Random(seed)      # 表情抽选随机源（与内核同种子 ⇒ 全链可复现）
+        # 小剧场排期口（Pet Life 2.0）：默认与表情抽选共用同一随机源 ⇒ 同种子重放一致
+        self._director = skits if skits is not None else SkitDirector(rng=self._rng, clock=clock)
+        self._joy_reason = None              # G4 R3 摘要事件 id：对应决策到达时升级成 joy 小剧场
         self._gate = RecentGate()
         self._rhythm = AgentRhythm()
         self._seq = 0
@@ -596,6 +622,8 @@ class LifeHost(QtCore.QObject):
         self._core.reset()
         self._gate = RecentGate()
         self._rhythm.reset()
+        self._director.reset()
+        self._joy_reason = None
         self._track_key = None
         self._errors_seen = self._core.ignored_errors   # 同步诊断基线，防旧账误报
 
@@ -686,17 +714,29 @@ class LifeHost(QtCore.QObject):
             self._rhythm.reset()            # 强度归零同安静：不攒无意义的账
             return
         session = str(payload.get("session") or "").strip()
-        # 合并键带会话（G2.1 语义键原则：同一会话 10s 内的重复是噪声，不同
-        # 会话各自是事实）；节奏账同样按会话分（见 AgentRhythm.observe）。
-        self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}:{session or '?'}"),
-                        GATE_AGENT_S,
-                        evt_agent(kind, payload, self._next_id(), self._now(),
-                                  strength=strength))
-        # G4 R3：轮次节奏聚合。摘要不是逐条轮次的放大重播——一波至多一条，
-        # 强度反映「持续工作」这一事实本身（孤立的 turn_done 仍保持保守默认）。
+        # G4 R3：轮次节奏聚合先记账——第 3 轮（里程碑轮）要把自己「这轮的决策」
+        # 升级成 joy 小剧场（Pet Life 2.0），必须在喂原始事件之前知道是不是里程碑。
+        evt = evt_agent(kind, payload, self._next_id(), self._now(), strength=strength)
         summary = self._rhythm.observe(kind, str(payload.get("provider") or "").strip(),
                                        self._now(), session=session)
         if summary is not None:
+            # 里程碑轮：原始事件对应的决策到达 _act 时升级成「突然开心」；
+            # 排期口没放行就照旧演好奇系 flash，原表现不回退。
+            self._joy_reason = evt.event_id
+        # 合并键带会话（G2.1 语义键原则：同一会话 10s 内的重复是噪声，不同
+        # 会话各自是事实）；节奏账同样按会话分（见 AgentRhythm.observe）。
+        self._feed_gate(_skey("agent", f"{kind}:{payload.get('provider') or '?'}:{session or '?'}"),
+                        GATE_AGENT_S, evt)
+        if summary is not None:
+            if self._joy_reason is not None:
+                # 里程碑原始事件被合并窗吞了（3 轮凑得很快）：没有决策能到 _act，
+                # 直接尝试开场；脸上正有 flash 时 _try_skit 自己会让位。
+                self._joy_reason = None
+                self._try_skit(SKIT_JOY, SKIT_PROB_JOY_AGENT)
+            # 摘要不是逐条轮次的放大重播——一波至多一条，强度反映「持续工作」
+            # 这一事实本身（孤立的 turn_done 仍保持保守默认）。摘要事件照旧喂
+            # 内核（G4 管道零变化）；它的决策几乎总被原始轮的冷却压住（同一
+            # 瞬间），表露交给上面的 joy 小剧场。
             prov, turns_n, span_min = summary
             self._feed(_evt(self._next_id(), SOURCE_AGENT, KIND_AGENT_ACTIVITY,
                             self._now(), intensity=round(0.7 * strength, 3),
@@ -767,20 +807,82 @@ class LifeHost(QtCore.QObject):
             decs = []
         for dec in decs:
             self._act(dec)
+        self._night_check()
         self._note_errors()
+
+    def _night_check(self):
+        """深夜「困困了」加场（Pet Life 2.0）：深夜时段 + 独立冷却窗 + 低概率。
+        与内核自主 rest 共用同名冷却账，谁先到谁演，互不叠加。"""
+        if _night_hour() not in NIGHT_HOURS:
+            return
+        if not self._director.night_gap_ok():
+            return
+        if self._try_skit(SKIT_SLEEPY, NIGHT_PROB_S):
+            self._director.stamp_night()
+
+    def _try_skit_for(self, dec: BehaviorDecision) -> bool:
+        """决策 → 小剧场的分派（Pet Life 2.0）：G4 R3 摘要决策升级成 joy；
+        自主类（PRIORITY_IDLE）按映射表升级。其余（事件驱动的高优先级决策）
+        一律 False，照旧走 flash。"""
+        if dec.reason_event_id and dec.reason_event_id == self._joy_reason:
+            self._joy_reason = None
+            return self._try_skit(SKIT_JOY, SKIT_PROB_JOY_AGENT)
+        hit = AUTONOMOUS_SKITS.get(dec.kind)
+        if hit is None or dec.priority != PRIORITY_IDLE:
+            return False
+        name, prob = hit
+        return self._try_skit(name, prob)
+
+    def _try_skit(self, name: str, prob: float) -> bool:
+        """真正开一场：脸的当前状态 → 排期口 → 两张脸 → 借收起态视图。
+
+        任何一关不过都安静返回 False（调用方落回原 flash 路径）；收起态形象
+        不支持小剧场（测试替身 / 旧岛）时整体跳过，原表现零变化。"""
+        face = self._face
+        start = getattr(face, "start_skit", None)
+        if not callable(start):
+            return False
+        # 脸上有更高优先级表现正在演（flash / surprise / 光标在旁）就不开场
+        if getattr(face, "flash_mood", ""):
+            return False
+        if time.monotonic() < getattr(face, "surprise_until", 0.0):
+            return False
+        if getattr(face, "_near", False):
+            return False
+        if getattr(self._island, "_fs_hidden", False):
+            return False                      # 岛整个隐藏：不白开（冻结会自愈，但别记账）
+        if not self._director.want(name, prob):
+            return False
+        if not start(name, rng=self._rng):
+            return False
+        total_fn = getattr(face, "skit_total", None)
+        total = float(total_fn()) if callable(total_fn) else 0.0
+        self._director.book(name, total)
+        home_start = getattr(self._home_face, "start_skit", None)
+        if callable(home_start):
+            try:
+                home_start(name, rng=self._rng)
+            except Exception:                     # noqa: BLE001 — 主页脸坏了不拖收起态
+                crash.warn("主页形象小剧场开场异常")
+        self._peek(total + PEEK_TAIL_S)
+        return True
 
     def _act(self, dec: BehaviorDecision):
         """把决策演到两处形象；细边（全屏压条）时只保留 celebrate 的鼓起。
 
         G2.2 T1：每次决策拍一次内核快照，两张脸共用同一情绪背景（同一件事
         不该在两处演成两种心情）；快照失败回退 G2 固定映射，不拖表现。
-        """
+        Pet Life 2.0：自主决策与 Agent 摘要在 flash 之前先问小剧场排期口，
+        命中就整场演出（更长、有随机节奏）；没命中一律落回本路径，原表现
+        零变化。"""
         allow = True
         if self._living is not None:
             try:
                 allow = not self._living.wants_strip()
             except Exception:                        # noqa: BLE001
                 allow = True
+        if allow and self._try_skit_for(dec):
+            return
         try:
             snap = self._core.snapshot()
         except Exception:                            # noqa: BLE001 — 快照失败不拖表现

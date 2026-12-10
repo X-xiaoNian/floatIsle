@@ -175,7 +175,7 @@ app.py ──► ui/ ──► services/ ──► core/
 
 | 包 | 行 | 说明 |
 | --- | ---: | --- |
-| `ui/` | 16 486 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
+| `ui/` | 16 823 | 主窗口、自绘控件、页面、配色、形状、毛玻璃 |
 | `services/` | 9 741 | 16 个系统 / 网络服务（含 `agent/` 子包） |
 | `live/` | 1 888 | 实时字幕流水线 |
 | `snip/` | 2 148 | 截图与贴图（懒加载） |
@@ -226,9 +226,10 @@ app.py ──► ui/ ──► services/ ──► core/
 | --- | ---: | --- |
 | `ui/island.py` | 1927 | 主窗口：贴边吸附、弹簧展开、毛玻璃、拖拽、热键、页面栈 |
 | `ui/widgets.py` | 906 | 全部自绘控件（`Segmented` / `Combo` / `Slider` / `PillButton` / `Label` / `Card` / `LineEdit` / `ScrollArea`…），跟随主题；`ScrollArea` 的滚轮走 `Spring`（一格 90 px，k=540 / ratio=0.84 / eps=2.0，约 150 ms 到 95%） |
-| `ui/compact.py` | 1479 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情、Life Leads 气泡与表情时刻陪演、靠近换脸 6s 节流与 poke 点击回应） |
+| `ui/compact.py` | 1566 | 收起态视图（时钟 / 形象 / 音乐 / 字幕 / 结果条）与小形象表情（含吞噬、伸懒腰等瞬态表情、Life Leads 气泡与表情时刻陪演、靠近换脸 6s 节流、poke 点击回应、表情小剧场步进） |
 | `ui/rest.py` | 158 | 休息教练：`GetLastInputInfo` 计工作时长，超阈值用气泡 + 表情提醒（`island.living.rest.*`） |
-| `ui/life_host.py` | 825 | 生命感适配层（G2–G5）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、G2.2 T1 情绪调制、G4 `AgentRhythm` 节奏摘要与 `agent_influence` / `agent_strength` 开关、G5 poke 槽、`LifeHost` 宿主（持 LifeCore、接信号、30s 问自主行为、`island.living.life.enabled` 开关默认关） |
+| `ui/life_host.py` | 927 | 生命感适配层（G2–G5）：`evt_*` payload→LifeEvent 纯函数、`RecentGate` 合并窗、`BEHAVIOR_FACES` / `apply_decision` 表现适配、G2.2 T1 情绪调制、G4 `AgentRhythm` 节奏摘要与 `agent_influence` / `agent_strength` 开关、G5 poke 槽、`LifeHost` 宿主（持 LifeCore、接信号、30s 问自主行为、`island.living.life.enabled` 开关默认关）；Pet Life 2.0 起兼小剧场分派（自主决策 / G4 摘要里程碑轮 → `SkitDirector` 排期升级成连贯小动作） |
+| `ui/skits.py` | 148 | 表情小剧场（Pet Life 2.0）：peek / sleepy / joy 三份剧本生成器（每步 = 既有表情 + 可选视线覆盖 + 区间随机时长）与 `SkitDirector` 排期口（在册占用 / 同名冷却 / 全局间隔 / 概率 / 深夜窗）；无定时器线程，剧场由 `PetFace.update()` 既有节奏步进 |
 | `ui/pages/tools.py` | 1239 | 剪贴板页 + 翻译页（顶部两个语言下拉 + 服务切换；实时字幕视图，字幕区可滚轮上翻） |
 | `ui/pages/info.py` | 908 | 股票页 + 天气页（含候选地点列表） |
 | `ui/pages/home.py` | 1920 | 主页（播放卡片 + 四个快捷动作 + 可自定义的启动器条）与消息页；启动器项支持程序 / 文件夹 / 网址 / 浮屿动作，右键就地编辑 |
@@ -362,6 +363,7 @@ cd D:\wisland-src
 | `test_life_kernel.py` | 44 | LifeCore 内核：惰性衰减与休眠封顶、去重 / 过期 / 乱序 / 合并收益、冷却 / 抢占 / 概率门、种子复现、异常整批回滚、复位重建 rng、系统·提醒档（G2 修订）轻微正影响与优先级 2 轻回应；G2.2 T2 按类自主节奏窗（首问排班、三档窗口首演、事件-询问共用冷却、10h 频率钉子、一次一决策） |
 | `test_life_host.py` | 109 | G2 生命感适配层：九类 payload→event 字段、RecentGate 语义合并键（按应用/账号/代码/提供方分键）、BEHAVIOR_FACES 映射与白名单离屏校验、`apply_decision` 单适配器异常隔离与独立限频诊断、LifeHost 开关门 / 合并窗 / 双形象 / wire-unwire / 诊断限频 / 开关关闭复位、暂停不清曲目身份、真内核→真 PetFace 全链路、表情时刻（借形象视图演完即还）；G2.2 T1 情绪调制（候选池分布 / 时长调制 / 种子可复现 / 无快照回退）、T2 顽皮加权 |
 | `test_life_leads.py` | 18 | G2.2 T3 Life Leads：察觉期借视图不弹气泡、直显路径零变化、合并计数不重播察觉（普通气泡覆盖不合并、音量条永不合并）、leads 气泡全程要帧与静态气泡入场后释放、过期补帧 singleShot 的 arm/替换/触发、`leads_available()` 判定链、三种气泡离屏绘制冒烟 |
+| `test_skits.py` | 29 | Pet Life 2.0 表情小剧场：剧本生成（表情可画 / 时长区间 / 同种子复现 / 先看哪边与开心款随机）、PetFace 生命周期（逐步推进与结束、同刻至多一场、flash / surprise / 靠近打断、剧场视线覆盖、冻结自愈、演出中照画）、`SkitDirector` 排期口（概率 / 在册 / 同名与全局冷却 / 深夜窗 / 复位）、宿主分派（自主决策升级双脸小剧场、排期拒绝落回原 flash、事件优先级不拦截、G4 摘要里程碑轮升级 joy 与拒绝回退、深夜加场、细边不演、替身脸回退、关闭复位、借视图） |
 
 **测试注意事项**：
 

@@ -16,8 +16,9 @@
 ```
 1. flash（瞬态：吞噬 devour/chew/spit、休息 stretch/yawn、生命感 flash、poke）
 2. surprise（react("surprise")，1.4s，通知到达时两张脸一起）
-3. near ? 随机 mood（靠近池） : default（东张西望）
-4. 眨眼叠加：只在 default / pout / shy / star 上发生
+3. 小剧场（Pet Life 2.0）：在演时逐步给出表情与视线（见 §6），被 1/2/靠近立即打断
+4. near ? 随机 mood（靠近池） : default（东张西望）
+5. 眨眼叠加：只在 default / pout / shy / star 上发生
 ```
 
 规则与节流：
@@ -30,6 +31,7 @@
 | 视线偏置 | shy/curious/pleading/confused/eager/down + 吞噬系各有固定注视方向 | `update()` |
 | 按压反馈 | 岛体 squash + 两眼分开外倾（spread/tilt），绘制层叠加，不改表情档 | island 按压路径 |
 | 表情时刻 | 决策后借形象视图演 `flash_duration + PEEK_TAIL_S`；pet 视图照记档；直显气泡期间脸站图标位陪演、与气泡联动同退场（G4 反馈修正） | `CompactView.peek_pet()` |
+| 小剧场打断 | flash / surprise / 光标靠近一出现立即清场让位（后到者赢）；演完、冻结超期、步进异常同样当场清场回常规决策链 | `PetFace._skit_step()` |
 
 ## 2. 行为 × 情绪候选矩阵
 
@@ -86,3 +88,29 @@
 | 情绪候选分布 / 时长夹紧 / 种子复现 / 白名单 | `tests/test_life_host.py`（EmotionModulationTests 等） |
 | 表情时刻借还 / 气泡联动 / pet 视图记档 | `tests/test_life_host.py` CompactViewPeekTests |
 | 节奏摘要 / 强度档 / 开关门 | `tests/test_life_host.py` AgentRhythmTests / AgentTests |
+| 剧本 / 生命周期 / 打断恢复 / 排期口 / 宿主分派 | `tests/test_skits.py` |
+
+## 6. 表情小剧场（Pet Life 2.0 第一批，2026-12-10）
+
+把现有表情组合成 3~7 秒的连贯小动作（`ui/skits.py` 剧本 + `PetFace.start_skit()`）。
+每步 = 既有表情 + 可选视线覆盖 + 区间随机时长——同一场每次节奏不同；剧场由
+`PetFace.update()` 在既有推进节奏里步进，**无新定时器 / 线程 / 资源**，窗口隐藏
+时冻结、恢复可见后一场 update 内过期自愈。
+
+| 场 | 剧本 | 触发 |
+| --- | --- | --- |
+| peek 偷偷观察 | 看一边 → 回中 → 看另一边 → surprise（睁大）→ 若无其事；先看哪边随机 | 自主 curious（PRIORITY_IDLE）× 0.35 |
+| sleepy 困困了 | bored（眼皮垂）→ yawn（既有打哈欠）→ sleep（小 Z 小憩）→ 回神 | 自主 rest × 0.40；深夜 23–5 点独立加场（45min 冷却 × 0.30） |
+| joy 突然开心 | surprise（愣一下）→ laugh/excited/star 随机一款 → happy 余韵 | 自主 idle_variation × 0.30（彩蛋）；G4 R3「持续工作一波」里程碑轮 × 0.60 |
+
+排期与优先级：
+
+- `SkitDirector` 是唯一排期口：在册占用 → 同名冷却（peek 480s / sleepy 1500s /
+  joy 900s）→ 全局间隔 240s → 概率骰子（宿主同种子 rng，全链可复现）；深夜加场
+  另有 45min 独立窗。`reload()` 关闭生命感时一并复位。
+- 表现优先级在 flash / surprise 之下（§1 链第 3 层）：任何高优先级表现一出现
+  立即打断清场；内核调度（节奏窗 / 冷却 / 抢占 / 概率门）原样运转，升级只发生在
+  表现适配层（`LifeHost._act` → `_try_skit_for`）。
+- 脸不支持小剧场（测试替身）或排期口拒绝时一律落回原 `expression_for` flash
+  路径，原表现零变化；G4 摘要事件照旧喂内核（`test_agent_rhythm_summary_fed_on_third_turn`
+  钉住），里程碑轮的「突然开心」只替换该轮决策的表现，不新增事件。
