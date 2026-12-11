@@ -199,11 +199,22 @@ class _BlankDoubleClick(QtCore.QObject):
 
 
 class _PageGhost(QtWidgets.QWidget):
-    """M1 旧页快照覆叠层：140ms 内沿导航方向滑出 12px（ease-out），到点自毁。
+    """M1 旧页快照擦出层：抓主窗口**真像素**（玻璃底 + 旧页内容一起进快照），
+    220ms 内沿导航方向整宽滑出（ease-out），滑过的部分露出下层新页。
 
-    不透明位图 + 普通 paintEvent——不用 QGraphicsOpacityEffect（分层窗口坏帧
-    备案），不做 alpha 淡化（半透明子控件每帧连下层整页重画，面纱老坑）。
+    两版迭代备案（2026-12-11，用户实测「白屏一闪 / 效果不好」）：
+    - 快照取材：第一版抓页面控件再复合 theme.tint() 固色——页面本身不画玻璃底，
+      抓出来大片透明，tint 固色就是一张平底色卡，浅色板下即「白屏」；且整片
+      遮盖 + 12px 微滑读不出换页感。改抓 island 自身：paintEvent 的玻璃刷与
+      页面一起进快照，快照玻璃与下层实况玻璃同源同帧，擦除接缝不可辨。
+    - 运动：整宽方向擦除（旧页整幅滑出、滑过处露出新页），方向按新旧页在
+      stack 里的次序定——第一版在 setCurrentIndex 之前读 currentIndex 判方向，
+      新旧恒等、永远往左，是隐性 bug。
+    不用 QGraphicsOpacityEffect（分层窗口坏帧备案），不做 alpha 淡化（半透明
+    覆叠层每帧连下层整页重画的面纱老坑）；擦除期间滑离区域露出的是实况新页。
     自毁时先解除 parent 引用再 deleteLater，外部经 island._page_ghost 持引用。"""
+
+    LIFE_S = 0.22
 
     def __init__(self, parent, pm: QtGui.QPixmap, direction: int, geo: QtCore.QRect):
         super().__init__(parent)
@@ -234,7 +245,7 @@ class _PageGhost(QtWidgets.QWidget):
     def _tick(self):
         if self._dead:
             return
-        if (time.perf_counter() - self.t0) / 0.14 >= 1.0:
+        if (time.perf_counter() - self.t0) / self.LIFE_S >= 1.0:
             self.dismiss()
             return
         self.update()
@@ -242,10 +253,10 @@ class _PageGhost(QtWidgets.QWidget):
     def paintEvent(self, e):
         if self._dead:
             return
-        t = min(1.0, (time.perf_counter() - self.t0) / 0.14)
-        off = 12.0 * self.dir * (1.0 - (1.0 - t) ** 3)
+        t = min(1.0, (time.perf_counter() - self.t0) / self.LIFE_S)
+        off = int(self.dir * self.width() * (1.0 - (1.0 - t) ** 3))   # ease-out：起手快收尾缓
         p = QtGui.QPainter(self)
-        p.drawPixmap(int(off), 0, self.pm)
+        p.drawPixmap(off, 0, self.pm)    # 越界部分被控件边界自动裁掉，滑离处露下层新页
 
 
 class Island(QtWidgets.QWidget):
@@ -608,7 +619,7 @@ class Island(QtWidgets.QWidget):
         if i != old:
             if self.expanded:
                 self.pages[old].on_hide()
-                self._page_handoff(old)        # M1：旧页快照沿导航方向滑出（尺寸弹簧照常）
+                self._page_handoff(old, i)     # M1：旧页真像素快照沿导航方向整宽擦出（尺寸弹簧照常）
             self.stack.setCurrentIndex(i)
             if self.expanded:
                 self._defer_show(self.pages[i])
@@ -622,34 +633,28 @@ class Island(QtWidgets.QWidget):
         """页面的数据刷新稍后执行，让形变动画先跑起来。"""
         QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.pages[self.stack.currentIndex()] is pg else None)
 
-    def _page_handoff(self, old_i: int):
-        """M1 页面切换快照交接（2026-12-11）：旧页位图沿导航方向滑出 12px / 140ms，
-        新页在下层立即就绪——修掉 QStackedWidget 硬切的「瞬移」感（设计审查 M1）。
+    def _page_handoff(self, old_i: int, new_i: int):
+        """M1 页面切换快照擦出（2026-12-11）：抓主窗口真像素（玻璃底 + 旧页），
+        沿导航方向整宽滑出 220ms，滑过处露出下层新页——修掉 QStackedWidget 硬切
+        的「瞬移」感（设计审查 M1；取材与运动的迭代备案见 _PageGhost docstring）。
 
         两条踩坑备案决定了实现形态：
         - 不用 QGraphicsOpacityEffect（分层窗口「有内容没玻璃」坏帧，_set_content_opacity 备案）；
-        - 快照必须复合成**不透明**位图：半透明覆叠层每帧都连下层整页一起重画，
-          页面一堆 1~2ms 的小控件，就是展开末段面纱 20ms+/帧 的老坑（_tick 注释）。
-          不透明位图滑出时 Qt 只重画暴露的条带区。减少动效时直接硬切。"""
+        - 不做 alpha 淡化（半透明覆叠层每帧连下层整页重画，面纱 20ms+/帧 老坑）。
+          快照本身是不透明真像素位图，擦除时 Qt 只需重画滑离暴露的条带区。
+          减少动效时直接硬切。"""
         if bool(cfg.get("island.living.life.reduce_motion")):
             return
         if self._page_ghost is not None:
             self._page_ghost.dismiss()          # 快速连切：上一张立即退场
             self._page_ghost = None
-        w_old = self.stack.widget(old_i)
-        if w_old is None or not self.content.isVisible():
+        rect = QtCore.QRect(self.stack.mapTo(self, QtCore.QPoint(0, 0)), self.stack.size())
+        if rect.isEmpty() or not self.content.isVisible():
             return
-        src = w_old.grab()
-        if src.isNull():
+        pm = self.grab(rect)                    # 玻璃刷 + 旧页一起进快照（setCurrentIndex 之前抓）
+        if pm.isNull():
             return
-        base = QtGui.QColor(theme.tint())
-        base.setAlpha(255)                       # 近似玻璃底的固色（滑出 140ms，色差不可辨）
-        pm = QtGui.QPixmap(src.size())
-        pm.fill(base)
-        pt = QtGui.QPainter(pm)
-        pt.drawPixmap(0, 0, src)
-        pt.end()
-        ghost = _PageGhost(self.content, pm, 1 if self.stack.currentIndex() > old_i else -1,
+        ghost = _PageGhost(self.content, pm, 1 if new_i > old_i else -1,
                            self.stack.geometry())
         ghost.show()
         ghost.raise_()
