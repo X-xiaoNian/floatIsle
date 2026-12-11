@@ -307,6 +307,11 @@ D:\wisland-src\
 | `SUB_HOLD_S` | `ui/compact.py:22` | 7.0 | 字幕结束后多久回原视图 |
 | `LEADS_NOTICE_S` / `LEADS_NOTICE_MEDIA_S` / `LEADS_REVEAL_S` / `ACTIVITY_ANIM_S` | `ui/compact.py` | 0.20 / 0.50 / 0.30 / 0.8 | Life Leads 察觉期（轻视图 / 播放条来源） / 拉出滑入 / 静态气泡入场帧预算（G2.2 T3） |
 | `NEAR_MOOD_GAP_S` | `ui/compact.py` | 6.0 | 靠近换表情最短间隔（G5 T2：鼠标晃动不变脸戏法） |
+| `SACCADE_K` / `SACCADE_Z` / `SACCADE_FLICK_S` / `SACCADE_GAP` | `ui/compact.py:56-59` | 800.0 / 0.9 / 0.15 / (0.8, 2.5) | E1 扫视快弹刚度·阻尼比（实测 t90≈121ms）/ 快弹窗 hard 档时长 / 驻留时长区间（秒）；驻留窗内回 140/0.8 |
+| `SACCADE_MIN_DIST` / `GAZE_BLINK_P` | `ui/compact.py:60-61` | 0.30 / 0.30 | 相邻注视点最小跳距（归一视线域）/ 大扫视先眨一下的联动概率 |
+| `BLINK_DOUBLE_P` / `BLINK_HALF_P` / `BLINK2_GAP_S` | `ui/compact.py:62-64` | 0.12 / 0.06 / 0.12 | E2 眨眼变体：双眨 / 半眨（单眼 55% 深度）概率 / 双眨第二拍间隔（秒）；变体只在排期时抽一次，两拍窗都结束才重排 |
+| `STARE_S` / `STARE_R` | `ui/compact.py:65-66` | 0.8 / 55.0 | E4 凝视回报：光标停在脸上多久触发 / 判定半径（px × scale）；受 NEAR_MOOD_GAP_S 限频 |
+| `BREATH_HZ` / `BREATH_BUCKETS` | `ui/compact.py:67-68` | 0.25 / 8 | E3/E5 呼吸频率 / 量化档数（呼吸写进快照指纹，主页静止档只在换桶时重绘 ~2Hz） |
 | `GATE_POKE_S` / `AGENT_EVENT_TTL_S` | `ui/life_host.py` | 15.0 / 30.0 | 戳一下合并窗（G5 T2 连点防刷屏）/ Agent 事件过期（G4 R4） |
 | `AGENT_RHYTHM_WINDOW_S` / `AGENT_RHYTHM_MIN_TURNS` | `ui/life_host.py` | 1200.0 / 3 | G4 R3：「持续工作」一波的窗口（20 分钟）/ 达标轮数 |
 | `ICON_W` / `GAP` / `LONG_PRESS_MS` | `ui/nav.py:21-23` | 34.0 / 16.0 / 380 | 导航图标宽 / 间距 / 长按拖动阈值 |
@@ -334,7 +339,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**1102 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_config` 16 / `test_settings_page` 15 / `test_feishu_calendar` 15 / `test_petface` 14 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_desktop` 9 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 51 秒。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
+当前基线：**1118 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_config` 16 / `test_settings_page` 15 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_desktop` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 58 秒。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
 
 测试五条纪律：
 

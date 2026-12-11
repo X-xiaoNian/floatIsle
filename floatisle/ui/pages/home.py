@@ -875,6 +875,7 @@ class PetWidget(QtWidgets.QWidget):
         super().__init__(parent)
         from ..compact import PetFace
         self.face = PetFace()
+        self.face.gaze_range = 150.0    # E5：主页面板宽（640px），旧分母 90*s 在 ±207px 就饱和
         self.scale = scale
         self.setMinimumWidth(round(64 * scale))
         self._t = QtCore.QTimer(self, interval=16, timeout=self._on_frame)
@@ -901,6 +902,10 @@ class PetWidget(QtWidgets.QWidget):
         look_changed = self._look is None or look != self._look
         self._look = look
         near = self.rect().adjusted(-24, -24, 24, 24).contains(self.mapFromGlobal(pos))
+        # E5/E3：落座呼吸（scale≥1.5 才有）与减少动效门——每帧同步一次开关状态
+        rm = bool(cfg.get("island.living.life.reduce_motion"))
+        self.face.reduce_motion = rm
+        self.face.breath_amp = 0.0 if (rm or self.scale < 1.5) else 1.0
         before = self.face.snapshot()
         self.face.update(look, near, self.scale)
         lvl = self.face.activity_level(look_changed)
@@ -920,6 +925,13 @@ class PetWidget(QtWidgets.QWidget):
     def paintEvent(self, e):
         p = painter(self)
         c = QtCore.QRectF(self.rect()).center()
+        if self.face.breath_amp > 0.0:
+            # E5 落座软影：给悬浮的脸一个物理落点；脸随呼吸抬起时影子略小（与 bob 反相）
+            sq = 1.0 + 0.05 * self.face.breath
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor(40, 32, 24, max(10, 16 + 3 * self.face.breath)))
+            p.drawEllipse(QtCore.QPointF(c.x(), c.y() - 4 + 30 * self.scale * 0.72 + 8),
+                          16 * self.scale * sq, 3.0 * self.scale)
         self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0)
 
 

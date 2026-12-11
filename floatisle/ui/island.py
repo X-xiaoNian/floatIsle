@@ -198,6 +198,96 @@ class _BlankDoubleClick(QtCore.QObject):
         return False
 
 
+class _PageGhost(QtWidgets.QWidget):
+    """M1 页面切换双帧推移层：一次抓两张「真像素」帧（玻璃底+页面，抓 island 自身
+    而非页面控件——页面不画玻璃底），320ms 内旧帧沿导航方向整幅滑出、新帧自
+    反方向同步滑入（smoothstep ease-in-out）。
+
+    协调三原则（v4，2026-12-11「曲线 / 状态衔接 / 多元素运动没协调好」诊断后定稿）：
+    - **几何跟随**：_tick 每帧把自身重设为实况 stack 几何——切页几乎总伴随高度
+      弹簧（各页 240~380 不等），v3 把矩形钉死在切换瞬间的 rect 上，弹簧把页面
+      区拉走后整场推移在漂移的坐标系里跑，收尾落点与实况错位；跟随之后幽灵
+      骑着弹簧走，与身体合成一个运动。生长出的底部条带不画（露实况新页），
+      收缩时越界部分被控件边界裁掉。
+    - **收尾溶解**：最后 20% 整体 alpha 1→0 交叉淡化进实况页——新帧按旧高度
+      抓取、弹簧后页面重排，收尾帧与实况必有细微错位，硬 hide 就是跳变，
+      溶解把错位抹掉。
+    - **时长对齐**：LIFE_S=0.32 与尺寸弹簧的整定时间同量级（stiffness 440 /
+      ζ 0.6 → 2% 整定 ≈0.32s），推移与形变同时收束。
+    不声明 WA_OpaquePaintEvent：生长条带与淡化期都需要下层实况透出。
+
+    迭代备案（2026-12-11，均用户实测）：
+    - v1 tint 固色 + 12px 微滑：「白屏一闪 / 没效果」——页面控件抓出大片透明，
+      tint 补底即平底色卡，浅色板下就是白屏；整片遮盖+微滑读不出换页。
+    - v2 单帧整宽擦除 220ms ease-out：「一闪而过、没有过渡感」——ease-out 让
+      640px 扫过在前 20% 时间就跑完一半，读作闪光而非运动；且只有边界在扫、
+      新页静止，形式太薄。
+    - v3 双帧推移：「像在硬切」的残因是矩形钉死在旧 rect + 硬 hide（本版修），
+      双帧同动的形式保留。
+    方向语义：目标页在右 → 内容左移（v1/v2 在 setCurrentIndex 之前读
+    currentIndex() 判方向，新旧恒等、永远往左的隐性 bug）。
+    不用 QGraphicsOpacityEffect（分层窗口坏帧备案）；淡化只出现在收尾 64ms、
+    且此时尺寸弹簧本就整帧重画，不触面纱老坑。快速连切：新一次 show_page 先带
+    着旧影抓旧帧（中途帧进新过渡起点，衔接连续），再 dismiss 旧影、抓新帧。
+    dismiss 的 _dead 早退必须先于一切 C++ 调用（2026-12-11 切页失效事故备案，
+    回归测试见 test_desktop）。"""
+
+    LIFE_S = 0.32
+    FADE_T = 0.8                     # 最后 20% 与实况页交叉淡化（见协调三原则）
+
+    def __init__(self, parent, pm_old: QtGui.QPixmap, pm_new: QtGui.QPixmap,
+                 direction: int, geo: QtCore.QRect, island):
+        super().__init__(parent)
+        self.pm_old = pm_old
+        self.pm_new = pm_new
+        self.dir = direction
+        self._island = island        # 几何跟随用：每帧重读实况 stack rect
+        self.t0 = time.perf_counter()
+        self._dead = False
+        self.setGeometry(geo)
+        self.timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self.timer.start()
+
+    def dismiss(self):
+        """立即退场（快速连切时由 island 调用），不留残相。
+
+        _dead 必须早退在一切 C++ 调用之前：_tick 到点自毁也走这里，deleteLater
+        之后 C++ 控件连同 timer 一起销毁，而 Python 包装还被 island._page_ghost
+        持着——二次 dismiss 若不早退，timer.stop() 打在已删除的 C++ 对象上抛
+        RuntimeError，show_page 整个中断（setCurrentIndex 永远走不到），切页
+        从此失效（2026-12-11 事故备案，回归测试见 test_desktop）。"""
+        if self._dead:
+            return
+        self._dead = True
+        self.timer.stop()
+        self.hide()
+        self.setParent(None)
+        self.deleteLater()
+
+    def _tick(self):
+        if self._dead:
+            return
+        self.setGeometry(self._island.stack.geometry())   # 几何跟随：骑着高度弹簧走
+        if (time.perf_counter() - self.t0) / self.LIFE_S >= 1.0:
+            self.dismiss()
+            return
+        self.update()
+
+    def paintEvent(self, e):
+        if self._dead:
+            return
+        t = min(1.0, (time.perf_counter() - self.t0) / self.LIFE_S)
+        p = t * t * (3.0 - 2.0 * t)                      # smoothstep：先加速后减速，运动全程可见
+        w = self.width()
+        off_old = int(-self.dir * w * p)                 # 旧帧：0 → ∓w（目标页在右则向左滑出）
+        off_new = off_old + self.dir * w                 # 新帧：±w → 0；先取整再推新帧，保证两帧无缝铺满
+        pt = QtGui.QPainter(self)
+        if t > self.FADE_T:
+            pt.setOpacity(1.0 - (t - self.FADE_T) / (1.0 - self.FADE_T))   # 收尾溶解进实况页
+        pt.drawPixmap(off_new, 0, self.pm_new)
+        pt.drawPixmap(off_old, 0, self.pm_old)
+
+
 class Island(QtWidgets.QWidget):
     expanded_changed = QtCore.Signal(bool)
     hotkey = QtCore.Signal(str)
@@ -312,6 +402,7 @@ class Island(QtWidgets.QWidget):
         self.nav.reordered.connect(self._on_nav_reordered)
         self.content.hide()
         self._opacity: QtWidgets.QGraphicsOpacityEffect | None = None
+        self._page_ghost: _PageGhost | None = None    # M1 旧页快照覆叠层（show_page 用）
         default = cfg.get("island.last_tab") or cfg.get("island.default_tab", "home")
         self._page_key = default if default in self.nav.keys() else self.nav.keys()[0]
         self.nav.set_current(self._page_key)
@@ -555,11 +646,14 @@ class Island(QtWidgets.QWidget):
         self._page_key = key
         self.nav.set_current(key)
         if i != old:
+            pm_old = None
             if self.expanded:
                 self.pages[old].on_hide()
+                pm_old = self._page_snapshot()     # 旧帧；带旧影抓帧，连切时中途帧进新过渡起点
             self.stack.setCurrentIndex(i)
             if self.expanded:
                 self._defer_show(self.pages[i])
+                self._page_handoff(pm_old, old, i)  # M1：双帧推移（减少动效时 pm_old 为 None，硬切）
         if self.expanded:
             w, h = self.target_size()
             self.sw.to(w, 440, 0.6)
@@ -569,6 +663,41 @@ class Island(QtWidgets.QWidget):
     def _defer_show(self, pg):
         """页面的数据刷新稍后执行，让形变动画先跑起来。"""
         QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.pages[self.stack.currentIndex()] is pg else None)
+
+    def _page_snapshot(self):
+        """抓 stack 区域真像素（玻璃底 + 当前页，setCurrentIndex 时机由调用方定）；
+        减少动效 / 区域无效 / 抓取失败时返回 None（调用方退化为硬切）。"""
+        if bool(cfg.get("island.living.life.reduce_motion")):
+            return None
+        rect = QtCore.QRect(self.stack.mapTo(self, QtCore.QPoint(0, 0)), self.stack.size())
+        if rect.isEmpty() or not self.content.isVisible():
+            return None
+        pm = self.grab(rect)
+        return None if pm.isNull() else pm
+
+    def _page_handoff(self, pm_old, old_i: int, new_i: int):
+        """M1 双帧推移（2026-12-11 v4 几何跟随+收尾溶解）：旧帧沿导航方向整幅滑出、
+        新帧同步滑入，320ms smoothstep，幽灵每帧跟随实况 stack 几何、收尾 20%
+        溶解进实况——修掉 QStackedWidget 硬切的「瞬移」感（设计审查 M1；
+        取材 / 运动 / 方向 / 协调的四版迭代备案见 _PageGhost docstring）。
+
+        快照抓 island 自身（玻璃刷 + 页面一起进快照，与下层实况同源同帧）；
+        不用 QGraphicsOpacityEffect（分层窗口坏帧备案），不做 alpha 淡化
+        （面纱 20ms+/帧 老坑）；两帧均为不透明真像素且严丝合缝铺满页面区，
+        Qt 无需重画下层。减少动效或抓帧失败时直接硬切。"""
+        if pm_old is None:
+            return
+        if self._page_ghost is not None:
+            self._page_ghost.dismiss()          # 快速连切：上一场立即退场（旧帧已在 pm_old 里续上）
+            self._page_ghost = None
+        pm_new = self._page_snapshot()          # dismiss 之后抓，避免旧影混进新帧
+        if pm_new is None or pm_new.size() != pm_old.size():
+            return
+        ghost = _PageGhost(self.content, pm_old, pm_new, 1 if new_i > old_i else -1,
+                           self.stack.geometry(), self)
+        ghost.show()
+        ghost.raise_()
+        self._page_ghost = ghost
 
     def page_size_changed(self):
         """页面内容高度变化时由页面调用。"""
@@ -820,6 +949,8 @@ class Island(QtWidgets.QWidget):
             # PetFace 的唯一推进入口：只在形象视图选中且没进细边时推进——细边状态
             # paintEvent 提前返回、表情根本不画，不该白白推弹簧（规范 §4.1）；paint 只读快照。
             if self.compact.view == "pet" and not self._strip_wanted():
+                # E 系开关镜像：减少动效时扫视/呼吸/凝视回报全部退化（见 compact.PetFace）
+                self.compact.pet.reduce_motion = bool(cfg.get("island.living.life.reduce_motion"))
                 self.compact.pet.update(self.compact.look, self.compact.near, 1.0)
         if self.expanded:
             # 展开态：越过目标后不再回落到目标以下（保留过冲回弹，但不会比内容小）
@@ -1304,7 +1435,6 @@ class Island(QtWidgets.QWidget):
             base = (gc.red(), gc.green(), gc.blue())
             a0 = (70 if theme.dark else 58) * glow   # v2 三层叠加 + 加色混合比单层亮得多，
             p.save()                                  # 峰值从 110/90 压到这里（2026-12-10 用户反馈太亮）
-            p.save()
             p.setClipPath(path)               # 光带只落在胶囊内部
             if theme.dark:
                 p.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Plus)

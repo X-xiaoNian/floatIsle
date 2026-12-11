@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import random
 import time
 
 from PySide6 import QtCore, QtGui
@@ -50,6 +51,22 @@ REST_MOODS = ("stretch", "yawn")
 # 每次进入都变脸（变脸戏法）；靠近喂内核的 60s 合并窗（GATE_NEAR_S）不受影响。
 NEAR_MOOD_GAP_S = 6.0
 
+# E 系第一批（docs/设计/视觉审查与动态原型-2026-12.md §4.3，2026-12-11）：
+# 双眼生命感——扫视 / 眨眼变体 / 睡意呼吸 / 凝视回报的可调常数。
+SACCADE_K = 800.0        # 扫视快弹刚度（Proto A 实测 t90=121ms、零过冲）
+SACCADE_Z = 0.9          # 扫视快弹阻尼比；窗后回常规 140/0.8 自然驻留
+SACCADE_FLICK_S = 0.15   # 快弹窗口：窗内 activity_level 按 hard 档（50ms 采样会卡顿）
+SACCADE_GAP = (0.8, 2.5) # 驻留时长区间（秒）；驻留占比 ≥60%（Proto A 判据）
+SACCADE_MIN_DIST = 0.30  # 相邻注视点最小跳距（归一视线域），太近的跳看不见
+GAZE_BLINK_P = 0.30      # 大扫视与眨眼联动概率（跳向新方向时先眨一下）
+BLINK_DOUBLE_P = 0.12    # 双眨概率（第二拍隔 BLINK2_GAP_S）
+BLINK_HALF_P = 0.06      # 半眨概率（单眼 55% 深度，读作俏皮）
+BLINK2_GAP_S = 0.12      # 双眨第二拍与第一拍结束的间隔
+STARE_S = 0.8            # 光标停在脸上多久算「被盯着看」（E4 凝视回报）
+STARE_R = 55.0           # 凝视判定半径（px × scale）：基本落在双眼上
+BREATH_HZ = 0.25         # 睡意/落座呼吸频率；量化进快照，主页静止仅 ~2Hz 桶步重绘
+BREATH_BUCKETS = 8       # 呼吸量化档数（快照指纹粒度；收起态恒 60fps 不受影响）
+
 # 飞书日历条（docs/feishu-calendar/README.md）在时钟视图里占的宽度：
 # 「HH:MM 标题 · 倒计时」一段，标题超长省略。（W_ 前缀=宽度；H_* 在本文件是高度）
 W_CAL = 160
@@ -72,6 +89,13 @@ class PetFace:
     }
     # 原有表情与两组新增表情共同参与随机轮换。
     MOODS = [*BASE_MOODS, *MOOD_SETS["daily"], *MOOD_SETS["interactive"]]
+    # E2（2026-12-11）：可眨表情域——排除本身已闭眼 / 形变（爱心眯眼晕睡眨眼）
+    # 与嘴部主导的瞬态（进食 / 伸懒腰 / 哈欠 / 吐出），其余常态表情都可眨。
+    # （不用 _BLINK_EXCLUDED 名字内联：类体推导式看不到类属性，是 Python 的坑。）
+    BLINK_MOODS = ("default",) + tuple(
+        m for m in MOODS
+        if m not in ("love", "squint", "dizzy", "sleep", "wink", "laugh",
+                     "devour", "chew", "spit", "stretch", "yawn"))
     # paint 里直接读钟做动画的表情（弹跳 / 爱心脉冲 / 泪滴摆动 / 咀嚼系嘴型）
     # ——这些表情在场时画面逐帧都不同，绘制节流必须保持逐帧档（G6.0 §6.6）。
     ANIMATED_MOODS = frozenset(("laugh", "devour", "chew", "stretch", "yawn",
@@ -102,9 +126,22 @@ class PetFace:
         self._t = time.monotonic()
         self.spread = 0.0          # 被按压时两眼额外分开的距离（s=1 时的像素）
         self.tilt = 0.0            # 被按压时每只眼向外倾斜的角度
+        # E 系第一批状态（2026-12-11）：扫视 / 眨眼变体 / 呼吸 / 凝视回报
+        self.gaze_range = 90.0     # 视线归一分母（每 scale 像素）；主页放宽到 150（E5）
+        self.breath_amp = 0.0      # 落座呼吸幅度开关（主页 scale≥1.5 时=1，E5）
+        self.reduce_motion = False # 减少动效门（island.living.life.reduce_motion 镜像）
+        self._next_saccade = 0.0   # 下次扫视时刻（monotonic）
+        self._saccade_to = (0.0, 0.0)   # 当前注视点（归一视线域）
+        self._flick_until = 0.0    # 快弹窗口截止（窗内 hard 档）
+        self._blink2_at = 0.0      # 双眨第二拍开始时刻（0 = 无）
+        self._blink_side = 0       # 半眨侧（-1 左 / 1 右 / 0 双眼）
+        self._stare_since = None   # 光标停在脸上的起始时刻（E4）
         # 表现快照（update 写、paint 读）：当前表情与眨眼系数 0..1
         self._m = "default"
         self.blink = 0.0
+        self.blink_l = 0.0         # 左眼眨眼系数（半眨时与右眼不同，E2）
+        self.blink_r = 0.0
+        self.breath = 0.0          # 量化呼吸值 -1..1（E3/E5，桶步进快照）
         # 表情小剧场（Pet Life 2.0）：一串「步」组成的短动作，由 update() 在
         # 既有推进节奏里步进（无帧即无消耗，窗口隐藏时冻结、恢复后过期自愈）。
         # 优先级在 flash / surprise 之下：更高优先级表现一出现立即打断清场。
@@ -239,6 +276,19 @@ class PetFace:
         self._near = near
         if near:
             self.last_attention = now
+        # E4 凝视回报：光标停在双眼上 0.8s+ → 害羞/好奇（复用 NEAR_MOOD_GAP_S
+        # 节流；「被盯着看」与「路过」是不同的社交事件）。触发后清零重新累计。
+        stare = near and math.hypot(look.x(), look.y()) < STARE_R * s
+        if stare:
+            if self._stare_since is None:
+                self._stare_since = now
+            elif (not self.reduce_motion and now - self._stare_since >= STARE_S
+                  and now - self._last_pick >= NEAR_MOOD_GAP_S):
+                self.flash(random.choice(("bashful", "curious")), 1.2)
+                self._last_pick = now
+                self._stare_since = None
+        else:
+            self._stare_since = None
         m = self.mood if near else "default"
         if now < self.surprise_until:
             m = "surprise"
@@ -264,11 +314,10 @@ class PetFace:
         if self._skit_name and self._skit_look is not None:
             tx, ty = self._skit_look               # 剧场步覆盖视线（如偷偷观察看向两侧）
         elif self._wander:
-            tx = math.sin(now * 0.55) * 0.8 + math.sin(now * 1.7) * 0.15
-            ty = math.sin(now * 0.37) * 0.35
+            tx, ty = self._saccade(now)            # E1：注视点间快跳 + 驻留
         else:
-            tx = clamp(look.x() / (90.0 * s), -1, 1)
-            ty = clamp(look.y() / (60.0 * s), -1, 1)
+            tx = clamp(look.x() / (self.gaze_range * s), -1, 1)
+            ty = clamp(look.y() / (self.gaze_range * 0.67 * s), -1, 1)
         if m in ("shy", "bashful"):
             tx, ty = tx * 0.3 + 0.5, 0.75          # 害羞：看向斜下方
         elif m == "curious":
@@ -311,21 +360,81 @@ class PetFace:
                        "pleading": 0.62, "relieved": 0.25, "eager": 0.3}.get(m, 0.0))
         for sp in (self.ex, self.ey, self.lh, self.rh, self.tired, self.wide, self.morph, self.blush):
             sp.step(dt)
-        # 眨眼（特殊表情时不眨）
+        # 眨眼（特殊形表情不眨；E2 变体：双眨 / 半眨，变体只在排下一眨时抽一次）。
+        # 排期只在两拍窗都结束后进行——否则双眨第二拍走到一半就被当「过期」重排清掉。
         dur = self._blink_dur()
-        if now >= self.blink_at + dur:
+        past1 = now >= self.blink_at + dur
+        past2 = not self._blink2_at or now >= self._blink2_at + dur
+        if past1 and past2:
             gap = 2.4 + (math.sin(now * 12.9898) * 0.5 + 0.5) * 3.2
             self.blink_at = now + gap * (1.6 if self.tired.x > 0.3 else 1.0)
-        b = 0.0
-        if self.blink_at <= now < self.blink_at + dur and m in ("default", "pout", "shy", "star"):
-            b = math.sin((now - self.blink_at) / dur * math.pi)
-        # 写表现快照，paint 只读这两个值
+            self._blink2_at = 0.0
+            self._blink_side = 0
+            if not self.reduce_motion:
+                roll = random.random()
+                if roll < BLINK_HALF_P:
+                    self._blink_side = random.choice((-1, 1))
+                elif roll < BLINK_HALF_P + BLINK_DOUBLE_P:
+                    self._blink2_at = self.blink_at + dur + BLINK2_GAP_S
+        b_l = b_r = 0.0
+        if m in self.BLINK_MOODS:
+            if self.blink_at <= now < self.blink_at + dur:
+                b = math.sin((now - self.blink_at) / dur * math.pi)
+                b_l = b_r = b * 0.55 if self._blink_side else b
+                if self._blink_side == -1:
+                    b_r = 0.0
+                elif self._blink_side == 1:
+                    b_l = 0.0
+            if self._blink2_at and self._blink2_at <= now < self._blink2_at + dur:
+                b2 = math.sin((now - self._blink2_at) / dur * math.pi)
+                b_l = b_r = b2
+        # 写表现快照，paint 只读（呼吸量化进快照：静止档也能按桶步重绘，G6 不破）
         self._m = m
-        self.blink = b
+        self.blink = max(b_l, b_r)
+        self.blink_l, self.blink_r = b_l, b_r
+        self.breath = self._breath_bucket(now)
 
     # ---------- 绘制节流（G6.0 §6.6） ----------
     def _blink_dur(self) -> float:
         return 0.16 + 0.18 * self.tired.x
+
+    def _saccade(self, now: float) -> tuple[float, float]:
+        """东张西望 = 注视点之间快速跳动 + 驻留（E1 扫视）。
+
+        旧实现是连续正弦漂移——真实眼动从不匀速滑动，而是注视点之间 ~100ms
+        的快跳加驻留。驻留期视线弹簧 rest（回到 idle 心跳档），比旧漂移省电；
+        快弹窗（SACCADE_FLICK_S）内 hard 档。减少动效时退化为固定平视（终态，
+        不减速——G2.2 reduce_motion 口径）。"""
+        if self.reduce_motion:
+            return 0.0, 0.0
+        if now >= self._next_saccade:
+            for _ in range(8):                    # 挑一个跳距足够的新注视点
+                nt = (random.uniform(-0.8, 0.8), random.uniform(-0.35, 0.35))
+                if math.hypot(nt[0] - self._saccade_to[0], nt[1] - self._saccade_to[1]) >= SACCADE_MIN_DIST:
+                    self._saccade_to = nt
+                    break
+            self._next_saccade = now + random.uniform(*SACCADE_GAP)
+            self._flick_until = now + SACCADE_FLICK_S
+            if math.hypot(*self._saccade_to) > 0.4 and random.random() < GAZE_BLINK_P:
+                self.blink_at = now               # 大扫视先眨一下（E2 联动）
+                self._blink2_at = 0.0
+                self._blink_side = 0
+        # 快弹刚度只在该窗内生效；窗后回常规刚度让弹簧自然收敛驻留
+        k, z = (SACCADE_K, SACCADE_Z) if now < self._flick_until else (140.0, 0.8)
+        self.ex.tune(k, z)
+        self.ey.tune(k, z)
+        return self._saccade_to
+
+    def _breath_bucket(self, now: float) -> float:
+        """睡意眼皮 / 落座呼吸（E3/E5）：正弦量化成 8 档进快照。
+
+        paint 不读钟（R2 契约），主页静止档的重绘只发生在换桶那拍（~2Hz）；
+        收起态形象视图本来就按 busy() 恒 60fps，量化无副作用。"""
+        sleepy = self.tired.x > 0.3 or self.tired.target > 0.3
+        if self.reduce_motion or not (self.breath_amp > 0.0 or sleepy):
+            return 0.0
+        w = math.sin(now * math.tau * BREATH_HZ)
+        return round(w * BREATH_BUCKETS) / BREATH_BUCKETS
 
     def snapshot(self) -> tuple:
         """paint 全部读数的指纹（八组弹簧位置、眨眼系数、表情、按压形变）。
@@ -334,7 +443,7 @@ class PetFace:
         PetWidget._on_frame，展开主页静置实测 14.09% → ~1%）。"""
         return (self.ex.x, self.ey.x, self.lh.x, self.rh.x, self.tired.x,
                 self.wide.x, self.morph.x, self.blush.x, self.blink, self._m,
-                self.spread, self.tilt)
+                self.spread, self.tilt, self.blink_l, self.blink_r, self.breath)
 
     def activity_level(self, look_changed: bool = False) -> str:
         """画面还动不动（只服务绘制节流，不影响状态推进）：
@@ -344,7 +453,10 @@ class PetFace:
         now = time.monotonic()
         if (self.flash_mood and now < self.flash_until) or now < self.surprise_until:
             return "hard"
-        if self.blink_at <= now < self.blink_at + self._blink_dur():
+        if now < self._flick_until:
+            return "hard"                          # E1 扫视快弹窗：50ms 采样会卡顿
+        if (self.blink_at <= now < self.blink_at + self._blink_dur()
+                or (self._blink2_at and self._blink2_at <= now < self._blink2_at + self._blink_dur())):
             return "hard"
         if self._m in self.ANIMATED_MOODS:
             return "hard"
@@ -381,10 +493,11 @@ class PetFace:
 
     def paint(self, p: QtGui.QPainter, cx: float, cy: float, s: float, a: float):
         """只读快照绘制：不推进弹簧、不选表情、不改任何期限（规范 §4.1）。"""
-        b = self.blink
         m = self._m
         now = time.monotonic()
         tired = clamp(self.tired.x, 0, 1)
+        if tired > 0.3:
+            tired = clamp(tired + self.breath * 0.06, 0.0, 1.0)   # E3 睡意呼吸（量化值）
         wide = clamp(self.wide.x, -0.3, 1.0)
         morph = clamp(self.morph.x, 0, 1)
         lx, ly = self.ex.x, self.ey.x
@@ -397,6 +510,8 @@ class PetFace:
             bounce = math.sin(now * 3.0) * 0.9 * s      # 伸懒腰：慢慢地舒展
         elif m == "yawn":
             bounce = math.sin(now * 4.0) * 0.5 * s      # 打哈欠：随着嘴的开合轻轻晃
+        if self.breath_amp > 0.0:
+            bounce += self.breath * 1.2 * s             # E5 落座呼吸（主页大形象）
         base_w, base_h, gap = 11.0 * s, 15.0 * s, 15.0 * s
         eye_col = theme.text(0.95 * a)
         glow_col = QtGui.QColor(theme.on_color()) if theme.dark else QtGui.QColor(0, 0, 0, 0)
@@ -414,6 +529,7 @@ class PetFace:
                     p.translate(-_ex0, -_ey0)
                 hap = clamp(self.lh.x if side < 0 else self.rh.x, 0, 1)
                 curious = 1.0 + 0.22 * max(0.0, lx * side)
+                b = self.blink_l if side < 0 else self.blink_r   # E2 半眨：按眼独立
                 w = base_w * (1 + 0.12 * wide) * (1 + 0.25 * b)
                 h = base_h * curious * (1 + 0.18 * wide) * (1 - 0.88 * b)
                 ex = cx + side * (gap / 2 + base_w / 2 + self.spread * s / 2) + lx * 5.0 * s

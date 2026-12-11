@@ -18,9 +18,26 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 
 from floatisle.core.config import cfg  # noqa: E402
-from floatisle.ui.compact import FLASH_MOODS, REST_MOODS, CompactView, PetFace
+from floatisle.ui.compact import (FLASH_MOODS, REST_MOODS, BLINK2_GAP_S, BREATH_BUCKETS,  # noqa: E402
+                                  SACCADE_K, CompactView, PetFace)
 
 SPRINGS = ("ex", "ey", "lh", "rh", "tired", "wide", "morph", "blush")
+
+
+class _Clock:
+    """可控单调钟（floatisle.ui.compact.time.monotonic 打桩），确定性步进。
+
+    Windows 单调钟有 ~15ms 粒度（见 memory/offscreen 坑），凡是断言时间步进的
+    用例一律打桩，不做真实钟的步进断言。"""
+
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+    def advance(self, dt: float):
+        self.t += dt
 
 
 def paint_pet(face: PetFace, w: int = 120, h: int = 60) -> None:
@@ -292,7 +309,7 @@ class GatedRepaintTests(unittest.TestCase):
 
     def test_petwidget_skips_paint_when_static(self):
         from floatisle.ui.pages.home import PetWidget
-        w = PetWidget()
+        w = PetWidget(scale=1.0)          # scale<1.5：落座呼吸关（E5），静止契约可测
         w.resize(120, 120)
         w.show()
         self.addCleanup(w.hide)
@@ -325,12 +342,291 @@ class GatedRepaintTests(unittest.TestCase):
             for _ in range(10):
                 w._on_frame()
         self.assertEqual(len(paints), n_static, "静止后不该再重绘")
-        # 光标一动：立刻重绘；跳得远（>420*s）进东张西望 → 漂移档 50ms
+        # 光标一动：立刻重绘；跳得远（>420*s）进东张西望 → E1 扫视：快弹窗 16ms，
+        # 驻留弹簧收敛后回心跳档 100ms（旧连续漂移的 50ms 档随正弦一起退役，
+        # 驻留比旧实现省电——设计审查 §4.3 E1）。
+        clock = _Clock()
         with patch("floatisle.ui.pages.home.QtGui.QCursor.pos",
-                   return_value=QtCore.QPoint(3000, 100)):
+                   return_value=QtCore.QPoint(3000, 100)), \
+             patch("floatisle.ui.compact.time.monotonic", clock):
             w._on_frame()
         self.assertEqual(len(paints), n_static + 1)
-        self.assertEqual(w._t.interval(), 50)
+        self.assertEqual(w._t.interval(), 16, "扫视快弹窗应逐帧档")
+        with patch("floatisle.ui.pages.home.QtGui.QCursor.pos",
+                   return_value=QtCore.QPoint(3000, 100)), \
+             patch("floatisle.ui.compact.time.monotonic", clock):
+            for _ in range(300):
+                clock.advance(0.016)
+                w._on_frame()
+                if w._t.interval() == 100:
+                    break
+        self.assertEqual(w._t.interval(), 100, "驻留期应回心跳档")
+
+
+class SaccadeTests(unittest.TestCase):
+    """E1 扫视（2026-12-11）：注视点间快跳 + 驻留；快弹窗 hard、窗后常规刚度、
+    驻留 idle；reduce_motion 退化为固定平视（终态不减速）。时钟打桩确定性步进。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    @staticmethod
+    def _quiet(face: PetFace):
+        """关掉眨眼 / 瞬态，让扫视行为单独可测。"""
+        face.blink_at = 1.0e12
+        face.surprise_until = 0.0
+        face.flash_mood, face.flash_until = "", 0.0
+
+    def test_targets_change_over_time(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            self._quiet(face)
+            look = QtCore.QPointF(2000.0, 0.0)          # >420*s → 东张西望
+            targets = set()
+            for _ in range(400):                         # 400×50ms = 20s 模拟
+                clock.advance(0.05)
+                face.update(look, False, 1.0)
+                targets.add((round(face.ex.target, 2), round(face.ey.target, 2)))
+            self.assertGreater(len(targets), 3, "20s 内应换过多个注视点")
+
+    def test_flick_hard_then_fixation_idle(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            self._quiet(face)
+            look = QtCore.QPointF(2000.0, 0.0)
+            clock.advance(2.5)
+            face.update(look, False, 1.0)                # 越过初始调度：立刻扫视
+            self.assertEqual(face.activity_level(), "hard", "快弹窗内应 hard 档")
+            for _ in range(200):
+                clock.advance(0.016)
+                face.update(look, False, 1.0)
+                if face.activity_level() == "idle" and face.ex.rest and face.ey.rest:
+                    break          # 驻留必然先于下一次扫视（SACCADE_GAP 下限 0.8s）
+            self.assertEqual(face.activity_level(), "idle", "驻留期应回心跳档")
+            self.assertTrue(face.ex.rest and face.ey.rest, "驻留时视线弹簧应收敛")
+
+    def test_spring_boost_limited_to_window(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            self._quiet(face)
+            look = QtCore.QPointF(2000.0, 0.0)
+            clock.advance(2.5)
+            face.update(look, False, 1.0)
+            self.assertAlmostEqual(face.ex.k, SACCADE_K, places=1,
+                                   msg="快弹窗内视线弹簧刚度应提升")
+            for _ in range(40):
+                clock.advance(0.016)
+                face.update(look, False, 1.0)
+            self.assertAlmostEqual(face.ex.k, 140.0, places=1, msg="窗后应回常规刚度")
+
+    def test_reduce_motion_static_gaze(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            self._quiet(face)
+            face.reduce_motion = True
+            look = QtCore.QPointF(2000.0, 0.0)
+            targets = set()
+            for _ in range(200):
+                clock.advance(0.05)
+                face.update(look, False, 1.0)
+                targets.add((round(face.ex.target, 2), round(face.ey.target, 2)))
+            self.assertEqual(targets, {(0.0, 0.0)}, "减少动效应固定平视（终态不减速）")
+            self.assertEqual(face._flick_until, 0.0)
+
+
+class BlinkVariantTests(unittest.TestCase):
+    """E2 眨眼变体（2026-12-11）：可眨域扩展、双眨两拍窗、半眨按眼、
+    reduce_motion 退单眨。骰子用 patch(random.random) 定死。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_blink_domain(self):
+        for m in ("default", "curious", "content", "eager", "down", "bored", "happy"):
+            self.assertIn(m, PetFace.BLINK_MOODS)
+        for m in ("love", "squint", "dizzy", "sleep", "wink", "laugh",
+                  "devour", "chew", "spit", "stretch", "yawn"):
+            self.assertNotIn(m, PetFace.BLINK_MOODS)
+
+    def test_double_blink_plays_second_beat(self):
+        clock = _Clock(5000.0)
+        look = QtCore.QPointF(0.0, 0.0)
+        with patch("floatisle.ui.compact.time.monotonic", clock), \
+             patch("floatisle.ui.compact.random.random", return_value=0.10):
+            face = PetFace()
+            face.blink_at = clock.t - 0.2                 # 当前眨眼窗已结束 → 排下一眨
+            face.update(look, False, 1.0)
+            self.assertGreater(face._blink2_at, 0.0, "roll=0.10 应命中双眨（区间 0.06..0.18）")
+            self.assertAlmostEqual(face._blink2_at,
+                                   face.blink_at + face._blink_dur() + BLINK2_GAP_S, places=2)
+            clock.advance(face._blink2_at - clock.t + 0.05)
+            face.update(look, False, 1.0)                 # 第二拍窗内
+            self.assertGreater(face.blink, 0.0, "双眨第二拍应有系数")
+            self.assertEqual(face.activity_level(), "hard")
+
+    def test_half_blink_one_eye(self):
+        clock = _Clock(5000.0)
+        look = QtCore.QPointF(0.0, 0.0)
+        with patch("floatisle.ui.compact.time.monotonic", clock), \
+             patch("floatisle.ui.compact.random.random", return_value=0.02):
+            face = PetFace()
+            face.blink_at = clock.t - 0.2
+            face.update(look, False, 1.0)
+            self.assertIn(face._blink_side, (-1, 1), "roll=0.02 应命中半眨")
+            side = face._blink_side
+            clock.advance(face.blink_at - clock.t + 0.08)  # 眨眼窗中段
+            face.update(look, False, 1.0)
+            self.assertGreater(face.blink, 0.0)
+            if side == -1:
+                self.assertGreater(face.blink_l, 0.0)
+                self.assertEqual(face.blink_r, 0.0)
+            else:
+                self.assertGreater(face.blink_r, 0.0)
+                self.assertEqual(face.blink_l, 0.0)
+
+    def test_reduce_motion_no_variants(self):
+        clock = _Clock(5000.0)
+        look = QtCore.QPointF(0.0, 0.0)
+        with patch("floatisle.ui.compact.time.monotonic", clock), \
+             patch("floatisle.ui.compact.random.random",
+                   side_effect=AssertionError("减少动效不应抽变体骰子")):
+            face = PetFace()
+            face.reduce_motion = True
+            face.blink_at = clock.t - 0.2
+            face.update(look, False, 1.0)                 # 排期不抽骰子
+            self.assertEqual(face._blink2_at, 0.0)
+            clock.advance(face.blink_at - clock.t + 0.08)
+            face.update(look, False, 1.0)
+            self.assertGreater(face.blink, 0.0, "单眨照常")
+
+
+class StareTests(unittest.TestCase):
+    """E4 凝视回报（2026-12-11）：光标停在双眼上 0.8s+ → bashful/curious，
+    复用 NEAR_MOOD_GAP_S 节流；「路过」不触发。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_stare_fires_after_delay_and_throttle(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            look = QtCore.QPointF(0.0, 0.0)               # 基本落在双眼上
+            face.update(look, True, 1.0)                  # 靠近（顺带 _pick 占掉节流）
+            self.assertEqual(face._stare_since, clock.t)
+            for _ in range(100):                          # 5s：够 STARE_S 但不够节流窗
+                clock.advance(0.05)
+                face.update(look, True, 1.0)
+            self.assertEqual(face.flash_mood, "", "NEAR_MOOD_GAP_S 内不该触发凝视回报")
+            for _ in range(40):                           # 再 2s：越过 6s 节流
+                clock.advance(0.05)
+                face.update(look, True, 1.0)
+            self.assertIn(face.flash_mood, ("bashful", "curious"), "盯着看应触发回报")
+            fired_at = face._last_pick
+            clock.advance(0.9)                            # 触发后立刻再看：仍在节流窗
+            face.update(look, True, 1.0)
+            self.assertEqual(face._last_pick, fired_at, "凝视回报同样受 6s 节流")
+
+    def test_gaze_off_face_not_stare(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            look = QtCore.QPointF(80.0, 0.0)              # 在 near 外圈内但不在脸上
+            face.update(look, True, 1.0)
+            for _ in range(200):
+                clock.advance(0.05)
+                face.update(look, True, 1.0)
+            self.assertIsNone(face._stare_since, "路过不该累计凝视")
+            self.assertEqual(face.flash_mood, "")
+
+    def test_reduce_motion_no_stare(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            face.reduce_motion = True
+            look = QtCore.QPointF(0.0, 0.0)
+            for _ in range(300):
+                clock.advance(0.05)
+                face.update(look, True, 1.0)
+            self.assertEqual(face.flash_mood, "", "减少动效不应触发凝视回报")
+
+
+class BreathTests(unittest.TestCase):
+    """E3/E5 呼吸（2026-12-11）：困倦眼皮量化进快照；清醒静止恒 0（指纹稳定）；
+    reduce_motion 关闭。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_sleepy_breath_steps_buckets(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            face.flash("sleep", 30.0)                     # tired 目标 1.0 → 困倦
+            seen = set()
+            for _ in range(600):                          # 6s 模拟
+                clock.advance(0.016)
+                face.update(QtCore.QPointF(0, 0), False, 1.0)
+                seen.add(face.breath)
+            self.assertTrue(any(v != 0.0 for v in seen), "困倦应有呼吸起伏")
+            for v in seen:
+                self.assertAlmostEqual(v * BREATH_BUCKETS, round(v * BREATH_BUCKETS),
+                                       places=6, msg="呼吸值必须是 1/8 档的整数倍")
+
+    def test_awake_breath_zero_and_snapshot_stable(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            face.blink_at = clock.t + 3600.0
+            look = QtCore.QPointF(120.0, 20.0)
+            for _ in range(3000):                         # 48s < 60s 无关注阈值
+                clock.advance(0.016)
+                face.update(look, False, 1.0)
+            self.assertEqual(face.breath, 0.0, "清醒且无落座开关时呼吸恒 0")
+            s1 = face.snapshot()
+            clock.advance(0.016)
+            face.update(look, False, 1.0)
+            self.assertEqual(face.snapshot(), s1, "清醒静止指纹必须逐位稳定")
+
+    def test_reduce_motion_disables_breath(self):
+        clock = _Clock()
+        with patch("floatisle.ui.compact.time.monotonic", clock):
+            face = PetFace()
+            face.reduce_motion = True
+            face.breath_amp = 1.0
+            face.flash("sleep", 30.0)
+            for _ in range(200):
+                clock.advance(0.016)
+                face.update(QtCore.QPointF(0, 0), False, 1.0)
+            self.assertEqual(face.breath, 0.0, "减少动效应无呼吸")
 
 
 if __name__ == "__main__":
