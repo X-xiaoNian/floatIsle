@@ -19,7 +19,8 @@ from ..anim import Spring, clamp
 from ..icons import any_pixmap, is_dark, load_icon, load_image
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
-                       Themed, fmt_time, glyph_pixmap, hbox, painter, rounded_pixmap, vbox)
+                       Themed, draw_focus_ring, fmt_time, glyph_pixmap, hbox, painter,
+                       rounded_pixmap, vbox)
 from .base import Page
 
 Qt = QtCore.Qt
@@ -747,12 +748,15 @@ class LinkDialog(QtWidgets.QDialog):
 class LaunchIcon(Hoverable):
     """启动器里的一格：程序（取 exe 图标）或浮屿动作（取码位图标）。右键出编辑菜单。"""
 
-    def __init__(self, item: dict, opener=None, parent=None, index: int = -1, page=None):
+    def __init__(self, item: dict, opener=None, parent=None, index: int = -1, page=None,
+                 size: int = 44, visual: int | None = None):
         super().__init__(parent)
         self.item = item
         self.opener = opener
         self.index = index
         self.page = page
+        self.size_ = size
+        self.visual = int(visual or size - 2)
         self.path = expand(item.get("path", ""))
         self.glyph = ACTIONS.get(str(item.get("action") or ""), ("", ""))[1]
         icon_spec = str(item.get("icon", "") or "")
@@ -768,7 +772,7 @@ class LaunchIcon(Hoverable):
                                 self.path, self._set_icon)
             if self.pm is None and is_web(self.path):
                 self.glyph = G.GLOBE      # 抓取期间先顶一个地球，别让格子空着
-        self.setFixedSize(44, 44)
+        self.setFixedSize(size, size)
         self.setToolTip(launcher_name(item))
         self.clicked.connect(self.run)
         self.right_clicked.connect(self._menu)
@@ -813,7 +817,9 @@ class LaunchIcon(Hoverable):
 
     def paintEvent(self, e):
         p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        pad = (self.size_ - self.visual) / 2
+        r = QtCore.QRectF(self.rect()).adjusted(pad, pad, -pad, -pad)
+        rad = self.visual * 0.29
         s = self.press_scale() * (1 + 0.06 * self._hover.x)
         p.translate(r.center())
         p.scale(s, s)
@@ -823,13 +829,14 @@ class LaunchIcon(Hoverable):
             c.setAlphaF(c.alphaF() * self._hover.x)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(c)
-            p.drawRoundedRect(r, 12, 12)
+            p.drawRoundedRect(r, rad, rad)
         if self.glyph:
-            p.setFont(icon_font(20))
+            p.setFont(icon_font(self.visual * 0.5))
             p.setPen(theme.text(0.85))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
         elif self.pm is not None:
-            ir = QtCore.QRectF(r.center().x() - 14, r.center().y() - 14, 28, 28)
+            side = round(self.visual * 0.68)
+            ir = QtCore.QRectF(r.center().x() - side / 2, r.center().y() - side / 2, side, side)
             if self._needs_plate():
                 plate = ir.adjusted(-1.5, -1.5, 1.5, 1.5)
                 p.setPen(Qt.PenStyle.NoPen)
@@ -837,23 +844,28 @@ class LaunchIcon(Hoverable):
                 p.drawRoundedRect(plate, 7, 7)
             p.drawPixmap(ir.toRect(), self.pm)
         else:
-            p.setFont(ui_font(15, W.Bold))
+            p.setFont(ui_font(self.visual * 0.36, W.Bold))
             p.setPen(theme.text(0.8))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, launcher_name(self.item)[:1])
+        draw_focus_ring(self, p, r, rad)
 
 
 class AddTile(Hoverable):
     """虚线小格：点一下加程序或浮屿动作。"""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, size: int = 44, visual: int | None = None):
         super().__init__(parent)
-        self.setFixedSize(44, 44)
+        self.size_ = size
+        self.visual = int(visual or size - 2)
+        self.setFixedSize(size, size)
         self.setToolTip("添加启动项")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def paintEvent(self, e):
         p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(2.5, 2.5, -2.5, -2.5)
+        pad = (self.size_ - self.visual) / 2 + 1.5
+        r = QtCore.QRectF(self.rect()).adjusted(pad, pad, -pad, -pad)
+        rad = self.visual * 0.29
         s = self.press_scale() * (1 + 0.04 * self._hover.x)
         p.translate(r.center())
         p.scale(s, s)
@@ -863,10 +875,11 @@ class AddTile(Hoverable):
         pen.setStyle(Qt.PenStyle.DashLine)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(r, 12, 12)
-        p.setFont(icon_font(15))
+        p.drawRoundedRect(r, rad, rad)
+        p.setFont(icon_font(self.visual * 0.4))
         p.setPen(theme.text3(0.6 + 0.4 * self._hover.x))
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, G.ADD)
+        draw_focus_ring(self, p, r, rad)
 
 
 class PetWidget(QtWidgets.QWidget):

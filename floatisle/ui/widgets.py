@@ -22,6 +22,18 @@ def painter(w: QtWidgets.QWidget) -> QtGui.QPainter:
     return p
 
 
+def draw_focus_ring(w: QtWidgets.QWidget, p: QtGui.QPainter, rect: QtCore.QRectF,
+                    radius: float = 10.0) -> None:
+    """键盘焦点环：不依赖 hover，2px，主题强调色。"""
+    if not w.hasFocus():
+        return
+    c = theme.accent()
+    c.setAlpha(200)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QtGui.QPen(c, 2))
+    p.drawRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
+
+
 class Themed:
     """混入：主题切换时自动重绘。"""
     def _hook_theme(self):
@@ -41,12 +53,30 @@ class Hoverable(QtWidgets.QWidget, Themed):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hover = Spring(0, 420, 1.0, 0.01)
         self._press = Spring(0, 600, 0.7, 0.01)
         self._timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self._last = time.perf_counter()
         self._hook_theme()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def focusInEvent(self, e):
+        if self.toolTip():
+            QtWidgets.QToolTip.showText(
+                self.mapToGlobal(QtCore.QPoint(self.width() // 2, self.height() + 6)), self.toolTip())
+        super().focusInEvent(e)
+
+    def focusOutEvent(self, e):
+        QtWidgets.QToolTip.hideText()
+        super().focusOutEvent(e)
 
     def _kick(self):
         if not self._timer.isActive():
@@ -95,13 +125,16 @@ class Hoverable(QtWidgets.QWidget, Themed):
 class IconButton(Hoverable):
     """圆形图标按钮：悬停时出现半透明白底。"""
     def __init__(self, glyph: str, size: int = 32, icon_px: int = 15, tip: str = "", parent=None,
-                 filled: bool = False):
+                 filled: bool = False, morph: bool = False):
         super().__init__(parent)
         self.glyph = glyph
         self.icon_px = icon_px
         self.filled = filled
+        self.morph = morph
         self.active = False
         self.color: QtGui.QColor | None = None
+        self._m = Spring(1.0, 1200, 0.8, 0.005)
+        self._mt = QtCore.QTimer(self, interval=16, timeout=self._morph_tick)
         self.setFixedSize(size, size)
         if tip:
             self.setToolTip(tip)
@@ -109,7 +142,22 @@ class IconButton(Hoverable):
     def set_glyph(self, g: str):
         if g != self.glyph:
             self.glyph = g
+            if self.morph:
+                from ..core.config import cfg
+                if cfg.get("island.living.life.reduce_motion"):
+                    self._m.snap(1.0)
+                    self._mt.stop()
+                else:
+                    self._m.snap(0.82)
+                    self._m.to(1.0, 1200, 0.8)
+                    self._mt.start()
             self.update()
+
+    def _morph_tick(self):
+        self._m.step(0.016)
+        self.update()
+        if self._m.rest:
+            self._mt.stop()
 
     def set_active(self, on: bool):
         if on != self.active:
@@ -119,7 +167,7 @@ class IconButton(Hoverable):
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        s = self.press_scale()
+        s = self.press_scale() * self._m.x
         p.translate(r.center())
         p.scale(s, s)
         p.translate(-r.center())
@@ -140,6 +188,7 @@ class IconButton(Hoverable):
             fg = QtGui.QColor("white")
         p.setPen(fg)
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
+        draw_focus_ring(self, p, r, r.width() / 2)
 
 
 class PillButton(Hoverable):
