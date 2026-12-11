@@ -349,6 +349,18 @@ class HomePageTests(unittest.TestCase):
         p.on_hide()
         self.assertFalse(p.status._clock.isActive())
 
+    def test_perf_sampling_follows_visibility(self):
+        ctx = _AnyObj()
+        calls = []
+        ctx.perf.start = lambda: calls.append("start")
+        ctx.perf.stop = lambda: calls.append("stop")
+        p = HomePage(ctx)
+        self.addCleanup(p.deleteLater)
+        self.assertEqual(calls, [])
+        p.on_show()
+        p.on_hide()
+        self.assertEqual(calls, ["start", "stop"])
+
     def test_rename_opens_editor_inside_dock(self):
         p = self.page([{"name": "截图", "action": "snip"}])
         p.rename_row(0)

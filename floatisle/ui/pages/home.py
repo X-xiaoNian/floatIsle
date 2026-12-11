@@ -1476,10 +1476,18 @@ class HomePage(Page):
     def on_show(self):
         super().on_show()
         self.status.start()
+        try:
+            self.ctx.perf.start()
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_hide(self):
         super().on_hide()
         self.status.stop()
+        try:
+            self.ctx.perf.stop()
+        except Exception:  # noqa: BLE001
+            pass
 
     def build_launcher(self):
         self.dock.set_items(launcher_rows())
