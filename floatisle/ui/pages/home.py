@@ -948,45 +948,249 @@ class PetWidget(QtWidgets.QWidget):
         self.face.paint(p, c.x(), c.y() - 4, self.scale, 1.0)
 
 
-class LaunchStrip(QtWidgets.QScrollArea):
-    """启动器横条：应用多到放不下时，滚轮横向平滑滚动（不显示滚动条）。"""
+DOCK_COLS, DOCK_ROWS = 3, 3
+DOCK_PER_PAGE = DOCK_COLS * DOCK_ROWS
+DOCK_CELL, DOCK_GAP = 42, 7
+DOCK_GRID = DOCK_COLS * DOCK_CELL + (DOCK_COLS - 1) * DOCK_GAP    # 140
+
+
+def dock_page_count(n_items: int, per_page: int = DOCK_PER_PAGE) -> int:
+    """启动项 + 一个添加格决定页数；空启动器也保留一页。"""
+    total = max(0, int(n_items)) + 1
+    return max(1, (total + per_page - 1) // per_page)
+
+
+def dock_page_of(index: int) -> int:
+    return max(0, int(index)) // DOCK_PER_PAGE
+
+
+class PageDots(QtWidgets.QWidget, Themed):
+    """页码 + 左右箭头：点常驻可点，箭头只是辅助。"""
+    go = QtCore.Signal(int)
+
+    ARROW_W = 18
+
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setWidgetResizable(True)
-        self.setFixedHeight(46)
-        self.viewport().setAutoFillBackground(False)
-        self.setStyleSheet("QScrollArea{background:transparent;border:none}")
-        # 带选择器，否则 QSS 会连同子控件的调色板一起改，悬停提示变成黑底黑字
-        self.viewport().setObjectName("stripViewport")
-        self.viewport().setStyleSheet("#stripViewport{background:transparent}")
-        self.inner = QtWidgets.QWidget()
-        self.inner.setObjectName("stripInner")
-        self.inner.setStyleSheet("#stripInner{background:transparent}")
-        self.setWidget(self.inner)
-        self.inner.setAutoFillBackground(False)
-        self.row = QtWidgets.QHBoxLayout(self.inner)
-        self.row.setContentsMargins(0, 0, 0, 0)
-        self.row.setSpacing(2)
-        self._anim = QtCore.QPropertyAnimation(self.horizontalScrollBar(), b"value", self)
-        self._anim.setDuration(220)
-        self._anim.setEasingCurve(QtCore.QEasingCurve.Type.OutCubic)
+        self.pages = 1
+        self.page = 0
+        self.setFixedHeight(16)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hook_theme()
+
+    def set_pages(self, n: int):
+        self.pages = max(1, int(n))
+        self.page = min(self.page, self.pages - 1)
+        self.update()
+
+    def set_page(self, i: int):
+        self.page = int(clamp(i, 0, self.pages - 1))
+        self.update()
+
+    def _dot_rects(self) -> list[QtCore.QRectF]:
+        n = self.pages
+        gap = 6.0
+        total = n * 5 + (n - 1) * gap
+        x = (self.width() - total) / 2
+        y = (self.height() - 5) / 2
+        return [QtCore.QRectF(x + i * (5 + gap), y, 5, 5) for i in range(n)]
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        x = e.position().x()
+        if x < self.ARROW_W:
+            self.go.emit(self.page - 1)
+            return
+        if x > self.width() - self.ARROW_W:
+            self.go.emit(self.page + 1)
+            return
+        for i, r in enumerate(self._dot_rects()):
+            if r.adjusted(-4, -5, 4, 5).contains(e.position()):
+                self.go.emit(i)
+                return
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up):
+            self.go.emit(self.page - 1)
+            e.accept()
+            return
+        if e.key() in (Qt.Key.Key_Right, Qt.Key.Key_Down):
+            self.go.emit(self.page + 1)
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setFont(icon_font(8))
+        for i, glyph in ((0, G.UP), (1, G.UP)):
+            r = (QtCore.QRectF(0, 0, self.ARROW_W, self.height()) if i == 0
+                 else QtCore.QRectF(self.width() - self.ARROW_W, 0, self.ARROW_W, self.height()))
+            enabled = (self.page > 0) if i == 0 else (self.page < self.pages - 1)
+            p.setPen(theme.text3(0.65 if enabled else 0.22))
+            p.save()
+            p.translate(r.center())
+            p.rotate(-90 if i == 0 else 90)
+            p.translate(-r.center())
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, glyph)
+            p.restore()
+        p.setPen(Qt.PenStyle.NoPen)
+        for i, r in enumerate(self._dot_rects()):
+            p.setBrush(theme.accent if i == self.page else theme.text3(0.45))
+            p.drawEllipse(r)
+        draw_focus_ring(self, p, QtCore.QRectF(self.rect()), 5)
+
+
+class LauncherDock(QtWidgets.QWidget):
+    """右侧 3×3 启动器：滚轮 / 箭头 / 页码翻页。"""
+    page_changed = QtCore.Signal(int)
+
+    def __init__(self, page, parent=None):
+        super().__init__(parent)
+        self.owner = page
+        self._page = 0
+        self._views: list[QtWidgets.QWidget] = []
+        self.icons: list[LaunchIcon] = []
+        self.add_tile: AddTile | None = None
+        self.setFixedSize(DOCK_GRID, 156)
+        self.viewport = QtWidgets.QWidget(self)
+        self.viewport.setFixedSize(DOCK_GRID, DOCK_GRID)
+        self.inner = QtWidgets.QWidget(self.viewport)
+        self.inner.setFixedSize(DOCK_GRID, DOCK_GRID)
+        self.dots = PageDots(self)
+        self.dots.go.connect(self.set_page)
+        self.setLayout(vbox(self.viewport, self.dots, spacing=0))
+        self._slide = Spring(0.0, 520, 0.95, 0.5)
+        self._st = QtCore.QTimer(self, interval=16, timeout=self._tick)
+
+    # ---------------- 内容 ----------------
+    def set_items(self, rows: list[dict]):
+        self._st.stop()
+        old, self.inner = self.inner, QtWidgets.QWidget(self.viewport)
+        old.hide()
+        old.deleteLater()
+        self.inner.show()
+        self._views, self.icons, self.add_tile = [], [], None
+        rows = list(rows)
+        n = len(rows)
+        pages = dock_page_count(n)
+        grids: list[QtWidgets.QGridLayout] = []
+        for _ in range(pages):
+            view = QtWidgets.QWidget(self.inner)
+            view.setFixedSize(DOCK_GRID, DOCK_GRID)
+            grid = QtWidgets.QGridLayout(view)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setSpacing(DOCK_GAP)
+            grids.append(grid)
+            self._views.append(view)
+        opener = getattr(self.owner, "open_item", None)
+        for i, item in enumerate(rows):
+            icon = LaunchIcon(item, opener, self, index=i, page=self.owner,
+                              size=DOCK_CELL, visual=38)
+            grid = grids[dock_page_of(i)]
+            grid.addWidget(icon, (i % DOCK_PER_PAGE) // DOCK_COLS, i % DOCK_COLS)
+            self.icons.append(icon)
+        self.add_tile = AddTile(self, size=DOCK_CELL, visual=38)
+        fn = getattr(self.owner, "add_menu", None)
+        if fn is not None:
+            self.add_tile.clicked.connect(fn)
+        page_of_add = dock_page_of(n)
+        grids[page_of_add].addWidget(self.add_tile, (n % DOCK_PER_PAGE) // DOCK_COLS,
+                                     n % DOCK_COLS)
+        for p, view in enumerate(self._views):
+            view.setGeometry(p * DOCK_GRID, 0, DOCK_GRID, DOCK_GRID)
+        self.inner.setFixedSize(pages * DOCK_GRID, DOCK_GRID)
+        self._page = int(clamp(self._page, 0, pages - 1))
+        self._slide.snap(-self._page * DOCK_GRID)
+        self.inner.move(round(self._slide.x), 0)
+        self.dots.set_pages(pages)
+        self.dots.set_page(self._page)
+
+    # ---------------- 翻页 ----------------
+    def page(self) -> int:
+        return self._page
+
+    def page_count(self) -> int:
+        return len(self._views)
+
+    def set_page(self, i: int, animate: bool = True):
+        if not self._views:
+            return
+        i = int(clamp(i, 0, len(self._views) - 1))
+        changed = i != self._page
+        self._page = i
+        self.dots.set_page(i)
+        self._apply_page(animate)
+        if changed:
+            self.page_changed.emit(i)
+
+    def next_page(self):
+        self.set_page(self._page + 1)
+
+    def prev_page(self):
+        self.set_page(self._page - 1)
+
+    def step(self, delta: int) -> bool:
+        if not self._views:
+            return False
+        i = int(clamp(self._page + (1 if delta > 0 else -1), 0, len(self._views) - 1))
+        if i == self._page:
+            return False
+        self.set_page(i)
+        return True
 
     def wheelEvent(self, e):
-        bar = self.horizontalScrollBar()
-        if bar.maximum() <= 0:
+        d = e.angleDelta().y() or e.angleDelta().x()
+        if not d:
             e.ignore()
             return
-        d = e.angleDelta().y() or e.angleDelta().x()
-        start = self._anim.endValue() if self._anim.state() == QtCore.QAbstractAnimation.State.Running else bar.value()
-        target = max(0, min(bar.maximum(), int(start) - d))
-        self._anim.stop()
-        self._anim.setStartValue(bar.value())
-        self._anim.setEndValue(target)
-        self._anim.start()
-        e.accept()
+        if self.step(1 if d < 0 else -1):
+            e.accept()
+        else:
+            e.ignore()
+
+    def _apply_page(self, animate: bool):
+        x = -self._page * DOCK_GRID
+        if not animate or cfg.get("island.living.life.reduce_motion"):
+            self._st.stop()
+            self._slide.snap(x)
+            self.inner.move(round(x), 0)
+            return
+        self._slide.to(x, 520, 0.95)
+        self._st.start()
+
+    def _tick(self):
+        self._slide.step(0.016)
+        self.inner.move(round(self._slide.x), 0)
+        if self._slide.rest:
+            self._slide.snap(self._slide.target)
+            self.inner.move(round(self._slide.target), 0)
+            self._st.stop()
+
+    # ---------------- 编辑定位 ----------------
+    def cell_widget(self, index: int) -> QtWidgets.QWidget | None:
+        if index < 0:
+            return None
+        page = dock_page_of(index)
+        if page >= len(self._views):
+            return None
+        item = self._views[page].layout().itemAt(index % DOCK_PER_PAGE)
+        return item.widget() if item is not None else None
+
+    def place_editor(self, index: int, edit: QtWidgets.QWidget):
+        """把行内输入框盖在目标格所在整行，避免 140 宽被格子裁掉。"""
+        if not self._views:
+            return
+        self.set_page(dock_page_of(index), animate=False)
+        row = (index % DOCK_PER_PAGE) // DOCK_COLS
+        edit.setParent(self)
+        edit.setFixedWidth(DOCK_GRID)
+        edit.setGeometry(0, row * (DOCK_CELL + DOCK_GAP), DOCK_GRID, 30)
+        edit.show()
+        edit.raise_()
+        edit.setFocus()
 
 
 class HomePage(Page):
