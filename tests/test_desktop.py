@@ -27,6 +27,13 @@ class DesktopTests(unittest.TestCase):
         island = Island(pages)
         self.addCleanup(island.deleteLater)
         self.addCleanup(island.timer.stop)
+
+        def _stop_glass():
+            island.backdrop.stop()
+            if island.backdrop._started:         # show 过的岛在离屏也拉起 glass 采集线程；
+                island.backdrop._thread.join(1.0)  # 不停+join 则岛销毁后线程 emit 打在已删除的 C++ 源上
+
+        self.addCleanup(_stop_glass)
         return island
 
     def test_filtered_navigation_selects_the_matching_stack_widget(self):
@@ -94,6 +101,33 @@ class DesktopTests(unittest.TestCase):
         nav.set_items(items, items[-1][0])       # 最后一项选中并展开
         rects = nav._rects()
         self.assertLessEqual(rects[-1].right(), 616 - reserved - 6 + 0.5)
+
+    def test_page_handoff_survives_ghost_self_destruct(self):
+        """M1 回归（2026-12-11 切页失效事故）：快照到点自毁走 deleteLater，C++ 控件
+        连同 timer 一起销毁，但 Python 包装仍被 island._page_ghost 持有——下一次
+        切页 dismiss() 若没有 _dead 早退，timer.stop() 打在已删除的 C++ 对象上抛
+        RuntimeError，show_page 整个中断，setCurrentIndex 永远走不到。"""
+        island = self.make_island()
+        island.timer.stop()                      # 离屏不让 poll 收起展开岛
+        island.show()
+        island.content.setGeometry(QtCore.QRect(0, 0, 664, 420))
+        island.content.show()                    # 收起态 content 是 hide 的（collapse 备案），手动点亮
+        island.expanded = True
+        island.stack.setGeometry(QtCore.QRect(12, 54, 600, 300))
+        self.app.processEvents()                 # 布局生效，page.grab() 才有内容
+
+        island.show_page("stock")                # home → stock：创建快照覆叠层
+        ghost = island._page_ghost
+        self.assertIsNotNone(ghost)
+        self.assertFalse(ghost._dead)
+        ghost.t0 -= 1.0                          # 快进越过 140ms 生命期
+        ghost._tick()                            # 到点自毁 → dismiss → deleteLater
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+
+        island.show_page("weather")              # 自毁后的下一次切页必须照常完成
+        self.assertEqual(island.stack.currentWidget().key, "weather")
+        self.assertIsNotNone(island._page_ghost)          # 新快照已就位
+        self.assertFalse(island._page_ghost._dead)
 
     def test_drag_to_left_monitor_and_restore_after_display_reorder(self):
         island = self.make_island()

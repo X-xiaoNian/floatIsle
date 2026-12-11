@@ -216,7 +216,15 @@ class _PageGhost(QtWidgets.QWidget):
         self.timer.start()
 
     def dismiss(self):
-        """立即退场（快速连切时由 island 调用），不留残相。"""
+        """立即退场（快速连切时由 island 调用），不留残相。
+
+        _dead 必须早退在一切 C++ 调用之前：_tick 到点自毁也走这里，deleteLater
+        之后 C++ 控件连同 timer 一起销毁，而 Python 包装还被 island._page_ghost
+        持着——二次 dismiss 若不早退，timer.stop() 打在已删除的 C++ 对象上抛
+        RuntimeError，show_page 整个中断（setCurrentIndex 永远走不到），切页
+        从此失效（2026-12-11 事故备案，回归测试见 test_desktop）。"""
+        if self._dead:
+            return
         self._dead = True
         self.timer.stop()
         self.hide()
