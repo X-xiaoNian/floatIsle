@@ -1839,7 +1839,10 @@ class Island(QtWidgets.QWidget):
                 self._hit_result(btn)
                 e.accept()
                 return
-            self._press = e.position()
+            if not self.expanded:
+                # 展开态不记录拖动起点：面板里的按下大多会从页面控件冒泡上来，
+                # 记了之后手一移就把整块面板拖走。展开态拖岛只走导航栏长按。
+                self._press = e.position()
         elif e.button() == Qt.MouseButton.RightButton:
             # 只有「没人认领」的右键才落到这里：列表行（消息 / 自选股）会在自己的
             # mousePressEvent 里 accept 掉右键，否则菜单会在按下瞬间弹出并抢走鼠标，
@@ -1847,8 +1850,11 @@ class Island(QtWidgets.QWidget):
             self.menu_requested.emit(e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
-        # 按住并移动即开始拖动岛（不需要长按）；固定时不允许拖动
-        if self._press is not None and (e.position() - self._press).manhattanLength() > 4:
+        # 收起态按住并移动即开始拖动岛（不需要长按）；固定时不允许拖动。
+        # 必须确认左键还按着：release 丢失留下的 _press 不能让纯悬停也拖岛。
+        if self._press is not None \
+                and e.buttons() & Qt.MouseButton.LeftButton \
+                and (e.position() - self._press).manhattanLength() > 4:
             self._press = None
             if not self.pinned_position():
                 self.begin_drag(QtGui.QCursor.pos())

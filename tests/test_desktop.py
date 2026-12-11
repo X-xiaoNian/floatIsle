@@ -190,6 +190,52 @@ class DesktopTests(unittest.TestCase):
         self.assertIs(island.scr, primary)
         self.assertIs(island._pick_screen(), primary)
 
+    # ---------- 拖动触发条件 ----------
+    def _mouse(self, island, typ, local, button, buttons):
+        gp = QtCore.QPointF(local.x() + island._win_origin.x(),
+                            local.y() + island._win_origin.y())
+        ev = QtGui.QMouseEvent(typ, local, gp, button, buttons,
+                               QtCore.Qt.KeyboardModifier.NoModifier)
+        QtWidgets.QApplication.sendEvent(island, ev)
+
+    def _drag_ready_island(self):
+        island = self.make_island()
+        island.timer.stop()
+        island._win_origin = QtCore.QPoint(100, 100)
+        island.body = QtCore.QRectF(0, 0, 600, 300)
+        island.path = QtGui.QPainterPath()
+        return island, QtCore.QPointF(300, 150)
+
+    def test_expanded_panel_press_drag_does_not_move_island(self):
+        """展开面板里的按下（页面控件 ignore 冒泡）不能变成拖岛：
+        长按拖动由导航栏负责，普通点击 / 小幅移动不该把面板拖走。"""
+        island, pos = self._drag_ready_island()
+        island.expanded = True
+        L = QtCore.Qt.MouseButton.LeftButton
+        self._mouse(island, QtCore.QEvent.Type.MouseButtonPress, pos, L, L)
+        self._mouse(island, QtCore.QEvent.Type.MouseMove, pos + QtCore.QPointF(20, 0),
+                    QtCore.Qt.MouseButton.NoButton, L)
+        self.assertEqual(island.mode, "anchored")
+
+    def test_stale_press_does_not_drag_on_plain_hover(self):
+        """release 丢失时残留的 _press 不能让「只移动鼠标」也拖岛。"""
+        island, pos = self._drag_ready_island()
+        island._press = pos
+        self._mouse(island, QtCore.QEvent.Type.MouseMove, pos + QtCore.QPointF(20, 0),
+                    QtCore.Qt.MouseButton.NoButton, QtCore.Qt.MouseButton.NoButton)
+        self.assertEqual(island.mode, "anchored")
+
+    def test_compact_press_drag_still_moves_island(self):
+        """收起态按住并移动仍是拖岛主入口，别被上面的收紧误伤。"""
+        island, pos = self._drag_ready_island()
+        L = QtCore.Qt.MouseButton.LeftButton
+        self._mouse(island, QtCore.QEvent.Type.MouseButtonPress, pos, L, L)
+        self._mouse(island, QtCore.QEvent.Type.MouseMove, pos + QtCore.QPointF(20, 0),
+                    QtCore.Qt.MouseButton.NoButton, L)
+        self.assertEqual(island.mode, "drag")
+        island._end_drag()
+        island.timer.stop()
+
     def test_position_preset_pins_island_to_edge_center_and_blocks_drag(self):
         island = self.make_island()
         self.assertEqual(island.position_preset, "free")
