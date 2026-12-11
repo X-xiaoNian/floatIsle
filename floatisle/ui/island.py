@@ -208,10 +208,12 @@ class _PageGhost(QtWidgets.QWidget):
       一直在幽灵下层，alpha→0 露出的就是实况页，「收尾帧与实况错位」不存在。
     - **push（v4）**：旧帧沿导航方向整幅滑出、新帧同步滑入（320ms smoothstep），
       收尾 20% 整体溶解掩盖新帧按旧高度抓取、弹簧后重排的错位。
-    - **glass（玻璃沉浮）**：最有液态岛味的备选升级——幽灵自己铺玻璃刷
-      （Backdrop.brush 以幽灵全局原点对位，无背景时退 tint 固色），旧帧 38%
-      前淡出「沉入玻璃」→ 纯玻璃一瞬 → 新帧自下方 8px 浮起淡入 → 结尾 12%
-      整体溶进实况页。三幕都在幽灵上，下层全程被盖住，页间真有一口「呼吸」。
+    - **glass（玻璃沉浮）**：雾沉式（v2，2026-12-12）——不自己铺玻璃：真玻璃（岛
+      paintEvent 画的）就在幽灵底下透着，幽灵只画旧帧边淡边下沉 7px 与一层 tint 雾
+      先起后落（起雾与旧帧淡出同步 0→0.45，沉底一拍 0.45–0.55，澄清 0.55–0.95），
+      雾落下去露出的就是实况新页，衔接由构造保证，无需新帧快照。v1 自己铺
+      Backdrop 刷，比岛真实玻璃少 tint / 活岛染色 / 光泽三层材质且中段完全没内容，
+      亮度两跳读成闪屏（用户实测否决）。
     - cut 硬切不建幽灵（_page_handoff 拦）。
     共用：几何跟随（_tick 每帧重设为实况 stack 几何，骑着高度弹簧走；dissolve /
     glass 生长出的底部条带露实况新页）；快速连切先 dismiss 旧影，新一场带旧影
@@ -277,19 +279,29 @@ class _PageGhost(QtWidgets.QWidget):
         t = min(1.0, (time.perf_counter() - self.t0) / self.life)
         pt = QtGui.QPainter(self)
         if self.mode == "glass":
-            tail = 1.0 if t <= 0.88 else max(0.0, 1.0 - (t - 0.88) / 0.12)   # 结尾溶进实况页
-            b = self._island.backdrop.brush(self.mapToGlobal(QtCore.QPoint(0, 0)))
-            if b is not None:
-                pt.fillRect(self.rect(), b)          # 玻璃底：旧页沉下去、新页浮出来的那口「呼吸」
+            # 玻璃沉浮 v2（2026-12-12，用户实测 v1 中段闪屏）：v1 自己铺 Backdrop 刷，
+            # 比岛真实玻璃少 tint / 活岛染色 / 光泽三层材质，中段露出的「玻璃」与四周
+            # 不一致，加上 0.38–0.55 完全没内容，亮度两跳读成闪屏。v2 改「雾沉」：
+            # 真玻璃（岛画的）就在幽灵底下透着，幽灵只画两样——旧帧边淡边下沉（沉入）、
+            # 一层 tint 雾先起后落（起雾与旧帧淡出同步走完，峰时把实况新页压进玻璃里，
+            # 0.45–0.55 沉底一拍，0.55–0.95 澄清）；雾落下去露出的就是实况页，衔接由
+            # 构造保证，也省一次新帧快照。雾用 tint_brush（body 梯度轴平移对齐岛坐标），
+            # 色相与四周玻璃同源，不再有材质差。
+            p_in = min(1.0, t / 0.45)
+            p_in = p_in * p_in * (3.0 - 2.0 * p_in)
+            if p_in < 1.0:
+                pt.setOpacity(1.0 - p_in)
+                pt.drawPixmap(0, int(7.0 * p_in), self.pm)    # 沉：边淡边往下没入
+            if t <= 0.55:
+                fog = p_in
             else:
-                pt.fillRect(self.rect(), QtGui.QColor(theme.tint()))
-            if t < 0.55:                             # 幕一：旧帧淡出沉入玻璃
-                pt.setOpacity(max(0.0, 1.0 - min(1.0, t / 0.38)) * tail)
-                pt.drawPixmap(0, 0, self.pm)
-            if self.pm_new is not None and t >= 0.55:  # 幕二：新帧自下方 8px 浮起淡入
-                q = min(1.0, (t - 0.55) / 0.33)
-                pt.setOpacity((1.0 - (1.0 - q) ** 2) * tail)
-                pt.drawPixmap(0, int(8.0 * (1.0 - (1.0 - q) ** 3)), self.pm_new)
+                q = min(1.0, (t - 0.55) / 0.40)
+                fog = 1.0 - q * q * (3.0 - 2.0 * q)          # 澄清：新页自雾里浮出
+            if fog > 0.004:
+                off = self.mapTo(self._island, QtCore.QPoint(0, 0))
+                bb = self._island.body.translated(-off.x(), -off.y())
+                pt.setOpacity(fog)
+                pt.fillRect(self.rect(), theme.tint_brush(bb))
             return
         p = t * t * (3.0 - 2.0 * t)                  # smoothstep：先加速后减速，运动全程可见
         if self.mode == "push":
@@ -705,7 +717,7 @@ class Island(QtWidgets.QWidget):
             self._page_ghost.dismiss()          # 快速连切：上一场立即退场（半透旧影已进 pm_old 续上）
             self._page_ghost = None
         pm_new = None
-        if mode in ("push", "glass"):
+        if mode == "push":
             pm_new = self._page_snapshot()      # dismiss 之后抓，避免旧影混进新帧
             if pm_new is None:
                 return
