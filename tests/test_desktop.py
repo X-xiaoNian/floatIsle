@@ -25,6 +25,9 @@ class DesktopTests(unittest.TestCase):
             page.key = page.title = key
             pages.append(page)
         island = Island(pages)
+        cfg.set("island.page_transition", "dissolve", save=False)
+        # ↑ patch.dict(cfg.data, island={}) 清空了 island 子树，cfg.get 拿不到 DEFAULTS
+        #   深合并的默认值，切页过渡会按「未知值=硬切」处理；显式设档保证用例打到幽灵路径
         self.addCleanup(island.deleteLater)
         self.addCleanup(island.timer.stop)
 
@@ -128,6 +131,31 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(island.stack.currentWidget().key, "weather")
         self.assertIsNotNone(island._page_ghost)          # 新快照已就位
         self.assertFalse(island._page_ghost._dead)
+
+    def test_page_transition_modes(self):
+        """island.page_transition 四档：cut 不建幽灵，dissolve/push/glass 都建。"""
+        island = self.make_island()
+        island.timer.stop()
+        island.show()
+        island.content.setGeometry(QtCore.QRect(0, 0, 664, 420))
+        island.content.show()
+        island.expanded = True
+        island.stack.setGeometry(QtCore.QRect(12, 54, 600, 300))
+        self.app.processEvents()
+
+        keys = iter(["stock", "weather", "trans", "stock"])
+        for mode, want_ghost in (("cut", False), ("dissolve", True),
+                                 ("push", True), ("glass", True)):
+            cfg.set("island.page_transition", mode, save=False)
+            island.show_page(next(keys))
+            if want_ghost:
+                self.assertIsNotNone(island._page_ghost, mode)
+                self.assertFalse(island._page_ghost._dead, mode)
+                self.assertEqual(island._page_ghost.mode, mode)
+            else:
+                self.assertIsNone(island._page_ghost, mode)
+
+        cfg.set("island.page_transition", "dissolve", save=False)
 
     def test_drag_to_left_monitor_and_restore_after_display_reorder(self):
         island = self.make_island()

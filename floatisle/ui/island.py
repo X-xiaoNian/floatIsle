@@ -199,47 +199,47 @@ class _BlankDoubleClick(QtCore.QObject):
 
 
 class _PageGhost(QtWidgets.QWidget):
-    """M1 页面切换溶解层（v5）：抓一张「真像素」旧帧（玻璃底+页面，抓 island 自身
-    而非页面控件——页面不画玻璃底），240ms 内原位淡出（smoothstep），露出下层
-    实况新页，另加 10px 朝导航方向的微漂保留空间指向性。
+    """M1 页面切换过渡层（v5 起三档可选，island.page_transition）：
+    dissolve 溶解 / push 推移 / glass 玻璃沉浮。帧均为「真像素」（玻璃底+页面，
+    抓 island 自身而非页面控件——页面不画玻璃底）。
 
-    为什么溶解优于 v3/v4 的双帧推移（2026-12-11，用户点名「更自然的，比如
-    渐入渐出」）：
-    - **衔接由构造保证**：setCurrentIndex 之后实况新页一直在幽灵下层，旧帧
-      alpha→0 时露出的就是实况页——不存在「收尾帧与实况错位」这回事，
-      v4 靠收尾溶解去掩盖的问题在溶解式里天然没有，也不需要新帧
-      （省一次抓帧与帧尺寸守卫）。
-    - **与新帧铺排无关**：新帧按旧高度抓取、弹簧后重排的错位问题整个消失；
-      几何跟随（_tick 每帧重设为实况 stack 几何，骑着高度弹簧走）保留——
-      生长出的底部条带本来就是实况新页，无需处理。
-    - **成本实测可行**：v4 收尾 64ms 的 alpha 溶解没掉帧；溶解式把它拉长到
-      全程，每帧多付「下层重画 + 一次带 alpha 的 blit」（~4-7ms），60fps
-      预算内，且 alpha 淡化在掉帧时优雅退化（不像几何动画那样跳）。
-    不声明 WA_OpaquePaintEvent（全程需要下层实况透出）；不用
-    QGraphicsOpacityEffect（分层窗口坏帧备案）。
-    方向语义：目标页在右 → 微漂向左（v1/v2 曾在 setCurrentIndex 前读
+    - **dissolve（默认）**：抓一张旧帧，240ms smoothstep 原位淡出 + 10px 导航
+      方向微漂，露出下层实况新页。衔接由构造保证——setCurrentIndex 后实况新页
+      一直在幽灵下层，alpha→0 露出的就是实况页，「收尾帧与实况错位」不存在。
+    - **push（v4）**：旧帧沿导航方向整幅滑出、新帧同步滑入（320ms smoothstep），
+      收尾 20% 整体溶解掩盖新帧按旧高度抓取、弹簧后重排的错位。
+    - **glass（玻璃沉浮）**：最有液态岛味的备选升级——幽灵自己铺玻璃刷
+      （Backdrop.brush 以幽灵全局原点对位，无背景时退 tint 固色），旧帧 38%
+      前淡出「沉入玻璃」→ 纯玻璃一瞬 → 新帧自下方 8px 浮起淡入 → 结尾 12%
+      整体溶进实况页。三幕都在幽灵上，下层全程被盖住，页间真有一口「呼吸」。
+    - cut 硬切不建幽灵（_page_handoff 拦）。
+    共用：几何跟随（_tick 每帧重设为实况 stack 几何，骑着高度弹簧走；dissolve /
+    glass 生长出的底部条带露实况新页）；快速连切先 dismiss 旧影，新一场带旧影
+    抓旧帧（半透中途帧进新过渡起点，衔接连续）；不用 QGraphicsOpacityEffect
+    （分层窗口坏帧备案）；cut 之外全程 alpha 参与，成本实测可行（每帧 ~4-7ms，
+    掉帧时 alpha 优雅退化）。
+    方向语义：目标页在右 → 内容左移（v1/v2 曾在 setCurrentIndex 前读
     currentIndex() 判方向，新旧恒等、永远往左的隐性 bug）。
-    迭代备案（2026-12-11，均用户实测）：v1 抓页面控件 + tint 固色——页面不画
-    玻璃底、抓出大片透明，浅色板下白屏一闪，12px 微滑读不出换页；v2 单帧整宽
-    擦除 220ms ease-out——「一闪而过、像硬切」；v3/v4 双帧推移——v3 矩形钉死
-    + 硬 hide「像在硬切」，v4 加协调三原则（几何跟随 / 收尾溶解 / 时长对齐）
-    后可接受，但用户仍想要更自然的溶解式，遂改现案。
-    备选未做：玻璃沉浮（旧帧淡出→纯玻璃刷一瞬→新帧浮起，最有液态岛味，需在
-    幽灵坐标系铺 Backdrop.brush，留作日后标志性动效升级）；缩放溶解（快照
-    非整数缩放发虚，弃）。
-    快速连切：新一次 show_page 先带着旧影抓旧帧（中途半透帧进新过渡起点，
-    衔接连续），再 dismiss 旧影。dismiss 的 _dead 早退必须先于一切 C++ 调用
-    （2026-12-11 切页失效事故备案，回归测试见 test_desktop）。"""
+    迭代备案（2026-12-11，均用户实测）：v1 抓页面控件 + tint 固色——浅色板下
+    白屏一闪，12px 微滑读不出换页；v2 单帧整宽擦除——「一闪而过、像硬切」；
+    v3 双帧推移——矩形钉死 + 硬 hide「像在硬切」；v4 协调三原则（几何跟随 /
+    收尾溶解 / 时长对齐）可接受；v5 改单帧溶解（用户点名渐入渐出），v6 起做成
+    设置页可选档。
+    dismiss 的 _dead 早退必须先于一切 C++ 调用（2026-12-11 切页失效事故备案，
+    回归测试见 test_desktop）。"""
 
-    LIFE_S = 0.24
-    DRIFT_PX = 10.0                  # 微漂幅度：朝导航方向，保留指向性又不抢戏
+    DRIFT_PX = 10.0                  # dissolve 微漂幅度：朝导航方向，保留指向性又不抢戏
+    LIFE_BY_MODE = {"dissolve": 0.24, "push": 0.32, "glass": 0.30}
 
-    def __init__(self, parent, pm_old: QtGui.QPixmap, direction: int,
-                 geo: QtCore.QRect, island):
+    def __init__(self, parent, pm_old: QtGui.QPixmap, pm_new: QtGui.QPixmap | None,
+                 direction: int, geo: QtCore.QRect, island, mode: str):
         super().__init__(parent)
+        self.mode = mode
         self.pm = pm_old
+        self.pm_new = pm_new
         self.dir = direction
-        self._island = island        # 几何跟随用：每帧重读实况 stack rect
+        self._island = island        # 几何跟随 / 玻璃刷用：每帧重读实况 stack rect
+        self.life = self.LIFE_BY_MODE.get(mode, 0.24)
         self.t0 = time.perf_counter()
         self._dead = False
         self.setGeometry(geo)
@@ -266,7 +266,7 @@ class _PageGhost(QtWidgets.QWidget):
         if self._dead:
             return
         self.setGeometry(self._island.stack.geometry())   # 几何跟随：骑着高度弹簧走
-        if (time.perf_counter() - self.t0) / self.LIFE_S >= 1.0:
+        if (time.perf_counter() - self.t0) / self.life >= 1.0:
             self.dismiss()
             return
         self.update()
@@ -274,10 +274,33 @@ class _PageGhost(QtWidgets.QWidget):
     def paintEvent(self, e):
         if self._dead:
             return
-        t = min(1.0, (time.perf_counter() - self.t0) / self.LIFE_S)
-        p = t * t * (3.0 - 2.0 * t)                      # smoothstep：旧帧先稳一拍再溶解，全程可见
+        t = min(1.0, (time.perf_counter() - self.t0) / self.life)
         pt = QtGui.QPainter(self)
-        pt.setOpacity(1.0 - p)
+        if self.mode == "glass":
+            tail = 1.0 if t <= 0.88 else max(0.0, 1.0 - (t - 0.88) / 0.12)   # 结尾溶进实况页
+            b = self._island.backdrop.brush(self.mapToGlobal(QtCore.QPoint(0, 0)))
+            if b is not None:
+                pt.fillRect(self.rect(), b)          # 玻璃底：旧页沉下去、新页浮出来的那口「呼吸」
+            else:
+                pt.fillRect(self.rect(), QtGui.QColor(theme.tint()))
+            if t < 0.55:                             # 幕一：旧帧淡出沉入玻璃
+                pt.setOpacity(max(0.0, 1.0 - min(1.0, t / 0.38)) * tail)
+                pt.drawPixmap(0, 0, self.pm)
+            if self.pm_new is not None and t >= 0.55:  # 幕二：新帧自下方 8px 浮起淡入
+                q = min(1.0, (t - 0.55) / 0.33)
+                pt.setOpacity((1.0 - (1.0 - q) ** 2) * tail)
+                pt.drawPixmap(0, int(8.0 * (1.0 - (1.0 - q) ** 3)), self.pm_new)
+            return
+        p = t * t * (3.0 - 2.0 * t)                  # smoothstep：先加速后减速，运动全程可见
+        if self.mode == "push":
+            w = self.width()
+            off_old = int(-self.dir * w * p)         # 旧帧：0 → ∓w（目标页在右则向左滑出）
+            off_new = off_old + self.dir * w         # 新帧：±w → 0；先取整再推新帧，保证两帧无缝铺满
+            pt.setOpacity(1.0 if t <= 0.8 else max(0.0, 1.0 - (t - 0.8) / 0.2))
+            pt.drawPixmap(off_new, 0, self.pm_new)
+            pt.drawPixmap(off_old, 0, self.pm)
+            return
+        pt.setOpacity(1.0 - p)                       # dissolve（默认）
         pt.drawPixmap(int(-self.dir * self.DRIFT_PX * p), 0, self.pm)
 
 
@@ -669,21 +692,25 @@ class Island(QtWidgets.QWidget):
         return None if pm.isNull() else pm
 
     def _page_handoff(self, pm_old, old_i: int, new_i: int):
-        """M1 溶解换页（2026-12-11 v5）：旧帧 240ms 原位淡出 + 10px 方向微漂，
-        露出下层实况新页——修掉 QStackedWidget 硬切的「瞬移」感（设计审查 M1；
-        取材 / 运动 / 方向 / 协调的五版迭代备案见 _PageGhost docstring）。
-
-        快照抓 island 自身（玻璃刷 + 页面一起进快照，与下层实况同源同帧）；
-        只需一张旧帧——setCurrentIndex 后实况新页就在下层，溶解即交叉淡化本身，
-        衔接由构造保证。不用 QGraphicsOpacityEffect（分层窗口坏帧备案）。
-        减少动效或抓帧失败时直接硬切。"""
+        """M1 换页过渡（2026-12-11 v6 起三档可选，island.page_transition）：
+        dissolve 溶解（默认）/ push 推移 / glass 玻璃沉浮，cut 硬切不建幽灵；
+        动效形态与五版迭代备案见 _PageGhost docstring。减少动效或抓帧失败时
+        一律直接硬切。"""
+        mode = cfg.get("island.page_transition")
+        if mode not in ("dissolve", "push", "glass"):
+            return                                  # cut / 未知值：硬切
         if pm_old is None:
             return
         if self._page_ghost is not None:
             self._page_ghost.dismiss()          # 快速连切：上一场立即退场（半透旧影已进 pm_old 续上）
             self._page_ghost = None
-        ghost = _PageGhost(self.content, pm_old, 1 if new_i > old_i else -1,
-                           self.stack.geometry(), self)
+        pm_new = None
+        if mode in ("push", "glass"):
+            pm_new = self._page_snapshot()      # dismiss 之后抓，避免旧影混进新帧
+            if pm_new is None:
+                return
+        ghost = _PageGhost(self.content, pm_old, pm_new, 1 if new_i > old_i else -1,
+                           self.stack.geometry(), self, mode)
         ghost.show()
         ghost.raise_()
         self._page_ghost = ghost

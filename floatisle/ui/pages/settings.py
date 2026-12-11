@@ -48,6 +48,7 @@ KEY_NAMES = {
     "island.passthrough": "鼠标穿透",
     "island.edge_strip": "收起时留细边",
     "island.glow": "呼吸灯",
+    "island.page_transition": "切页过渡",
     "island.living.enabled": "活岛效果",
     "island.living.morph": "形态记忆",
     "island.living.visual": "活视觉",
@@ -1262,6 +1263,10 @@ class SettingsPage(Page):
                 "island.compact_view",
                 [("时钟", "clock"), ("形象", "pet"), ("音乐", "music")],
                 lambda v: self.island and self.island.compact.set_view(v))),
+            Row("切页过渡", self._choice(
+                "island.page_transition",
+                [("溶解", "dissolve"), ("推移", "push"), ("玻璃沉浮", "glass"), ("硬切", "cut")]),
+                "展开态切页的过场动画：溶解 = 旧页淡出新页透出；玻璃沉浮 = 旧页沉入\n玻璃、新页浮起；硬切 = 无动画"),
             Row("自动轮换", self._choice(
                 "island.auto_cycle_s",
                 [("不轮换", 0), ("30 秒", 30), ("60 秒", 60), ("2 分钟", 120)]),
