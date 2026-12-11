@@ -212,7 +212,7 @@ def setup(ctx):
 | --- | --- |
 | `translate.provider` / `api_key` / `youdao.*` | 翻译服务商与密钥 |
 | `hotkeys.*` | 全局热键 |
-| `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒、`living.life.enabled` 生命感与 `living.life.agent_influence` Agent 事件影响开关（关掉后守望气泡与收起态计数照常）、`living.life.agent_strength` Agent 事件影响强度 0~1（设置页「影响强度」滑杆，1=默认观感，0 等于安静）、`living.life.reduce_motion` 减少动态（消息直显不播牵引动画），生命感默认关） |
+| `island.theme` / `position` / `living.*` | 主题、位置固定、活岛效果（含 `living.rest.*` 休息提醒、`living.life.enabled` 生命感与 `living.life.agent_influence` Agent 事件影响开关（关掉后守望气泡与收起态计数照常）、`living.life.agent_strength` Agent 事件影响强度 0~1（设置页「影响强度」滑杆，1=默认观感，0 等于安静）、`living.life.reduce_motion` 减少动态（消息直显不播牵引动画；扫视、眨眼变体、呼吸、凝视回报等常驻小动效一并关闭，页面切换直接硬切——呈现终态而非减速），生命感默认关） |
 | `island.page_order` / `hidden_pages` | 导航图标顺序（长按图标拖拽后自动写入，home 固定第一位）、隐藏的页面 |
 | `island.glow` | 收起态远侧边缘的呼吸光带开关（默认开；颜色跟配色走，自定义档在设置页单独改色） |
 | `mail.imap` | 多邮箱账户 |

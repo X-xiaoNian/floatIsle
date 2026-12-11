@@ -198,6 +198,48 @@ class _BlankDoubleClick(QtCore.QObject):
         return False
 
 
+class _PageGhost(QtWidgets.QWidget):
+    """M1 旧页快照覆叠层：140ms 内沿导航方向滑出 12px（ease-out），到点自毁。
+
+    不透明位图 + 普通 paintEvent——不用 QGraphicsOpacityEffect（分层窗口坏帧
+    备案），不做 alpha 淡化（半透明子控件每帧连下层整页重画，面纱老坑）。
+    自毁时先解除 parent 引用再 deleteLater，外部经 island._page_ghost 持引用。"""
+
+    def __init__(self, parent, pm: QtGui.QPixmap, direction: int, geo: QtCore.QRect):
+        super().__init__(parent)
+        self.pm = pm
+        self.dir = direction
+        self.t0 = time.perf_counter()
+        self._dead = False
+        self.setGeometry(geo)
+        self.timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
+        self.timer.start()
+
+    def dismiss(self):
+        """立即退场（快速连切时由 island 调用），不留残相。"""
+        self._dead = True
+        self.timer.stop()
+        self.hide()
+        self.setParent(None)
+        self.deleteLater()
+
+    def _tick(self):
+        if self._dead:
+            return
+        if (time.perf_counter() - self.t0) / 0.14 >= 1.0:
+            self.dismiss()
+            return
+        self.update()
+
+    def paintEvent(self, e):
+        if self._dead:
+            return
+        t = min(1.0, (time.perf_counter() - self.t0) / 0.14)
+        off = 12.0 * self.dir * (1.0 - (1.0 - t) ** 3)
+        p = QtGui.QPainter(self)
+        p.drawPixmap(int(off), 0, self.pm)
+
+
 class Island(QtWidgets.QWidget):
     expanded_changed = QtCore.Signal(bool)
     hotkey = QtCore.Signal(str)
@@ -312,6 +354,7 @@ class Island(QtWidgets.QWidget):
         self.nav.reordered.connect(self._on_nav_reordered)
         self.content.hide()
         self._opacity: QtWidgets.QGraphicsOpacityEffect | None = None
+        self._page_ghost: _PageGhost | None = None    # M1 旧页快照覆叠层（show_page 用）
         default = cfg.get("island.last_tab") or cfg.get("island.default_tab", "home")
         self._page_key = default if default in self.nav.keys() else self.nav.keys()[0]
         self.nav.set_current(self._page_key)
@@ -557,6 +600,7 @@ class Island(QtWidgets.QWidget):
         if i != old:
             if self.expanded:
                 self.pages[old].on_hide()
+                self._page_handoff(old)        # M1：旧页快照沿导航方向滑出（尺寸弹簧照常）
             self.stack.setCurrentIndex(i)
             if self.expanded:
                 self._defer_show(self.pages[i])
@@ -569,6 +613,39 @@ class Island(QtWidgets.QWidget):
     def _defer_show(self, pg):
         """页面的数据刷新稍后执行，让形变动画先跑起来。"""
         QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.pages[self.stack.currentIndex()] is pg else None)
+
+    def _page_handoff(self, old_i: int):
+        """M1 页面切换快照交接（2026-12-11）：旧页位图沿导航方向滑出 12px / 140ms，
+        新页在下层立即就绪——修掉 QStackedWidget 硬切的「瞬移」感（设计审查 M1）。
+
+        两条踩坑备案决定了实现形态：
+        - 不用 QGraphicsOpacityEffect（分层窗口「有内容没玻璃」坏帧，_set_content_opacity 备案）；
+        - 快照必须复合成**不透明**位图：半透明覆叠层每帧都连下层整页一起重画，
+          页面一堆 1~2ms 的小控件，就是展开末段面纱 20ms+/帧 的老坑（_tick 注释）。
+          不透明位图滑出时 Qt 只重画暴露的条带区。减少动效时直接硬切。"""
+        if bool(cfg.get("island.living.life.reduce_motion")):
+            return
+        if self._page_ghost is not None:
+            self._page_ghost.dismiss()          # 快速连切：上一张立即退场
+            self._page_ghost = None
+        w_old = self.stack.widget(old_i)
+        if w_old is None or not self.content.isVisible():
+            return
+        src = w_old.grab()
+        if src.isNull():
+            return
+        base = QtGui.QColor(theme.tint())
+        base.setAlpha(255)                       # 近似玻璃底的固色（滑出 140ms，色差不可辨）
+        pm = QtGui.QPixmap(src.size())
+        pm.fill(base)
+        pt = QtGui.QPainter(pm)
+        pt.drawPixmap(0, 0, src)
+        pt.end()
+        ghost = _PageGhost(self.content, pm, 1 if self.stack.currentIndex() > old_i else -1,
+                           self.stack.geometry())
+        ghost.show()
+        ghost.raise_()
+        self._page_ghost = ghost
 
     def page_size_changed(self):
         """页面内容高度变化时由页面调用。"""
@@ -820,6 +897,8 @@ class Island(QtWidgets.QWidget):
             # PetFace 的唯一推进入口：只在形象视图选中且没进细边时推进——细边状态
             # paintEvent 提前返回、表情根本不画，不该白白推弹簧（规范 §4.1）；paint 只读快照。
             if self.compact.view == "pet" and not self._strip_wanted():
+                # E 系开关镜像：减少动效时扫视/呼吸/凝视回报全部退化（见 compact.PetFace）
+                self.compact.pet.reduce_motion = bool(cfg.get("island.living.life.reduce_motion"))
                 self.compact.pet.update(self.compact.look, self.compact.near, 1.0)
         if self.expanded:
             # 展开态：越过目标后不再回落到目标以下（保留过冲回弹，但不会比内容小）
