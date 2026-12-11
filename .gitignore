@@ -4,11 +4,12 @@ __pycache__/
 *.pyc
 
 # 个人配置与数据（含 API Key、剪贴板 / 翻译历史、日志）
+# 锚定仓库根：无锚点的 data/ 会连带吞掉 .claude/skills/*/data/（skill 检索数据要进仓库）
 config.json
 config.backup.json
 config.before-v*.json
 config.broken-*.json
-data/
+/data/
 
 # 调试脚本与截图（含屏幕内容）
 scratch/
