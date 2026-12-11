@@ -27,7 +27,7 @@ def draw_focus_ring(w: QtWidgets.QWidget, p: QtGui.QPainter, rect: QtCore.QRectF
     """键盘焦点环：不依赖 hover，2px，主题强调色。"""
     if not w.hasFocus():
         return
-    c = theme.accent()
+    c = theme.accent
     c.setAlpha(200)
     p.setBrush(Qt.BrushStyle.NoBrush)
     p.setPen(QtGui.QPen(c, 2))
