@@ -23,5 +23,3 @@ promo/
 # 打包产物（146 MB 的安装包不进仓库；本仓库不分发构建产物）
 dist/
 build/
-
-.superpowers/
