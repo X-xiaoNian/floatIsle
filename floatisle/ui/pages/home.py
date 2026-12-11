@@ -19,7 +19,7 @@ from ..anim import Spring, clamp
 from ..icons import any_pixmap, is_dark, load_icon, load_image
 from ..theme import KIND_COLORS, G, W, icon_font, theme, ui_font
 from ..widgets import (Card, Hoverable, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
-                       Themed, draw_focus_ring, fmt_time, glyph_pixmap, hbox, painter,
+                       Themed, draw_focus_ring, fmt_bytes, fmt_time, glyph_pixmap, hbox, painter,
                        rounded_pixmap, vbox)
 from .base import Page
 
@@ -354,6 +354,219 @@ class MediaCard(Card):
             self._tick.start()
         else:
             self._tick.stop()
+
+
+# ======================================================================== 系统状态栏
+WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def fmt_clock(ts=None) -> str:
+    return time.strftime("%H:%M", time.localtime(ts) if ts is not None else time.localtime())
+
+
+def fmt_weekday(ts=None) -> str:
+    t = time.localtime(ts) if ts is not None else time.localtime()
+    return WEEKDAYS[t.tm_wday]
+
+
+def fmt_cpu(v) -> str:
+    return f"CPU {round(float(v))}%"
+
+
+def fmt_mem(v) -> str:
+    return f"内存 {round(float(v))}%"
+
+
+def fmt_net(up, down) -> str:
+    return f"↑{fmt_bytes(up or 0, per_s=True)} ↓{fmt_bytes(down or 0, per_s=True)}"
+
+
+class StatusToggle(Hoverable):
+    """状态栏紧凑开关：视觉 30、命中 36。"""
+
+    def __init__(self, glyph: str, tip: str, parent=None, size: int = 36, visual: int = 30):
+        super().__init__(parent)
+        self.glyph = glyph
+        self.on = False
+        self.accent: QtGui.QColor | None = None
+        self.size_ = size
+        self.visual = visual
+        self.setFixedSize(size, size)
+        self.setToolTip(tip)
+
+    def set_on(self, on: bool, glyph: str | None = None, title: str | None = None):
+        self.on = bool(on)
+        if glyph:
+            self.glyph = glyph
+        if title:
+            self.setToolTip(title)
+        self.update()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        pad = (self.size_ - self.visual) / 2
+        r = QtCore.QRectF(self.rect()).adjusted(pad, pad, -pad, -pad)
+        if self.on:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(self.accent or theme.on_color())
+            p.drawRoundedRect(r, 9, 9)
+        elif self._hover.x > 0.01:
+            c = theme.hover()
+            c.setAlphaF(c.alphaF() * self._hover.x)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(r, 9, 9)
+        p.setFont(icon_font(self.visual * 0.5))
+        p.setPen(QtGui.QColor("white") if self.on else theme.text(0.85))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, self.glyph)
+        if self.on:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor(255, 255, 255, 210))
+            p.drawEllipse(r.right() - 5, r.bottom() - 5, 3.5, 3.5)
+        draw_focus_ring(self, p, r, 9)
+
+
+class ClockView(QtWidgets.QWidget, Themed):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.ts: float | None = None
+        self.setFixedSize(96, 44)
+        self._hook_theme()
+
+    def set_time(self, ts: float | None = None):
+        self.ts = ts
+        self.update()
+
+    def clock_text(self) -> str:
+        return f"{fmt_clock(self.ts)} {fmt_weekday(self.ts)}"
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        t = fmt_clock(self.ts)
+        p.setFont(ui_font(14, W.DemiBold, num=True))
+        p.setPen(theme.text())
+        fm = QtGui.QFontMetrics(p.font())
+        p.drawText(r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, t)
+        x = fm.horizontalAdvance(t) + 6
+        p.setFont(ui_font(12))
+        p.setPen(theme.text3())
+        p.drawText(QtCore.QRectF(x, 0, r.width() - x, r.height()),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, fmt_weekday(self.ts))
+
+
+class MetricsView(QtWidgets.QWidget, Themed):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.perf: dict = {}
+        self._hook_theme()
+
+    def set_perf(self, d: dict):
+        if isinstance(d, dict):
+            self.perf.update(d)
+            self.update()
+
+    def cpu_text(self) -> str:
+        return fmt_cpu(self.perf["cpu"]) if "cpu" in self.perf else "CPU --"
+
+    def mem_text(self) -> str:
+        return fmt_mem(self.perf["mem_pct"]) if "mem_pct" in self.perf else "内存 --"
+
+    def net_text(self) -> str:
+        if "net_up" not in self.perf or "net_down" not in self.perf:
+            return "↑-- ↓--"
+        return fmt_net(self.perf["net_up"], self.perf["net_down"])
+
+    def paintEvent(self, e):
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        x = 0.0
+        for glyph, text in ((G.CPU, self.cpu_text()), (G.PULSE, self.mem_text()),
+                            (G.SPEED, self.net_text())):
+            p.setFont(icon_font(11))
+            p.setPen(theme.text3(0.85))
+            p.drawText(QtCore.QRectF(x, 0, 14, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, glyph)
+            x += 15
+            p.setFont(ui_font(12, W.Medium, num=True))
+            p.setPen(theme.text(0.9))
+            p.drawText(QtCore.QRectF(x, 0, 200, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+            x += QtGui.QFontMetrics(p.font()).horizontalAdvance(text) + 18
+
+
+class Separator(QtWidgets.QWidget, Themed):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(1, 44)
+        self._hook_theme()
+
+    def paintEvent(self, e):
+        p = painter(self)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.text(0.16))
+        p.drawRect(QtCore.QRectF(0, 11, 1, 22))
+
+
+class StatusBar(QtWidgets.QWidget):
+    """底部 44px：时钟 / CPU / 内存 / 网络 + 快捷开关。"""
+
+    def __init__(self, toggles, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(44)
+        self.accent: QtGui.QColor | None = None
+        self.toggles = list(toggles)
+        self.clock = ClockView(self)
+        self.metrics = MetricsView(self)
+        self.toggle_row = QtWidgets.QWidget(self)
+        self.toggle_row.setLayout(hbox(*self.toggles, spacing=6, margins=(0, 4, 0, 4)))
+        self.toggle_row.setFixedSize(len(self.toggles) * 36 + max(0, len(self.toggles) - 1) * 6, 44)
+        self.setLayout(hbox(self.clock, Separator(self), (self.metrics, 1), Separator(self),
+                            self.toggle_row, spacing=8, margins=(2, 0, 4, 0)))
+        self._clock = QtCore.QTimer(self, interval=1000, timeout=self._tick)
+
+    def start(self):
+        self.set_time()
+        self._clock.start()
+
+    def stop(self):
+        self._clock.stop()
+
+    def showEvent(self, e):
+        self.start()
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self.stop()
+        super().hideEvent(e)
+
+    def _tick(self):
+        self.set_time()
+
+    def set_time(self, ts: float | None = None):
+        self.clock.set_time(ts)
+
+    def set_perf(self, d: dict):
+        self.metrics.set_perf(d)
+
+    def set_accent(self, c: QtGui.QColor | None):
+        self.accent = c
+        for t in self.toggles:
+            t.accent = c
+            t.update()
+        self.update()
+
+    def clock_text(self) -> str:
+        return self.clock.clock_text()
+
+    def cpu_text(self) -> str:
+        return self.metrics.cpu_text()
+
+    def mem_text(self) -> str:
+        return self.metrics.mem_text()
+
+    def net_text(self) -> str:
+        return self.metrics.net_text()
 
 
 # ======================================================================== 快捷操作 / 启动器

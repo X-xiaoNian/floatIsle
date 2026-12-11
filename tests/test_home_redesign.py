@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """首页重做（D 版布局）的行为测试。"""
 import os
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -11,8 +12,9 @@ from PySide6.QtTest import QTest
 
 from floatisle.core.config import cfg
 from floatisle.ui.pages.home import (DOCK_CELL, DOCK_GRID, AddTile, LauncherDock, LaunchIcon,
-                                     MediaCard, Progress, dock_page_count, dock_page_of,
-                                     scrub_seconds)
+                                     MediaCard, Progress, StatusBar, StatusToggle,
+                                     dock_page_count, dock_page_of, fmt_clock, fmt_cpu,
+                                     fmt_mem, fmt_net, fmt_weekday, scrub_seconds)
 from floatisle.ui.theme import G
 from floatisle.ui.widgets import Hoverable
 
@@ -191,3 +193,67 @@ class MediaCardTests(unittest.TestCase):
         c.set_media({"has_session": True, "title": "x", "playing": True, "duration": 1})
         self.assertEqual(c.album.settle.x, 1.0)
         self.assertFalse(c.album.settle_timer.isActive())
+
+
+def ts_of(y, m, d, hh, mm):
+    return time.mktime((y, m, d, hh, mm, 0, 0, 0, -1))
+
+
+class StatusBarTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def bar(self):
+        toggles = [StatusToggle("x", "保持展开"), StatusToggle("y", "可穿透"),
+                   StatusToggle("z", "静音"), StatusToggle("w", "实时字幕")]
+        b = StatusBar(toggles)
+        self.addCleanup(b.stop)
+        return b
+
+    def test_formatters(self):
+        ts = ts_of(2026, 12, 11, 9, 41)
+        self.assertEqual(fmt_clock(ts), "09:41")
+        self.assertEqual(fmt_weekday(ts), "周五")
+        self.assertEqual(fmt_net(1536, 512), "↑1.5K/s ↓512B/s")
+        self.assertEqual(fmt_cpu(12.6), "CPU 13%")
+        self.assertEqual(fmt_mem(47.2), "内存 47%")
+
+    def test_perf_placeholders_before_first_sample(self):
+        b = self.bar()
+        self.assertEqual(b.cpu_text(), "CPU --")
+        self.assertEqual(b.mem_text(), "内存 --")
+        self.assertEqual(b.net_text(), "↑-- ↓--")
+
+    def test_perf_values_update_readouts(self):
+        b = self.bar()
+        b.set_perf({"cpu": 12.6, "mem_pct": 47.2, "net_up": 2048, "net_down": 1024})
+        self.assertEqual(b.cpu_text(), "CPU 13%")
+        self.assertEqual(b.mem_text(), "内存 47%")
+        self.assertEqual(b.net_text(), "↑2.0K/s ↓1.0K/s")
+
+    def test_clock_and_timer(self):
+        b = self.bar()
+        b.set_time(ts_of(2026, 12, 11, 9, 41))
+        self.assertEqual(b.clock_text(), "09:41 周五")
+        b.start()
+        self.assertTrue(b._clock.isActive())
+        b.stop()
+        self.assertFalse(b._clock.isActive())
+
+    def test_toggle_state_and_tooltip(self):
+        t = StatusToggle("x", "保持展开")
+        hits = []
+        t.clicked.connect(lambda: hits.append(1))
+        QTest.keyClick(t, Qt.Key.Key_Space)
+        t.set_on(True, "p", "常驻展开")
+        self.assertEqual(hits, [1])
+        self.assertTrue(t.on)
+        self.assertEqual(t.toolTip(), "常驻展开")
+
+    def test_accent_propagates_to_toggles(self):
+        b = self.bar()
+        c = QtGui.QColor("#ff5500")
+        b.set_accent(c)
+        self.assertEqual(b.accent, c)
+        self.assertTrue(all(t.accent == c for t in b.toggles))
