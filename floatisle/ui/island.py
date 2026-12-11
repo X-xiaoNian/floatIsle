@@ -199,30 +199,39 @@ class _BlankDoubleClick(QtCore.QObject):
 
 
 class _PageGhost(QtWidgets.QWidget):
-    """M1 旧页快照擦出层：抓主窗口**真像素**（玻璃底 + 旧页内容一起进快照），
-    220ms 内沿导航方向整宽滑出（ease-out），滑过的部分露出下层新页。
+    """M1 页面切换双帧推移层：一次抓两张「真像素」帧（玻璃底+页面，抓 island 自身
+    而非页面控件——页面不画玻璃底），320ms 内旧帧沿导航方向整幅滑出、新帧自
+    反方向同步滑入（ease-in-out），两帧严丝合缝铺满页面区，结束帧与实况新页
+    逐像素一致，隐去无跳变。声明 WA_OpaquePaintEvent：两帧任一时刻恰好铺满
+    本控件，下层无需重画（每帧只付两次位图 blit）。
 
-    两版迭代备案（2026-12-11，用户实测「白屏一闪 / 效果不好」）：
-    - 快照取材：第一版抓页面控件再复合 theme.tint() 固色——页面本身不画玻璃底，
-      抓出来大片透明，tint 固色就是一张平底色卡，浅色板下即「白屏」；且整片
-      遮盖 + 12px 微滑读不出换页感。改抓 island 自身：paintEvent 的玻璃刷与
-      页面一起进快照，快照玻璃与下层实况玻璃同源同帧，擦除接缝不可辨。
-    - 运动：整宽方向擦除（旧页整幅滑出、滑过处露出新页），方向按新旧页在
-      stack 里的次序定——第一版在 setCurrentIndex 之前读 currentIndex 判方向，
-      新旧恒等、永远往左，是隐性 bug。
-    不用 QGraphicsOpacityEffect（分层窗口坏帧备案），不做 alpha 淡化（半透明
-    覆叠层每帧连下层整页重画的面纱老坑）；擦除期间滑离区域露出的是实况新页。
-    自毁时先解除 parent 引用再 deleteLater，外部经 island._page_ghost 持引用。"""
+    三版迭代备案（2026-12-11，均用户实测）：
+    - v1 tint 固色 + 12px 微滑：「白屏一闪 / 没效果」——页面控件抓出大片透明，
+      tint 补底即平底色卡，浅色板下就是白屏；整片遮盖+微滑读不出换页。
+    - v2 单帧整宽擦除 220ms ease-out：「一闪而过、没有过渡感」——ease-out 让
+      640px 扫过在前 20% 时间就跑完一半，读作闪光而非运动；且只有边界在扫、
+      新页静止，形式太薄。
+    - v3（现案）双帧推移：两块画面一起动才有「内容整体换位」的过程感；时长
+      320ms（页面过渡 250~400ms 口径）；缓动 smoothstep 让运动全程可见；
+      方向修正为导航空间语义（目标页在右 → 内容左移）——v1/v2 在
+      setCurrentIndex 之前读 currentIndex() 判方向，新旧恒等、永远往左。
+    不用 QGraphicsOpacityEffect（分层窗口坏帧备案），不做 alpha 淡化（面纱老坑）。
+    快速连切：新一次 show_page 先带着旧影抓旧帧（中途帧进新过渡起点，衔接连续），
+    再 dismiss 旧影、抓新帧。dismiss 的 _dead 早退必须先于一切 C++ 调用
+    （2026-12-11 切页失效事故备案，回归测试见 test_desktop）。"""
 
-    LIFE_S = 0.22
+    LIFE_S = 0.32
 
-    def __init__(self, parent, pm: QtGui.QPixmap, direction: int, geo: QtCore.QRect):
+    def __init__(self, parent, pm_old: QtGui.QPixmap, pm_new: QtGui.QPixmap,
+                 direction: int, geo: QtCore.QRect):
         super().__init__(parent)
-        self.pm = pm
+        self.pm_old = pm_old
+        self.pm_new = pm_new
         self.dir = direction
         self.t0 = time.perf_counter()
         self._dead = False
         self.setGeometry(geo)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)   # 两帧恒铺满，见 docstring
         self.timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self.timer.start()
 
@@ -254,9 +263,13 @@ class _PageGhost(QtWidgets.QWidget):
         if self._dead:
             return
         t = min(1.0, (time.perf_counter() - self.t0) / self.LIFE_S)
-        off = int(self.dir * self.width() * (1.0 - (1.0 - t) ** 3))   # ease-out：起手快收尾缓
-        p = QtGui.QPainter(self)
-        p.drawPixmap(off, 0, self.pm)    # 越界部分被控件边界自动裁掉，滑离处露下层新页
+        p = t * t * (3.0 - 2.0 * t)                      # smoothstep：先加速后减速，运动全程可见
+        w = self.width()
+        off_old = int(-self.dir * w * p)                 # 旧帧：0 → ∓w（目标页在右则向左滑出）
+        off_new = off_old + self.dir * w                 # 新帧：±w → 0；先取整再推新帧，保证两帧无缝铺满
+        pt = QtGui.QPainter(self)
+        pt.drawPixmap(off_new, 0, self.pm_new)
+        pt.drawPixmap(off_old, 0, self.pm_old)
 
 
 class Island(QtWidgets.QWidget):
@@ -617,12 +630,14 @@ class Island(QtWidgets.QWidget):
         self._page_key = key
         self.nav.set_current(key)
         if i != old:
+            pm_old = None
             if self.expanded:
                 self.pages[old].on_hide()
-                self._page_handoff(old, i)     # M1：旧页真像素快照沿导航方向整宽擦出（尺寸弹簧照常）
+                pm_old = self._page_snapshot()     # 旧帧；带旧影抓帧，连切时中途帧进新过渡起点
             self.stack.setCurrentIndex(i)
             if self.expanded:
                 self._defer_show(self.pages[i])
+                self._page_handoff(pm_old, old, i)  # M1：双帧推移（减少动效时 pm_old 为 None，硬切）
         if self.expanded:
             w, h = self.target_size()
             self.sw.to(w, 440, 0.6)
@@ -633,28 +648,35 @@ class Island(QtWidgets.QWidget):
         """页面的数据刷新稍后执行，让形变动画先跑起来。"""
         QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.pages[self.stack.currentIndex()] is pg else None)
 
-    def _page_handoff(self, old_i: int, new_i: int):
-        """M1 页面切换快照擦出（2026-12-11）：抓主窗口真像素（玻璃底 + 旧页），
-        沿导航方向整宽滑出 220ms，滑过处露出下层新页——修掉 QStackedWidget 硬切
-        的「瞬移」感（设计审查 M1；取材与运动的迭代备案见 _PageGhost docstring）。
-
-        两条踩坑备案决定了实现形态：
-        - 不用 QGraphicsOpacityEffect（分层窗口「有内容没玻璃」坏帧，_set_content_opacity 备案）；
-        - 不做 alpha 淡化（半透明覆叠层每帧连下层整页重画，面纱 20ms+/帧 老坑）。
-          快照本身是不透明真像素位图，擦除时 Qt 只需重画滑离暴露的条带区。
-          减少动效时直接硬切。"""
+    def _page_snapshot(self):
+        """抓 stack 区域真像素（玻璃底 + 当前页，setCurrentIndex 时机由调用方定）；
+        减少动效 / 区域无效 / 抓取失败时返回 None（调用方退化为硬切）。"""
         if bool(cfg.get("island.living.life.reduce_motion")):
-            return
-        if self._page_ghost is not None:
-            self._page_ghost.dismiss()          # 快速连切：上一张立即退场
-            self._page_ghost = None
+            return None
         rect = QtCore.QRect(self.stack.mapTo(self, QtCore.QPoint(0, 0)), self.stack.size())
         if rect.isEmpty() or not self.content.isVisible():
+            return None
+        pm = self.grab(rect)
+        return None if pm.isNull() else pm
+
+    def _page_handoff(self, pm_old, old_i: int, new_i: int):
+        """M1 双帧推移（2026-12-11 v3）：旧帧沿导航方向整幅滑出、新帧同步滑入，
+        320ms ease-in-out——修掉 QStackedWidget 硬切的「瞬移」感（设计审查 M1；
+        取材 / 运动 / 方向的三版迭代备案见 _PageGhost docstring）。
+
+        快照抓 island 自身（玻璃刷 + 页面一起进快照，与下层实况同源同帧）；
+        不用 QGraphicsOpacityEffect（分层窗口坏帧备案），不做 alpha 淡化
+        （面纱 20ms+/帧 老坑）；两帧均为不透明真像素且严丝合缝铺满页面区，
+        Qt 无需重画下层。减少动效或抓帧失败时直接硬切。"""
+        if pm_old is None:
             return
-        pm = self.grab(rect)                    # 玻璃刷 + 旧页一起进快照（setCurrentIndex 之前抓）
-        if pm.isNull():
+        if self._page_ghost is not None:
+            self._page_ghost.dismiss()          # 快速连切：上一场立即退场（旧帧已在 pm_old 里续上）
+            self._page_ghost = None
+        pm_new = self._page_snapshot()          # dismiss 之后抓，避免旧影混进新帧
+        if pm_new is None or pm_new.size() != pm_old.size():
             return
-        ghost = _PageGhost(self.content, pm, 1 if new_i > old_i else -1,
+        ghost = _PageGhost(self.content, pm_old, pm_new, 1 if new_i > old_i else -1,
                            self.stack.geometry())
         ghost.show()
         ghost.raise_()
