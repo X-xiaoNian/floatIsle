@@ -6,13 +6,15 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from unittest.mock import patch
+
 from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from floatisle.core.config import cfg
-from floatisle.ui.pages.home import (DOCK_CELL, DOCK_GRID, AddTile, LauncherDock, LaunchIcon,
-                                     MediaCard, Progress, StatusBar, StatusToggle,
+from floatisle.ui.pages.home import (DOCK_CELL, DOCK_GRID, AddTile, HomePage, LauncherDock,
+                                     LaunchIcon, MediaCard, Progress, StatusBar, StatusToggle,
                                      dock_page_count, dock_page_of, fmt_clock, fmt_cpu,
                                      fmt_mem, fmt_net, fmt_weekday, scrub_seconds)
 from floatisle.ui.theme import G
@@ -257,3 +259,100 @@ class StatusBarTests(unittest.TestCase):
         b.set_accent(c)
         self.assertEqual(b.accent, c)
         self.assertTrue(all(t.accent == c for t in b.toggles))
+
+
+class _Sig:
+    def __init__(self):
+        self._cbs = []
+
+    def connect(self, cb):
+        self._cbs.append(cb)
+
+    def emit(self, *a):
+        for cb in list(self._cbs):
+            cb(*a)
+
+
+class _AnyObj:
+    _SIGNALS = {"running_changed", "updated", "changed"}
+
+    def __getattr__(self, name):
+        v = _Sig() if name in self._SIGNALS else _AnyObj()
+        object.__setattr__(self, name, v)
+        return v
+
+    def __call__(self, *a, **k):
+        return ""
+
+
+class HomePageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def setUp(self):
+        for override in (patch.dict(cfg.data, island={}), patch.object(cfg, "save")):
+            override.start()
+            self.addCleanup(override.stop)
+
+    def page(self, rows=None):
+        cfg.set("launcher", rows or [], save=False)
+        p = HomePage(_AnyObj())
+        p.resize(616, 240)
+        self.addCleanup(p.deleteLater)
+        return p
+
+    def test_layout_matches_design(self):
+        p = self.page()
+        self.assertEqual(p.media.size(), QtCore.QSize(200, 156))
+        self.assertEqual(p.dock.width(), 140)
+        self.assertEqual(p.status.height(), 44)
+        self.assertIsNotNone(p.pet)
+
+    def test_launcher_rows_build_dock_pages(self):
+        rows = [{"name": f"项{i}", "action": "snip"} for i in range(10)]
+        p = self.page(rows)
+        self.assertEqual(len(p.dock.icons), 10)
+        self.assertEqual(p.dock.page_count(), 2)
+
+    def test_mute_sync(self):
+        p = self.page()
+        p.set_muted(True)
+        self.assertTrue(p.a_mute.on)
+        self.assertEqual(p.a_mute.glyph, G.MUTE)
+        p.set_muted(False)
+        self.assertFalse(p.a_mute.on)
+
+    def test_live_state_sync(self):
+        ctx = _AnyObj()
+        p = HomePage(ctx)
+        self.addCleanup(p.deleteLater)
+        ctx.live.running_changed.emit(True)
+        self.assertTrue(p.a_live.on)
+        self.assertEqual(p.a_live.toolTip(), "聆听中")
+
+    def test_perf_and_cover_feed_status_bar(self):
+        p = self.page()
+        p.ctx.perf.updated.emit({"cpu": 12.6, "mem_pct": 47.2,
+                                 "net_up": 2048, "net_down": 1024})
+        self.assertEqual(p.status.cpu_text(), "CPU 13%")
+        img = QtGui.QImage(8, 8, QtGui.QImage.Format.Format_ARGB32)
+        img.fill(QtGui.QColor("#c03030"))
+        p.media.set_cover(img)
+        self.assertTrue(p.status.accent.isValid())
+        self.assertTrue(all(t.accent == p.status.accent for t in p.status.toggles))
+
+    def test_show_hide_controls_clock(self):
+        p = self.page()
+        p.on_show()
+        self.assertTrue(p.status._clock.isActive())
+        p.on_hide()
+        self.assertFalse(p.status._clock.isActive())
+
+    def test_rename_opens_editor_inside_dock(self):
+        p = self.page([{"name": "截图", "action": "snip"}])
+        p.rename_row(0)
+        self.assertIsNotNone(p.rename_edit)
+        self.assertIs(p.rename_edit.parent(), p.dock)
+        QTest.keyClick(p.rename_edit, Qt.Key.Key_Escape)
+        self.assertIsNone(p.rename_edit)

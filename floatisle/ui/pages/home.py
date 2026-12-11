@@ -569,45 +569,6 @@ class StatusBar(QtWidgets.QWidget):
         return self.metrics.net_text()
 
 
-# ======================================================================== 快捷操作 / 启动器
-class Action(Hoverable):
-    def __init__(self, glyph: str, title: str, parent=None):
-        super().__init__(parent)
-        self.glyph = glyph
-        self.title = title
-        self.on = False
-        self.setFixedHeight(58)
-
-    def set_on(self, on: bool, glyph: str | None = None, title: str | None = None):
-        self.on = on
-        if glyph:
-            self.glyph = glyph
-        if title:
-            self.title = title
-        self.update()
-
-    def paintEvent(self, e):
-        p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        sc = self.press_scale()
-        p.translate(r.center())
-        p.scale(sc, sc)
-        p.translate(-r.center())
-        if self._hover.x > 0.01:
-            c = theme.hover()
-            c.setAlphaF(c.alphaF() * self._hover.x)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(c)
-            p.drawRoundedRect(r, 16, 16)
-        col = theme.on_color() if self.on else theme.text(0.9)
-        p.setFont(icon_font(18))
-        p.setPen(col)
-        p.drawText(QtCore.QRectF(r.x(), r.y() + 6, r.width(), 26), Qt.AlignmentFlag.AlignCenter, self.glyph)
-        p.setFont(ui_font(11.5, W.DemiBold if self.on else W.Medium))
-        p.setPen(theme.on_color() if self.on else theme.text2())
-        p.drawText(QtCore.QRectF(r.x(), r.y() + 32, r.width(), 18), Qt.AlignmentFlag.AlignCenter, self.title)
-
-
 # ======================================================================== 启动器
 # 配置里 launcher 是一个列表，每项要么 {"name","path"[,"icon","args","exe"]} 指向一个程序，
 # 要么 {"name","action"} 直接执行浮屿自己的动作 —— 后者不依赖任何 exe，换机器也能用。
@@ -1486,48 +1447,42 @@ class HomePage(Page):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.media = MediaCard(ctx)
-        self.media.setFixedHeight(156)
-        self.a_pin = Action(G.UNPIN, "保持展开")
-        self.a_pt = Action(G.POINTER, "可穿透")
-        self.a_mute = Action(G.VOLUME, "静音")
-        self.a_live = Action(G.LIVE, "实时字幕")
+        self.media.setFixedSize(200, 156)
+        self.pet = PetWidget()
+        self.dock = LauncherDock(self)
+        self.a_pin = StatusToggle(G.UNPIN, "保持展开")
+        self.a_pt = StatusToggle(G.POINTER, "可穿透")
+        self.a_mute = StatusToggle(G.VOLUME, "静音")
+        self.a_live = StatusToggle(G.LIVE, "实时字幕")
         self.a_mute.clicked.connect(lambda: ctx.audio.toggle_mute())
         self.a_live.clicked.connect(self._toggle_live)
-        ctx.live.running_changed.connect(lambda on: self.a_live.set_on(on, None, "聆听中" if on else "实时字幕"))
-        grid = QtWidgets.QGridLayout()
-        grid.setSpacing(8)
-        grid.addWidget(self.a_pin, 0, 0)
-        grid.addWidget(self.a_pt, 0, 1)
-        grid.addWidget(self.a_mute, 1, 0)
-        grid.addWidget(self.a_live, 1, 1)
-        gw = QtWidgets.QWidget()
-        gw.setLayout(grid)
-        gw.setFixedWidth(150)
-        self.strip = LaunchStrip()
-        self.launch_row = self.strip.row
+        ctx.live.running_changed.connect(
+            lambda on: self.a_live.set_on(on, None, "聆听中" if on else "实时字幕"))
+        self.status = StatusBar([self.a_pin, self.a_pt, self.a_mute, self.a_live])
+        ctx.perf.updated.connect(self.status.set_perf)
+        state = getattr(ctx.perf, "state", None)
+        if isinstance(state, dict) and state:
+            self.status.set_perf(state)
+        self.media.accent_changed.connect(self.status.set_accent)
         self.rename_edit = None
         self._rename_finish = None
         self._excl_saved = False
         self._excl_was = False
         self.build_launcher()
-        self.pet = PetWidget()
-        # 播放卡贴左、四个按钮贴右，各自收窄；中间整块留给小形象
-        self.media.setFixedWidth(200)
-        lay = vbox(hbox(self.media, (self.pet, 1), gw, spacing=12), self.strip, spacing=8)
-        self.setLayout(lay)
+        self.setLayout(vbox(
+            hbox(self.media, (self.pet, 1), self.dock, spacing=12),
+            self.status, spacing=10))
+
+    def on_show(self):
+        super().on_show()
+        self.status.start()
+
+    def on_hide(self):
+        super().on_hide()
+        self.status.stop()
 
     def build_launcher(self):
-        while self.launch_row.count():
-            it = self.launch_row.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        rows = launcher_rows()
-        for i, item in enumerate(rows):
-            self.launch_row.addWidget(LaunchIcon(item, self.open_item, self, index=i, page=self))
-        self.add_tile = AddTile()
-        self.add_tile.clicked.connect(self.add_menu)
-        self.launch_row.addWidget(self.add_tile)
-        self.launch_row.addStretch(1)
+        self.dock.set_items(launcher_rows())
 
     # ---------------- 启动器编辑 ----------------
     def save_rows(self, rows: list[dict]):
@@ -1606,7 +1561,7 @@ class HomePage(Page):
                                  ("添加网址…", G.GLOBE, self.pick_url)):
             m.addAction(_menu_icon(glyph), label).triggered.connect(fn)
         a = m.addAction(_menu_icon(G.ADD), "添加浮屿动作…")
-        a.triggered.connect(lambda: self._action_menu(self.add_tile))
+        a.triggered.connect(lambda: self._action_menu(self.dock.add_tile))
         self._attach_menu_lock(m)
         m.popup(QtGui.QCursor.pos())
 
@@ -1734,13 +1689,11 @@ class HomePage(Page):
         isl = self._hold()
         edit = LineEdit(text)
         edit.setText(text)
-        edit.setFixedWidth(150 if len(text) < 10 else 190)
         edit.setToolTip(tip)
         edit.focus_wanted.connect(self.want_focus)
         edit.installEventFilter(self)
         self.rename_edit = edit
-        at = max(0, min(at, self.launch_row.count()))
-        self.launch_row.insertWidget(at, edit)
+        self.dock.place_editor(at, edit)
         done = {"v": False}
 
         def finish(apply_text: bool):
@@ -1772,7 +1725,9 @@ class HomePage(Page):
         rows = launcher_rows()
         if not (0 <= i < len(rows)):
             return
-        holder = self.launch_row.itemAt(i)
+        w = self.dock.cell_widget(i)
+        if w is not None:
+            w.hide()
 
         def apply(text: str) -> bool:
             cur = launcher_rows()
@@ -1782,9 +1737,7 @@ class HomePage(Page):
                 return True
             return False
 
-        if holder is not None and holder.widget() is not None:
-            holder.widget().hide()
-        self._inline_edit(i + 1, launcher_name(rows[i]), "回车确认，Esc 取消", apply)
+        self._inline_edit(i, launcher_name(rows[i]), "回车确认，Esc 取消", apply)
 
     @staticmethod
     def _norm_path(path: str) -> str:
