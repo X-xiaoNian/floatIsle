@@ -5,13 +5,15 @@ import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from floatisle.core.config import cfg
 from floatisle.ui.pages.home import (DOCK_CELL, DOCK_GRID, AddTile, LauncherDock, LaunchIcon,
-                                     dock_page_count, dock_page_of)
+                                     MediaCard, Progress, dock_page_count, dock_page_of,
+                                     scrub_seconds)
+from floatisle.ui.theme import G
 from floatisle.ui.widgets import Hoverable
 
 
@@ -103,3 +105,89 @@ class DockTests(unittest.TestCase):
         dock.set_items([])
         self.assertEqual(dock.width(), DOCK_GRID)
         self.assertEqual(DOCK_GRID, 3 * DOCK_CELL + 2 * 7)
+
+
+def solid(color):
+    img = QtGui.QImage(8, 8, QtGui.QImage.Format.Format_ARGB32)
+    img.fill(QtGui.QColor(color))
+    return img
+
+
+class MediaCardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def card(self):
+        c = MediaCard(object())
+        self.addCleanup(c.deleteLater)
+        self.addCleanup(c.album.fade_timer.stop)
+        self.addCleanup(c.album.settle_timer.stop)
+        self.addCleanup(c._tick.stop)
+        return c
+
+    def test_scrub_seconds_maps_and_clamps(self):
+        self.assertEqual(scrub_seconds(25, 100, 200), 50.0)
+        self.assertEqual(scrub_seconds(-5, 100, 200), 0.0)
+        self.assertEqual(scrub_seconds(150, 100, 200), 200.0)
+        self.assertEqual(scrub_seconds(50, 100, 0), 0.0)
+
+    def test_progress_click_emits_seek(self):
+        p = Progress()
+        p.setFixedWidth(100)
+        p.dur = 200.0
+        got = []
+        p.seek.connect(got.append)
+        QTest.mouseClick(p, Qt.MouseButton.LeftButton, pos=QtCore.QPoint(75, 10))
+        self.assertEqual(got, [150.0])
+
+    def test_progress_press_is_accepted(self):
+        p = Progress()
+        p.setFixedWidth(100)
+        p.dur = 200.0
+        e = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseButtonPress, QtCore.QPointF(10, 8),
+                              Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                              Qt.KeyboardModifier.NoModifier)
+        p.mousePressEvent(e)
+        self.assertTrue(e.isAccepted())
+
+    def test_card_height_and_public_state(self):
+        c = self.card()
+        c.resize(200, 156)
+        c.set_media({"has_session": True, "title": "晴天", "artist": "周杰伦",
+                     "playing": True, "position": 10.0, "duration": 200.0})
+        self.assertEqual(c.size(), QtCore.QSize(200, 156))
+        self.assertEqual(c.play.glyph, G.PAUSE)
+        self.assertTrue(c.prog.isEnabled())
+
+    def test_cover_sets_accent_and_progress_color(self):
+        c = self.card()
+        got = []
+        c.accent_changed.connect(got.append)
+        c.set_cover(solid("#c03030"))
+        self.assertTrue(c.accent.isValid())
+        self.assertEqual(c.prog.accent, c.accent)
+        self.assertEqual(len(got), 1)
+
+    def test_cover_crossfades_and_reduced_motion_cuts(self):
+        c = self.card()
+        c.set_cover(solid("#204080"))
+        self.assertIsNone(c.album.old_pm)
+        c.set_cover(solid("#804020"))
+        self.assertIsNotNone(c.album.old_pm)
+
+        cfg.set("island.living.life.reduce_motion", True, save=False)
+        self.addCleanup(cfg.set, "island.living.life.reduce_motion", False, save=False)
+        c.set_cover(solid("#208040"))
+        self.assertIsNone(c.album.old_pm)
+        self.assertFalse(c.album.fade_timer.isActive())
+
+    def test_play_pause_settle_is_reduced_motion_aware(self):
+        c = self.card()
+        c.set_media({"has_session": True, "title": "x", "playing": True, "duration": 1})
+        c.set_media({"has_session": True, "title": "x", "playing": False, "duration": 1})
+        cfg.set("island.living.life.reduce_motion", True, save=False)
+        self.addCleanup(cfg.set, "island.living.life.reduce_motion", False, save=False)
+        c.set_media({"has_session": True, "title": "x", "playing": True, "duration": 1})
+        self.assertEqual(c.album.settle.x, 1.0)
+        self.assertFalse(c.album.settle_timer.isActive())

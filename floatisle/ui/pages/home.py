@@ -32,17 +32,27 @@ PET_IDLE_MS = 100      # 静止心跳档：只负责眨眼 / 困倦这类低频�
 
 
 # ======================================================================== 播放卡片
+def scrub_seconds(x: float, width: float, duration: float) -> float:
+    if width <= 0 or duration <= 0:
+        return 0.0
+    return clamp(x / width, 0.0, 1.0) * duration
+
+
 class Progress(QtWidgets.QWidget, Themed):
+    """线性进度：3px 细线 + 上下共 12px 可拖命中带。"""
     seek = QtCore.Signal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(22)
+        self.setFixedHeight(20)
         self.pos_ = 0.0
         self.dur = 0.0
         self.stamp = 0.0
         self.playing = False
         self.hover = 0.0
+        self.accent: QtGui.QColor | None = None
+        self.dragging = False
+        self.drag_x = 0.0
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._hook_theme()
 
@@ -53,101 +63,180 @@ class Progress(QtWidgets.QWidget, Themed):
         self.playing = bool(m.get("playing"))
         self.update()
 
+    def set_accent(self, c: QtGui.QColor | None):
+        self.accent = c
+        self.update()
+
     def current(self) -> float:
         p = self.pos_ + ((time.monotonic() - self.stamp) if self.playing else 0)
         return clamp(p, 0, self.dur) if self.dur else p
 
-    def mouseReleaseEvent(self, e):
+    def mousePressEvent(self, e):
         if self.dur > 0:
-            self.seek.emit(clamp(e.position().x() / max(1, self.width()), 0, 1) * self.dur)
+            self.dragging = True
+            self.drag_x = e.position().x()
+            self.update()
+            e.accept()
+            return
+        e.ignore()
+
+    def mouseMoveEvent(self, e):
+        if self.dragging:
+            self.drag_x = e.position().x()
+            self.update()
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if not self.dragging:
+            return
+        self.dragging = False
+        self.seek.emit(scrub_seconds(self.drag_x, self.width(), self.dur))
+        self.update()
+        e.accept()
+
+    def enterEvent(self, e):
+        self.hover = 1.0
+        self.update()
+
+    def leaveEvent(self, e):
+        self.hover = 0.0
+        self.update()
 
     def paintEvent(self, e):
         p = painter(self)
         r = QtCore.QRectF(self.rect())
-        y = 6
-        th = 4 + 3 * self.hover
+        y = 5.0
+        th = 3.0 + 2.0 * self.hover
         tr = QtCore.QRectF(0, y - th / 2, r.width(), th)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(theme.track())
         p.drawRoundedRect(tr, th / 2, th / 2)
-        cur = self.current()
+        if self.dragging:
+            cur = scrub_seconds(self.drag_x, r.width(), self.dur)
+        else:
+            cur = self.current()
         if self.dur > 0:
-            p.setBrush(theme.text(0.85 + 0.15 * self.hover))
-            p.drawRoundedRect(QtCore.QRectF(0, y - th / 2, max(th, r.width() * cur / self.dur), th), th / 2, th / 2)
+            col = QtGui.QColor(self.accent or theme.text(0.9))
+            p.setBrush(col)
+            p.drawRoundedRect(QtCore.QRectF(0, y - th / 2, max(th, r.width() * cur / self.dur), th),
+                              th / 2, th / 2)
+            if self.hover > 0.01 or self.dragging:
+                x = r.width() * cur / self.dur
+                p.drawEllipse(QtCore.QPointF(x, y), 3.5, 3.5)
         p.setFont(ui_font(10.5, num=True))
         p.setPen(theme.text3())
-        p.drawText(QtCore.QRectF(0, 10, 60, 12), Qt.AlignmentFlag.AlignLeft, fmt_time(cur))
+        p.drawText(QtCore.QRectF(0, 8, 60, 12), Qt.AlignmentFlag.AlignLeft, fmt_time(cur))
         if self.dur > 0:
-            p.drawText(QtCore.QRectF(r.width() - 60, 10, 60, 12), Qt.AlignmentFlag.AlignRight, fmt_time(self.dur))
+            p.drawText(QtCore.QRectF(r.width() - 60, 8, 60, 12), Qt.AlignmentFlag.AlignRight,
+                       fmt_time(self.dur))
+        draw_focus_ring(self, p, r.adjusted(0, 0, 0, -1), 6)
 
 
-class CoverView(QtWidgets.QWidget):
-    """封面：悬停时轻微放大上浮，并在身后透出封面主色的柔光。"""
-    def __init__(self, size: int, parent=None):
+class AlbumView(QtWidgets.QWidget, Themed):
+    """封面 + 身后探出的静态黑胶；仅切歌时淡化、播放/暂停时落位一次。"""
+    COVER = 76
+
+    def __init__(self, size: int = COVER, parent=None):
         super().__init__(parent)
         self.size_ = size
-        self.pm: QtGui.QPixmap | None = None
-        self.glow = QtGui.QColor(255, 255, 255, 0)
-        self.h = 0.0
         self.setFixedSize(size + 12, size + 12)
+        self.pm: QtGui.QPixmap | None = None
+        self.old_pm: QtGui.QPixmap | None = None
+        self.glow = QtGui.QColor(255, 255, 255, 0)
+        self.playing = False
+        self.h = 0.0
+        self.fade = Spring(1.0, 650, 0.9, 0.01)
+        self.settle = Spring(1.0, 600, 0.8, 0.01)
+        self.fade_timer = QtCore.QTimer(self, interval=16, timeout=self._fade_tick)
+        self.settle_timer = QtCore.QTimer(self, interval=16, timeout=self._settle_tick)
+        self._hook_theme()
+
+    def _reduce(self) -> bool:
+        return bool(cfg.get("island.living.life.reduce_motion"))
 
     def set_pixmap(self, pm, glow: QtGui.QColor | None):
-        self.pm = pm
         self.glow = glow or QtGui.QColor(255, 255, 255, 0)
+        if pm is None:
+            self.pm = self.old_pm = None
+            self.fade_timer.stop()
+            self.fade.snap(1.0)
+            self.update()
+            return
+        if pm is not self.pm:
+            if self.pm is not None and not self._reduce():
+                self.old_pm = self.pm
+                self.fade.snap(0.0)
+                self.fade.to(1.0, 650, 0.9)
+                self.fade_timer.start()
+            else:
+                self.old_pm = None
+                self.fade.snap(1.0)
+                self.fade_timer.stop()
+            self.pm = pm
         self.update()
+
+    def _fade_tick(self):
+        self.fade.step(0.016)
+        self.update()
+        if self.fade.rest:
+            self.old_pm = None
+            self.fade_timer.stop()
+
+    def set_playing(self, on: bool):
+        on = bool(on)
+        if on == self.playing:
+            return
+        self.playing = on
+        if self._reduce():
+            self.settle_timer.stop()
+            self.settle.snap(1.0)
+        else:
+            self.settle.snap(0.0)
+            self.settle.to(1.0, 600, 0.8)
+            self.settle_timer.start()
+        self.update()
+
+    def _settle_tick(self):
+        self.settle.step(0.016)
+        self.update()
+        if self.settle.rest:
+            self.settle_timer.stop()
+
+    def _cover_rect(self) -> QtCore.QRectF:
+        s = 1.0 + 0.035 * self.h
+        w = self.size_ * s
+        r = QtCore.QRectF(0, 0, w, w)
+        r.moveCenter(QtCore.QPointF(self.width() / 2 - 2, self.height() / 2 - 2.5 * self.h))
+        return r
 
     def paintEvent(self, e):
         p = painter(self)
-        c = QtCore.QRectF(self.rect()).center()
-        s = 1.0 + 0.07 * self.h
-        r = QtCore.QRectF(0, 0, self.size_ * s, self.size_ * s)
-        r.moveCenter(c - QtCore.QPointF(0, 2.5 * self.h))
-        if self.h > 0.01 and self.glow.alpha():
-            g = QtGui.QRadialGradient(r.center() + QtCore.QPointF(0, 6), r.width() * 0.75)
-            col = QtGui.QColor(self.glow)
-            col.setAlpha(round(150 * self.h))
-            g.setColorAt(0, col)
-            col2 = QtGui.QColor(self.glow)
-            col2.setAlpha(0)
-            g.setColorAt(1, col2)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(g)
-            p.drawEllipse(r.adjusted(-8, -4, 8, 14))
-        if self.pm is not None:
-            p.drawPixmap(r.toRect(), self.pm)
-
-
-class CoverTitle(QtWidgets.QWidget):
-    """封面在上方居中（正对播放键），标题压在封面下沿、向两侧延伸，但不超出播放卡片。"""
-    COVER = 58
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.pm: QtGui.QPixmap | None = None
-        self.glow = QtGui.QColor(255, 255, 255, 0)
-        self.h = 0.0
-        self.title = "未在播放"
-        self.sub = ""
-        self.setFixedHeight(self.COVER + 30)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
-        theme.changed.connect(self.update)
-
-    def set_pixmap(self, pm, glow):
-        self.pm = pm
-        self.glow = glow or QtGui.QColor(255, 255, 255, 0)
-        self.update()
-
-    def set_text(self, title, sub):
-        self.title, self.sub = title, sub
-        self.update()
-
-    def paintEvent(self, e):
-        p = painter(self)
-        W_ = self.width()
-        s = 1.0 + 0.07 * self.h
-        size = self.COVER * s
-        cr = QtCore.QRectF(0, 0, size, size)
-        cr.moveCenter(QtCore.QPointF(W_ / 2, 4 + self.COVER / 2 - 2.5 * self.h))
+        cr = self._cover_rect()
+        # 黑胶：静态，只有播放/暂停切换时落位一次
+        vc = QtCore.QPointF(cr.center().x() + cr.width() * 0.12 + 3 * (1 - self.settle.x),
+                            cr.center().y() - 1)
+        vr = self.size_ / 2 - 2
+        p.save()
+        p.translate(vc)
+        p.rotate((1 - self.settle.x) * -8)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor("#141416"))
+        p.drawEllipse(QtCore.QPointF(0, 0), vr, vr)
+        for k, a in ((0.82, 24), (0.6, 18), (0.38, 12)):
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, a), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QtCore.QPointF(0, 0), vr * k, vr * k)
+        label = QtGui.QColor(self.glow if self.glow.isValid() else theme.text(0.4))
+        label.setAlpha(190)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(label)
+        p.drawEllipse(QtCore.QPointF(0, 0), 7, 7)
+        p.setBrush(QtGui.QColor("#141416"))
+        p.drawEllipse(QtCore.QPointF(0, 0), 1.6, 1.6)
+        p.restore()
+        # 封面柔光
         if self.h > 0.01 and self.glow.alpha():
             g = QtGui.QRadialGradient(cr.center() + QtCore.QPointF(0, 6), cr.width() * 0.8)
             c1 = QtGui.QColor(self.glow)
@@ -159,70 +248,66 @@ class CoverTitle(QtWidgets.QWidget):
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(g)
             p.drawEllipse(cr.adjusted(-10, -6, 10, 14))
-        if self.pm is not None:
-            p.drawPixmap(cr.toRect(), self.pm)
-        # 标题：压住封面下沿，左右延伸（限制在卡片内），底下垫一块半透明玻璃保证可读
-        f = ui_font(13.5, W.DemiBold)
-        fm = QtGui.QFontMetrics(f)
-        text = self.title + (f"  ·  {self.sub}" if self.sub else "")
-        maxw = W_ - 16
-        text = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(maxw - 20))
-        tw = fm.horizontalAdvance(text) + 20
-        tr = QtCore.QRectF((W_ - tw) / 2, cr.bottom() - 12, tw, fm.height() + 8)
-        p.setFont(f)
-        sh = QtGui.QColor(0, 0, 0, 120) if theme.dark else QtGui.QColor(255, 255, 255, 170)
-        p.setPen(sh)
-        for dx, dy in ((0, 1), (1, 0), (-1, 0), (0, -1)):
-            p.drawText(tr.translated(dx, dy), Qt.AlignmentFlag.AlignCenter, text)
-        p.setPen(theme.text())
-        p.drawText(tr, Qt.AlignmentFlag.AlignCenter, text)
+        if self.pm is None:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.card(1.6))
+            p.drawRoundedRect(cr, 18, 18)
+            p.setFont(icon_font(30))
+            p.setPen(theme.text(0.6))
+            p.drawText(cr, Qt.AlignmentFlag.AlignCenter, G.MUSIC)
+            return
+        if self.old_pm is not None:
+            p.setOpacity(1.0 - clamp(self.fade.x, 0.0, 1.0))
+            p.drawPixmap(cr.toRect(), self.old_pm)
+        p.setOpacity(clamp(self.fade.x, 0.0, 1.0))
+        p.drawPixmap(cr.toRect(), self.pm)
+        p.setOpacity(1.0)
 
 
 class MediaCard(Card):
+    accent_changed = QtCore.Signal(QtGui.QColor)
+
     def __init__(self, ctx, parent=None):
         super().__init__(parent, 20)
         self.ctx = ctx
-        self.cover_px: QtGui.QPixmap | None = None
-        self.cover = CoverTitle(self)
-        self._hov = Spring(0, 260, 0.6, 0.004)
+        self.accent = theme.accent
+        self.album = AlbumView()
+        self._hov = Spring(0, 420, 1.0, 0.004)
         self._ht = QtCore.QTimer(self, interval=16, timeout=self._hover_tick)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.title = Label("未在播放", 15, W.DemiBold)
-        self.artist = Label("", 12.5, level=2)
-        self.app = Label("", 11, level=3)
+        self.artist = Label("", 12, level=2)
         self.prog = Progress()
-        self.prev = IconButton(G.PREV, 34, 15, "上一首")
-        self.play = IconButton(G.PLAY, 40, 18, "播放 / 暂停", filled=True)
-        self.next = IconButton(G.NEXT, 34, 15, "下一首")
-        self.open_btn = PillButton("打开网易云", G.MUSIC, height=28)
+        self.prev = IconButton(G.PREV, 30, 13, "上一首")
+        self.play = IconButton(G.PLAY, 34, 16, "播放 / 暂停", filled=True, morph=True)
+        self.next = IconButton(G.NEXT, 30, 13, "下一首")
+        self.play.color = self.accent
+        self.play.active = True
         self.prev.clicked.connect(lambda: ctx.media.prev())
         self.next.clicked.connect(lambda: ctx.media.next())
         self.play.clicked.connect(lambda: ctx.media.play_pause())
         self.prog.seek.connect(lambda s: ctx.media.seek(s))
-        self.open_btn.clicked.connect(self._open_player)
-        self.open_btn.hide()
-        self.title.hide()
-        self.artist.hide()
-        self.app.hide()
-        ctrls = hbox(None, self.prev, self.play, self.next, None, spacing=8)   # 播放键正对封面
-        self.setLayout(vbox(self.cover, self.prog, ctrls, None, spacing=0, margins=(10, 6, 10, 6)))
+        meta = vbox(None, self.title, self.artist, None, spacing=2)
+        self.setLayout(vbox(hbox(self.album, meta, spacing=8), self.prog,
+                            hbox(None, self.prev, self.play, self.next, None, spacing=8),
+                            spacing=2, margins=(10, 5, 10, 5)))
         self._tick = QtCore.QTimer(self, interval=500, timeout=self.prog.update)
         self._set_cover(None)
 
     # --- 悬停动画 ---
     def enterEvent(self, e):
-        self._hov.to(1.0, 260, 0.6)
+        self._hov.to(1.0, 420, 0.9)
         self._ht.start()
 
     def leaveEvent(self, e):
-        self._hov.to(0.0, 220, 0.8)
+        self._hov.to(0.0, 260, 1.0)
         self._ht.start()
 
     def _hover_tick(self):
         self._hov.step(0.016)
         h = max(0.0, self._hov.x)
-        self.cover.h = h
-        self.cover.update()
+        self.album.h = h
+        self.album.update()
         self.prog.hover = h
         self.prog.update()
         self.update()
@@ -230,52 +315,41 @@ class MediaCard(Card):
             self._ht.stop()
 
     def paintEvent(self, e):
-        """不画独立背景，直接嵌在灵动岛玻璃上（悬停时封面 / 进度条有动画）。"""
+        """不画独立背景，直接嵌在灵动岛玻璃上。"""
         return
 
-    def _open_player(self):
-        items = [i for i in launcher_rows() if i.get("path")]
-        it = next((i for i in items if "cloudmusic" in str(i.get("path", "")).lower()),
-                  items[0] if items else None)
-        if it:
-            self.ctx.windows.open_or_focus(expand(it["path"]), it.get("exe"))
-
     def _set_cover(self, img):
-        px = rounded_pixmap(img, 58, 13) if img is not None else None
-        glow = None
+        px = None
+        glow = QtGui.QColor(255, 255, 255, 0)
+        accent = theme.accent
         if img is not None:
             q = img if isinstance(img, QtGui.QImage) else img.toImage()
-            glow = q.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
-            h, s_, v, _ = glow.getHsv()
+            sample = q.scaled(1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                              Qt.TransformationMode.SmoothTransformation).pixelColor(0, 0)
+            h, s_, v, _ = sample.getHsv()
             glow = QtGui.QColor.fromHsv(max(0, h), min(255, int(s_ * 1.4) + 40), max(170, v))
-        if px is None:
-            pm = QtGui.QPixmap(116, 116)
-            pm.fill(Qt.GlobalColor.transparent)
-            p = QtGui.QPainter(pm)
-            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.card(1.6))
-            p.drawRoundedRect(QtCore.QRectF(0, 0, 116, 116), 26, 26)
-            p.setFont(icon_font(44))
-            p.setPen(theme.text(0.6))
-            p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, G.MUSIC)
-            p.end()
-            pm.setDevicePixelRatio(2)
-            px = pm
-        self.cover.set_pixmap(px, glow)
+            accent = QtGui.QColor.fromHsv(max(0, h), min(255, max(90, int(s_ * 1.15))),
+                                          max(175, v))
+            px = rounded_pixmap(img, self.album.size_, 14)
+        self.accent = accent
+        self.prog.set_accent(accent)
+        self.play.color = accent
+        self.play.update()
+        self.album.set_pixmap(px, glow)
+        self.accent_changed.emit(accent)
 
     def set_cover(self, img):
         self._set_cover(img)
 
     def set_media(self, m: dict):
         has = bool(m.get("has_session") and m.get("title"))
-        self.cover.set_text(m.get("title") or "未在播放", m.get("artist") or "")
+        self.title.setText(m.get("title") or "未在播放")
+        self.artist.setText(m.get("artist") or "")
         self.play.set_glyph(G.PAUSE if m.get("playing") else G.PLAY)
+        self.album.set_playing(bool(m.get("playing")))
         self.prog.set_state(m)
         self.prog.setVisible(True)
         self.prog.setEnabled(has and (m.get("duration") or 0) > 0)
-        # 按钮始终可用：没有媒体会话（播放器没接入系统媒体控件）时会改发键盘媒体键
-
         if m.get("playing"):
             self._tick.start()
         else:
