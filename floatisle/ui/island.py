@@ -1391,7 +1391,6 @@ class Island(QtWidgets.QWidget):
             base = (gc.red(), gc.green(), gc.blue())
             a0 = (70 if theme.dark else 58) * glow   # v2 三层叠加 + 加色混合比单层亮得多，
             p.save()                                  # 峰值从 110/90 压到这里（2026-12-10 用户反馈太亮）
-            p.save()
             p.setClipPath(path)               # 光带只落在胶囊内部
             if theme.dark:
                 p.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Plus)
