@@ -4,8 +4,9 @@
 结构：每块显示器一个无边框全屏窗口，共用 session 里唯一那份桌面位图（按屏幕切片绘制），
 所以「抓一次屏 = 一份内存」，与显示器数量无关。
 
-交互（对齐 Snipaste 的手感）：
-- 按下拖动 = 新选区；松手后出现工具条，可以直接标注；
+交互（对齐 Snipaste / 微信的手感）：
+- 悬停高亮指针处的窗口，单击 = 选中整个窗口（在桌面上选整屏）；
+- 按下拖动 = 自由框选；松手后出现工具条，可以直接标注；
 - 选区内拖动 = 移动选区，边缘 / 角点拖动 = 改大小；
 - Enter / 确认 = 交付（默认复制，config: snip.auto_copy），Ctrl+S = 保存，Ctrl+T = 贴图，
   Ctrl+L = 长截图，Ctrl+Z = 撤销一笔，Esc / 右键 = 退出；
@@ -24,6 +25,7 @@ from . import annotate, capture
 
 Qt = QtCore.Qt
 HANDLE = 8.0             # 控制点热区（逻辑像素）
+CLICK_PX = 3.0           # 拖出的选区两边都不超过它算「点击」→ 选中指针处窗口
 BADGE_BG = QtGui.QColor(15, 15, 18, 225)
 # 工具条固定走浅色：它浮在别人的界面截图上，深色块在浅色网页里像一块补丁；
 # 浅色毛玻璃跟系统截图工具一致，也不受岛自身主题影响
@@ -79,6 +81,21 @@ class Overlay(QtWidgets.QWidget):
         """窗口逻辑坐标 -> 桌面物理像素。"""
         return QtCore.QPointF(self.src.x() + pt.x() * self.dpr, self.src.y() + pt.y() * self.dpr)
 
+    def from_desk_rect(self, r: QtCore.QRect) -> QtCore.QRectF:
+        """桌面物理像素矩形 -> 窗口逻辑坐标（to_desk 的逆变换）。"""
+        return QtCore.QRectF((r.x() - self.src.x()) / self.dpr,
+                             (r.y() - self.src.y()) / self.dpr,
+                             r.width() / self.dpr, r.height() / self.dpr)
+
+    def _hover_rect(self) -> QtCore.QRectF | None:
+        """「指针处窗口」高亮落在本屏的一段；还没有选区时才显示。"""
+        if not self.sel_rect().isEmpty() or self._drag is not None:
+            return None
+        if self.session.hover is None:
+            return None
+        r = self.from_desk_rect(self.session.hover).intersected(QtCore.QRectF(self.rect()))
+        return r if r.width() >= 1 and r.height() >= 1 else None
+
     # -------------------------------------------------- 绘制
     def paintEvent(self, e):
         desk = self.session.desk
@@ -89,6 +106,17 @@ class Overlay(QtWidgets.QWidget):
         p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, False)
         p.drawImage(self.rect(), desk, self.src)
         p.fillRect(self.rect(), QtGui.QColor(0, 0, 0, 105))
+        hov = self._hover_rect()
+        if hov is not None:
+            p.save()
+            p.setClipRect(hov)
+            p.drawImage(self.rect(), desk, self.src)
+            p.restore()
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, False)
+            p.setPen(QtGui.QPen(ACCENT, 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(hov.adjusted(-0.5, -0.5, 0.5, 0.5))
+            self._paint_size_badge(p, hov)
         sel = self.sel_rect()
         if not sel.isEmpty():
             p.save()
@@ -120,7 +148,10 @@ class Overlay(QtWidgets.QWidget):
         p.setBrush(QtGui.QColor(255, 255, 255))
         for pt in self._handle_centers(sel):
             p.drawRect(QtCore.QRectF(pt.x() - 3, pt.y() - 3, 6, 6))
-        # 尺寸标签：物理像素
+        self._paint_size_badge(p, sel)
+
+    def _paint_size_badge(self, p: QtGui.QPainter, sel: QtCore.QRectF):
+        """尺寸角标：物理像素，贴在矩形上边（贴不下就放里面）。"""
         w = int(round(sel.width() * self.dpr))
         h = int(round(sel.height() * self.dpr))
         txt = f"{w} × {h}"
@@ -140,7 +171,7 @@ class Overlay(QtWidgets.QWidget):
     def _paint_hint(self, p: QtGui.QPainter):
         if not self.sel_rect().isEmpty() or self.session.active is not self:
             return
-        txt = "拖动框选要截取的区域 · Esc 取消"
+        txt = "点击选中窗口 · 拖动框选 · Esc 取消"
         f = ui_font(12)
         fm = QtGui.QFontMetrics(f)
         tw = fm.horizontalAdvance(txt) + 26
@@ -255,6 +286,7 @@ class Overlay(QtWidgets.QWidget):
             return
         # 新选区
         self.session.new_selection()
+        self.session.set_hover(None)
         self.sel = QtCore.QRectF(pos, pos)
         self._drag = ("new", pos)
         self.session.selection_changed()
@@ -264,6 +296,10 @@ class Overlay(QtWidgets.QWidget):
         pos = self._clamp(e.position())
         self.cursor = pos
         if not self._drag:
+            if self.sel_rect().isEmpty():
+                self.session.set_hover(capture.window_at(self.to_desk(pos).toPoint()))
+            elif self.session.hover is not None:
+                self.session.set_hover(None)
             hit = self._hit(pos)
             if hit != self.hover:
                 self.hover = hit
@@ -300,7 +336,21 @@ class Overlay(QtWidgets.QWidget):
             if self.draft is not None and annotate.is_big_enough(self.draft):
                 self.session.items.append(self.draft)
             self.draft = None
+        elif kind == "new":
+            sel = self.sel_rect()
+            if sel.isEmpty() or (sel.width() <= CLICK_PX and sel.height() <= CLICK_PX):
+                self._select_window(self._clamp(e.position()))
         self.setCursor(self._cursor_for(self._hit(self._clamp(e.position()))))
+        self.session.selection_changed()
+        self.update()
+
+    def _select_window(self, pos: QtCore.QPointF):
+        """点击 = 选中指针处的整个窗口（对齐微信/QQ）；在桌面上就选整屏。"""
+        hit = capture.window_at(self.to_desk(pos).toPoint())
+        if hit is not None:
+            self.sel = self.from_desk_rect(hit[1])
+        else:
+            self.sel = QtCore.QRectF(self.rect())
         self.session.selection_changed()
         self.update()
 
@@ -691,6 +741,7 @@ class SnipSession:
         self.vd, self.desk = capture.grab_desktop()
         self.items: list[dict] = []
         self.tool = "select"
+        self.hover: QtCore.QRect | None = None    # 指针处窗口，桌面物理坐标；None = 在桌面
         self.toolbar = Toolbar(self)
         self.overlays: list[Overlay] = []
         self.active: Overlay | None = None
@@ -708,8 +759,18 @@ class SnipSession:
             ov.show()
         self.active = next((o for o in self.overlays if o.scr is scr), self.overlays[0])
         self.active.activate()
+        self.set_hover(capture.window_at(capture.cursor_physical()))
 
     # -------------------------------------------------- 状态
+    def set_hover(self, hit: tuple[int, QtCore.QRect] | None):
+        """更新「指针处窗口」高亮（桌面物理坐标）；变化时广播所有屏各自画自己那段。"""
+        rect = hit[1] if hit else None
+        if rect == self.hover:
+            return
+        self.hover = rect
+        for ov in self.overlays:
+            ov.update()
+
     def focus(self, ov: Overlay):
         if ov is self.active:
             return
