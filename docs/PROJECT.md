@@ -125,7 +125,7 @@
 
 1. **定版本号**：判断主 / 次 / 修订（见上），改 `floatisle/__init__.py`。
 2. **写 CHANGELOG**：在 `CHANGELOG.md` 顶部插入新一节，日期用发布日。破坏性变更放最前面并标 **BREAKING**。
-3. **跑质量门**：`compileall` + 933 个单元测试（[第 7 节](#7-质量门)）。
+3. **跑质量门**：`compileall` + 1139 个单元测试（[第 7 节](#7-质量门)）。
 4. **真机跑一遍**：从源码树启动，确认展开 / 收起 / 各页面能开、设置页能写回、`F1` 截图能出。
 5. **同步文档**：README 里被改动的说法、本文的行号、`config.example.json` 的新键。
 6. **提交**：`git add -A && git commit -m "发版：浮屿 x.y.z"`。
@@ -268,8 +268,8 @@ app.py ──► ui/ ──► services/ ──► core/
 
 - `live/` 1 888：实时字幕流水线（WASAPI loopback → VAD 断句 → sherpa-onnx 识别 → 翻译）。识别模型不随包发布，按需下载，清单见 `floatisle/live/models.py`。
 - `learn/` 728：分词（fugashi + unidic-lite）、离线词典（SQLite）、单词本。
-- `snip/` 2 148：截图覆盖层、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
-- `tests/` 933 个用例，见[第 7 节](#7-质量门)。
+- `snip/` 2 148：截图覆盖层、点击选中指针所在窗口（`capture.window_at`）、7 种标注、贴图窗口、长截图（手动滚动 + 逐帧拼接）、快捷键录制；也负责「把剪贴板内容钉到屏幕上」。**懒加载**，不进启动路径。
+- `tests/` 1139 个用例，见[第 7 节](#7-质量门)。
 
 ---
 
@@ -323,7 +323,7 @@ cd D:\wisland-src
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" --buffer
 ```
 
-当前基线：**933 个用例全过**（约 47 秒），`compileall` 返回 0。
+当前基线：**1139 个用例全过**（约 3 分钟），`compileall` 返回 0。
 
 | 测试文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
@@ -341,6 +341,7 @@ cd D:\wisland-src
 | `test_mail_accounts.py` | 16 | 多邮箱迁移（不销毁授权码）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
 | `test_config.py` | 16 | 配置：坏根 / 损坏文件抢救（先救再覆写）、形状不符回落默认、int/float 互换、bool 不算数、未知键保留、`alerts` 整体替换不深合并、坏版本号不炸、blur 迁移只动旧默认、单邮箱迁列表不丢授权码、usage→agent 页键迁移、`agent.enabled` 只在旧默认时补 cursor |
 | `test_longshot.py` | 10 | 长截图拼接、工具栏与滚轮方向 |
+| `test_snip_window.py` | 17 | 截图「点击选中窗口」：`window_at` 假窗口表验证 Z 序 / 本进程 / cloaked / 最小化 / 穿透窗 / 桌面过滤与 DWM 边界回退 + 真机冒烟；offscreen Overlay 点击选窗 / 桌面选整屏 / 拖拽自由选区 / hover 跟踪与清除 |
 | `test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 | `test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村/山）、Photon 摊平与限流降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、缓存、`add_place` 判重、`relocate()` 覆写坐标 |
 | `test_absorb.py` | 29 | 可吞噬：拖入负载识别与分发（文本去 HTML/实体、MIME 判别本地文件 / 远程图片 / 网页 / 多文件） |
@@ -380,7 +381,7 @@ cd D:\wisland-src
 | `ui/island.py`、`ui/shape.py`、`ui/glass.py` | 展开 / 收起 / 拖到四条边 / 换屏 / 换主题，看有没有残影和跳变 |
 | `ui/pages/*` | 每个页面开一次，改一项设置再改回来，看有没有卡顿 |
 | `services/*` | 对应页面打开一次，看有没有报错弹窗 |
-| `snip/*` | `F1` → 每种标注画一笔 → `Ctrl+Z` → `Enter` 确认 → `Ctrl+T` 贴图 → 滚轮缩放 → 中键关闭；框住一个网页正文按 `Ctrl+L` 看滚动拼接、中途点「结束」看是否照样交付 |
+| `snip/*` | `F1` → 悬停看指针处窗口高亮（桌面上是整屏）、单击选中整个窗口 → 拖拽仍是自由框选 → 每种标注画一笔 → `Ctrl+Z` → `Enter` 确认 → `Ctrl+T` 贴图 → 滚轮缩放 → 中键关闭；框住一个网页正文按 `Ctrl+L` 看滚动拼接、中途点「结束」看是否照样交付 |
 | `app.py` 的菜单 / 热键 | 右键菜单每一项点一次；四个热键各按一次 |
 | 打包相关 | 走一遍[发版清单](#4-发版流程)的第 9 步 |
 

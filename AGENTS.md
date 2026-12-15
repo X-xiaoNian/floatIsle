@@ -245,7 +245,7 @@ D:\wisland-src\
 | 模块 | 入口 |
 | --- | --- |
 | `snip/service.py` | `SnipService`（`ctx.actions.snip` 懒加载它）、`empty_working_set()`；贴图列表、自动复制、清理 |
-| `snip/capture.py` | `grab_desktop`（虚拟桌面位图）、`foreground/restore_foreground/force_foreground` |
+| `snip/capture.py` | `grab_desktop`（虚拟桌面位图）、`window_at`（指针处窗口定位，「点击选中窗口」用）、`foreground/restore_foreground/force_foreground` |
 | `snip/overlay.py` | `Overlay`（全屏覆盖层）、`SnipSession`、`Toolbar`、`_Btn`；鼠标/键盘交互都在这里 |
 | `snip/annotate.py` | `make/grow/rect_of/draw_items`，箭头与马赛克 |
 | `snip/filing.py` | `save_png`、`unique_path`（文件名前缀「截图」） |
@@ -317,7 +317,7 @@ D:\wisland-src\
 | `ICON_W` / `GAP` / `LONG_PRESS_MS` | `ui/nav.py:21-23` | 34.0 / 16.0 / 380 | 导航图标宽 / 间距 / 长按拖动阈值 |
 | `DOWN` / `HALFTONE` | `ui/glass.py:18` / `:39` | 12 / 4 | 模糊降采样级别 / 半调采样步长 |
 | `CTRL_W` | `ui/pages/settings.py:109` | 240 | 设置页右侧控件统一宽度 |
-| `HANDLE` / `FONT_PX` | `snip/overlay.py:24` / `snip/annotate.py:19` | 8.0 / 15.0 | 截图手柄命中半径 / 标注字号 |
+| `HANDLE` / `CLICK_PX` / `FONT_PX` | `snip/overlay.py:27` / `snip/overlay.py:28` / `snip/annotate.py:19` | 8.0 / 3.0 / 15.0 | 截图手柄命中半径 / 拖出的选区小于它算「点击」→ 选中指针处窗口 / 标注字号 |
 | `COVER` / `ROW` / `MAX` | `ui/pages/home.py:109` / `ui/pages/info.py:29` / `ui/pages/tools.py:211` | 58 / 36 / 80 | 封面尺寸 / 列表行高 / 剪贴板单条预览上限 |
 | `_EVENT_RECURSION_MAX` / `_TASK_ACTIVE_MAX` | `core/plugin.py` | 8 / 16 | 插件事件分发嵌套深度上限（同名递归无条件拒绝）/ 单插件在册（排队+运行）任务上限，超限 submit 当场 RuntimeError |
 
@@ -339,7 +339,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**1118 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 49 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_mail_accounts` 16 / `test_config` 16 / `test_settings_page` 15 / `test_feishu_calendar` 15 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_desktop` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 58 秒。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
+当前基线：**1139 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 50 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_snip_window` 17 / `test_mail_accounts` 16 / `test_config` 16 / `test_feishu_calendar` 15 / `test_settings_page` 15 / `test_agent_watch` 14 / `test_desktop` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 3 分钟。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
 
 测试五条纪律：
 
@@ -373,6 +373,7 @@ cd D:\wisland-src
 | `tests/test_plugins.py` | 69 | 插件加载器全链（P1–P4）：`PluginContext` 门面与作用域日志、`ctx.config` 按 ID 隔离与原子写 / 损坏抢救、`on_start`/`on_stop` 顺序与幂等闸、`ctx.events` 四路登记事件 + 命名空间发布 + 深拷贝载荷 + 递归与嵌套上限、`ctx.tasks` 共享线程池 + 协作式取消 + 单插件在册上限 16 + 关闭后拒新任务 |
 | `tests/test_plugdeps.py` | 56 | P5 依赖声明与检查：PEP 440 子集版本比较（六运算符 / 通配 / 预发布 / 本地版本 / 认不出就不给虚假满足）、`Env` 规范化与别名、manifest 路径规则与字段校验、逐项状态与报告语义、`plan_load` 拓扑与环、静态与运行时依赖阻断的多层传播、三处口径一致、环境零改动 |
 | `tests/test_plugin_ui.py` | 46 | P6 外部插件体验：外部单文件 / 包目录显示、无 manifest 回退、破损 manifest 不拖垮列表、未启用不 import（`.flag` sentinel）、启用 vs 加载 vs 启动三态区分、重启提示、依赖 / 导入 / setup 失败诊断与阶段、重扫不执行代码、`skipped()` 逐条原因、八套色板下状态行对比度 ≥2.0、开关写配置无回归；关开关不卸载（已启动插件关掉开关后 `state` 仍是 `started`、文案变「当前仍在运行 · 重启后停用」，`stop_all()` 之后才回到「未启用」，重新打开回到真实运行状态，设置页开关实测重建列表）；「仍持有资源」按 `setup()` 是否完成判定（`on_start` 失败与 `loaded` / `started` 同档：页面保留、关开关说「重启后停用」；导入 / setup 失败关开关仍说「未启用」）；`ExamplePluginTests` 把 `examples/plugins/` 当生产代码钉住（真加载 / 钩子真跑 / `theme.G` 码位存在 / manifest 声明的发行名真装着） |
+| `tests/test_snip_window.py` | 17 | 截图「点击选中窗口」：`capture.window_at` 用假窗口表驱动（patch `capture._user32` / `capture._dwm`，同 test_edge_strip 手法）逐条验证 Z 序最前者胜、跳过本进程 / cloaked / 最小化隐藏 / 穿透窗、桌面（Progman/WorkerW）返回 None、DWM 边界优先且点落隐形边框不算、失败退 GetWindowRect、真机冒烟；offscreen 真 Overlay + QTest：点击 → sel=窗口矩形、桌面点击 → 整屏、拖拽 → 自由选区不受影响、无选区时 hover 跟踪 / 有选区即清、按下清 hover、`from_desk_rect` 往返；`set_hover` 去重与置空（骨架实例） |
 
 `tests/` 不是包（没有 `__init__.py`），文件直接 `from floatisle...` 绝对导入。
 
