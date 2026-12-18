@@ -8,8 +8,10 @@
 - `FeishuService._on_poll_error`：限流指数退避、成功复位、普通错误不进退避；
 - `_tick` 退避期间不发请求；`_set_state` 相同状态不重复发信号；
 - 水位：truncated 轮不推进 `_since`（下一轮续拉、不丢消息），完整轮才推进；
-  truncated 警告与其它错误共用 `_warn` 的 60 秒节流。
+  truncated 警告与其它错误共用 `_warn` 的 60 秒节流；
+- `_save_token`：.tmp 中转 + 原子换名，中间文件不留尸。
 """
+import json
 import os
 import tempfile
 import time
@@ -123,6 +125,12 @@ class ServiceBackoffTests(unittest.TestCase):
                 self.svc._on_poll({"items": [], "bodies": {}, "until": time.time(),
                                    "me": "", "truncated": True})
         self.assertEqual(warn.call_count, 1)        # 60 秒内重复触顶只记一条
+
+    def test_save_token_writes_atomically(self):
+        self.svc._save_token({"access_token": "at", "refresh_token": "rt"})
+        tf = feishu.TOKEN_FILE
+        self.assertEqual(json.loads(tf.read_text(encoding="utf-8"))["access_token"], "at")
+        self.assertFalse(tf.with_suffix(".tmp").exists())   # 中间文件不留尸
 
     def test_tick_skips_while_backing_off(self):
         self.svc._retry_at = time.monotonic() + 100

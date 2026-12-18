@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import secrets
 import threading
 import time
@@ -389,7 +390,10 @@ class FeishuService(QtCore.QObject):
     def _save_token(self, d: dict):
         try:
             TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-            TOKEN_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+            # .tmp 中转 + 原子换名，和 notify / clipboard 等落盘同一范式：断电不留半截文件
+            tmp = TOKEN_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, TOKEN_FILE)
         except OSError as e:
             crash.warn(f"飞书令牌保存失败：{e}")
 
