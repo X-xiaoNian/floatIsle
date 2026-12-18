@@ -79,7 +79,25 @@ class _Tee:
 
 
 os.makedirs(os.path.join(ROOT, "data"), exist_ok=True)
-_log = open(os.path.join(ROOT, "data", "floatisle.log"), "a", encoding="utf-8", buffering=1)
+_LOG_MAX_BYTES = 10 * 1024 * 1024   # 日志只追加会一直长；启动时超限就滚成 .old.log
+
+
+def _rotate_log(path):
+    """超过上限把 floatisle.log 挪成 .old.log，给本轮日志腾出干净的起点。"""
+    try:
+        if os.path.getsize(path) <= _LOG_MAX_BYTES:
+            return
+        old = os.path.splitext(path)[0] + ".old.log"
+        if os.path.exists(old):
+            os.remove(old)
+        os.rename(path, old)
+    except OSError:
+        pass    # 上个实例还握着句柄时改不动名字，本轮照常追加
+
+
+_log_path = os.path.join(ROOT, "data", "floatisle.log")
+_rotate_log(_log_path)
+_log = open(_log_path, "a", encoding="utf-8", buffering=1)
 sys.stdout = _Tee(sys.stdout, _log)
 sys.stderr = _Tee(sys.stderr, _log)
 
