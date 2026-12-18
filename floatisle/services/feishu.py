@@ -16,7 +16,11 @@
 user_access_token（2 小时）+ refresh_token（30 天、一次性）。授权一次之后靠
 refresh 续期，令牌存 data/feishu_token.json。授权满 365 天需重新授权。
 
-配额：search 100 次/分钟（20 秒一次 = 3 次），im/v1/messages/:id 1000 次/分钟。
+配额：search 100 次/分钟；单轮翻页数按检查间隔动态封顶，另有 80 次/分钟的
+滚动窗口硬闸（进程内自限），im/v1/messages/:id 1000 次/分钟。
+
+水位：一轮没翻完（truncated）时 _since 停在原处，下一轮同窗口续拉——
+推到「现在」会把没取到的那几页消息永远留在窗外；重复靠 message_id 去重。
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -62,10 +67,42 @@ SEEN_MAX = 600          # 去重窗口：记住最近多少条 message_id
 PAGE_MAX = 10           # 单次最多翻几页搜索结果（30 条/页）
 WINDOW_MAX_S = 7200     # 单次最多回看多久；机器睡了一夜醒来也不会一次拉几百条
 BODY_MAX = 400          # 与 NotifyService._emit 的截断保持一致
+
+# search 接口配额 100 次/分钟（见模块 docstring）。翻页数必须跟检查间隔联动：
+# 5 秒一轮 × 10 页 = 120 次/分钟会超限（实测遇到 9499），按预算动态封顶。
+SEARCH_QUOTA_PER_MIN = 100
+QUOTA_HEADROOM = 0.8    # 留 20% 余量给可能共用同一应用的其它请求
+SEARCH_LIMIT_PER_MIN = int(SEARCH_QUOTA_PER_MIN * QUOTA_HEADROOM)   # 80 次/分钟硬闸
+API_MIN_GAP_S = 0.25    # 同一应用连续请求的最小间隔（4 次/秒），压住突发尖峰
+BACKOFF_START_S = 180.0  # 真被限流后的首次退避（实测冷却约 2 分钟）
+BACKOFF_MAX_S = 1800.0   # 退避上限（30 分钟）
+
 STATE_OK = "ok"
 STATE_OFF = "off"
 STATE_NEED_AUTH = "need_auth"
 STATE_ERROR = "error"
+STATE_WAIT = "wait"     # 限流退避中：不弹气泡，状态行说明还要等多久
+
+
+def _pages_for_interval(interval_s) -> int:
+    """一轮最多翻几页，把 search 调用压在配额内（留 headroom）。
+
+    间隔越短，单轮允许的页数越少：5 s → 6 页（72 次/分钟），20 s 及以上 → 10 页
+    （满 PAGE_MAX，最多 30 次/分钟）。下限 1 页，避免间隔极小时算出 0 却永远不查。
+    """
+    try:
+        interval = float(interval_s)
+    except (TypeError, ValueError):
+        interval = float(POLL_DEFAULT_S)
+    budget = int(SEARCH_QUOTA_PER_MIN * QUOTA_HEADROOM * max(interval, 1.0) / 60.0)
+    return max(1, min(PAGE_MAX, budget))
+
+
+def _is_rate_limited(exc: Exception) -> bool:
+    """飞书限流：9499 / 99991400 / "too many request" / 频率限制。"""
+    text = str(exc).lower()
+    return ("9499" in text or "99991400" in text
+            or "too many request" in text or "频率" in text)
 
 
 def _text_of(msg_type: str, raw: str) -> str:
@@ -230,14 +267,53 @@ class FeishuService(QtCore.QObject):
         self._server: http.server.HTTPServer | None = None
         self._client: httpx.Client | None = None
         self._http_lock = threading.Lock()
+        self._backoff_s = 0.0                   # 限流退避：0 = 正常
+        self._retry_at = 0.0                    # monotonic；退避期间 _tick 直接跳过
+        self._last_warn_at = -1e9               # 同类错误日志节流（60s 一条）
+        self._search_times: deque[float] = deque()   # 滚动 60s 内已发出的 search 时间戳
+        self._next_call_at = 0.0                # 下一次允许请求的 monotonic 时刻（突发限速）
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(POLL_DEFAULT_S * 1000)
         self._timer.timeout.connect(self._tick)
         self._load_token()
 
     # ---------------------------------------------------------------- 生命周期
+    def _interval_s(self) -> float:
+        """当前检查间隔（秒），下限 5；设置页改完会走 rearm 重排定时器。"""
+        try:
+            return max(5.0, float(cfg.get("feishu.interval_s") or POLL_DEFAULT_S))
+        except (TypeError, ValueError):
+            return float(POLL_DEFAULT_S)
+
+    def _take_search_slot(self, now: float) -> bool:
+        """滚动 60 秒硬闸：本进程最多发 SEARCH_LIMIT_PER_MIN 次 search。
+
+        翻页预算按间隔算已经够用，这层兜住「短间隔 + 消息特别多」的尖峰：
+        配额用满就停止本轮翻页（记 truncated），绝不越过飞书限额。
+        """
+        while self._search_times and now - self._search_times[0] >= 60.0:
+            self._search_times.popleft()
+        if len(self._search_times) >= SEARCH_LIMIT_PER_MIN:
+            return False
+        self._search_times.append(now)
+        return True
+
+    def _pace(self):
+        """所有请求之间至少留 API_MIN_GAP_S，避免一串翻页/取正文被网关当成突发。
+
+        在后台线程里 sleep，不影响界面；单轮最多几十个请求，额外延迟可接受。
+        """
+        now = time.monotonic()
+        wait = self._next_call_at - now
+        if wait > 0:
+            time.sleep(wait)
+            now += wait
+        self._next_call_at = now + API_MIN_GAP_S
+
     def start(self):
         self._running = True
+        self._backoff_s = 0.0
+        self._retry_at = 0.0
         if not cfg.get("feishu.enabled"):
             self._set_state(STATE_OFF, "未启用")
             return
@@ -247,7 +323,7 @@ class FeishuService(QtCore.QObject):
         if not self._token and not self._refresh:
             self._set_state(STATE_NEED_AUTH, "还没授权，去设置页点「去授权」")
             return
-        self._timer.setInterval(max(5, int(cfg.get("feishu.interval_s") or POLL_DEFAULT_S)) * 1000)
+        self._timer.setInterval(int(self._interval_s() * 1000))
         self._since = time.time() - 30        # 首次只回看半分钟，不把历史全弹一遍
         self._timer.start()
         self._set_state(STATE_OK, "已连接")
@@ -448,6 +524,8 @@ class FeishuService(QtCore.QObject):
             self._timer.stop()
             self._set_state(STATE_OFF, "未启用")
             return
+        if time.monotonic() < self._retry_at:
+            return                      # 限流退避中：定时器空转，别再发请求
         self._busy = True
         run_bg(self._poll, on_done=self._on_poll, on_error=self._on_poll_error)
 
@@ -464,11 +542,16 @@ class FeishuService(QtCore.QObject):
         pages = 0
         truncated = False
         c = self._http()
-        while pages < PAGE_MAX:
+        max_pages = _pages_for_interval(self._interval_s())
+        while pages < max_pages:
+            if not self._take_search_slot(time.monotonic()):
+                truncated = True       # 分钟配额用满：本轮到此为止，下一轮再续
+                break
             pages += 1
             params = {"page_size": 30}
             if page_token:
                 params["page_token"] = page_token
+            self._pace()
             r = c.post(
                 f"{API}/im/v1/messages/search",
                 params=params,
@@ -496,6 +579,7 @@ class FeishuService(QtCore.QObject):
             if not mid:
                 continue
             try:
+                self._pace()
                 rb = c.get(f"{API}/im/v1/messages/{urllib.parse.quote(mid, safe='')}",
                            headers=h, params={"user_id_type": "open_id"}, timeout=25.0)
                 db = rb.json()
@@ -509,13 +593,16 @@ class FeishuService(QtCore.QObject):
                 continue
 
         me = ""
-        try:
-            r = self._http().get(f"{API}/authen/v1/user_info", headers=h, timeout=10.0)
-            d = r.json()
-            if d.get("code") == 0:
-                me = str((d.get("data") or {}).get("open_id") or "")
-        except Exception:  # noqa: BLE001
-            pass
+        if not self._open_id:
+            # open_id 不会变：拿到一次就缓存，别每轮都占一次请求配额
+            try:
+                self._pace()
+                r = self._http().get(f"{API}/authen/v1/user_info", headers=h, timeout=10.0)
+                d = r.json()
+                if d.get("code") == 0:
+                    me = str((d.get("data") or {}).get("open_id") or "")
+            except Exception:  # noqa: BLE001
+                pass
 
         return {"items": fresh, "bodies": bodies, "until": now, "me": me,
                 "truncated": truncated}
@@ -535,11 +622,17 @@ class FeishuService(QtCore.QObject):
         self._busy = False
         if not self._running:
             return
+        # 成功一轮 = 限流已过去，退避复位
+        self._backoff_s = 0.0
+        self._retry_at = 0.0
         if res.get("me"):
             self._open_id = str(res["me"])
         if res.get("truncated"):
-            crash.warn("飞书：一轮内的消息超过翻页上限，可能有遗漏；把检查间隔调小一些")
-        self._since = float(res.get("until") or time.time()) - 5   # 留 5 秒重叠，靠 message_id 去重
+            self._warn("飞书：本轮达到翻页/分钟配额上限，下轮从未取到处续拉；间隔调大可少触发")
+            # 水位停在原处：没翻完就把 _since 推到 now，没取到的那几页消息会落在
+            # 窗口外永远丢掉。保持不动，下一轮同窗口续拉，message_id 去重兜住重复。
+        else:
+            self._since = float(res.get("until") or time.time()) - 5   # 留 5 秒重叠，靠 message_id 去重
         items = res.get("items") or []
         bodies = res.get("bodies") or {}
         skip_self = bool(cfg.get("feishu.skip_self", True))
@@ -595,12 +688,34 @@ class FeishuService(QtCore.QObject):
             self._token = ""
             self._set_state(STATE_NEED_AUTH, f"{e}，去设置页重新授权")
             return
-        crash.warn(f"飞书轮询失败：{e}")
+        if _is_rate_limited(e):
+            # 指数退避：180 → 360 → … 上限 1800 秒（30 分钟）；成功一轮即复位。
+            # 退避期间 _tick 空转，不再打接口，也不会每轮弹一条错误气泡。
+            prev = self._backoff_s
+            self._backoff_s = (BACKOFF_START_S if prev <= 0
+                               else min(prev * 2, BACKOFF_MAX_S))
+            self._retry_at = time.monotonic() + self._backoff_s
+            self._set_state(STATE_WAIT, f"飞书限流，{int(self._backoff_s)} 秒后重试")
+            self._warn(f"飞书轮询被限流（9499）：退避 {int(self._backoff_s)} 秒")
+            return
+        self._backoff_s = 0.0
+        self._retry_at = 0.0
+        self._warn(f"飞书轮询失败：{e}")
         self._set_state(STATE_ERROR, str(e)[:120])
         # 出错了别把水位推走，下一轮从同一位置重试
 
+    def _warn(self, text: str):
+        """同类错误日志节流：60 秒最多一条，避免短间隔轮询把崩溃日志刷爆。"""
+        now = time.monotonic()
+        if now - self._last_warn_at < 60.0:
+            return
+        self._last_warn_at = now
+        crash.warn(text)
+
     # ---------------------------------------------------------------- 状态
     def _set_state(self, state: str, note: str):
+        if state == self.state and note == self.note:
+            return          # 同一状态不重复发，界面气泡不会每轮重弹
         self.state = state
         self.note = note
         self.state_changed.emit(state, note)
@@ -612,6 +727,8 @@ class FeishuService(QtCore.QObject):
         """设置页用的一句人话。"""
         if not cfg.get("feishu.enabled"):
             return "未启用"
+        if self.state in (STATE_ERROR, STATE_WAIT) and self.note:
+            return self.note
         if not self._token:
             return "需要授权"
-        return f"已连接 · 每 {cfg.get('feishu.interval_s')} 秒检查一次"
+        return f"已连接 · 每 {int(self._interval_s())} 秒检查一次"
