@@ -399,6 +399,7 @@ class Island(QtWidgets.QWidget):
         self._fs_hidden = False
         self._prev_fg = None
         self._registered_hotkeys: dict[int, str] = {}
+        self._hotkey_failures: dict[str, str] = {}    # name → 用户填的组合键串；给菜单 / 气泡报没用上
         self._rhook = _RightClickHook(self)
         self._mask_rect = None
         self._floor_t: dict = {}
@@ -2098,15 +2099,32 @@ class Island(QtWidgets.QWidget):
         for hid in list(self._registered_hotkeys):
             user32.UnregisterHotKey(hwnd, hid)
         self._registered_hotkeys.clear()
+        self._hotkey_failures.clear()
         for i, (name, spec) in enumerate((cfg.get("hotkeys") or {}).items()):
             hk = parse_hotkey(spec)
             if not hk:
+                # 留空 = 主动不注册，不算失败；填了但解析不动才是「莫名其妙失效」
+                if str(spec or "").strip():
+                    self._hotkey_failures[name] = str(spec)
+                    print(f"热键解析失败（写法不对）：{name} = {spec}")
                 continue
             hid = 0xB000 + i
             if user32.RegisterHotKey(hwnd, hid, hk[0], hk[1]):
                 self._registered_hotkeys[hid] = name
             else:
+                self._hotkey_failures[name] = str(spec)
                 print(f"热键注册失败（可能被占用）：{name} = {spec}")
+
+    def hotkey_failures(self) -> dict[str, str]:
+        """这一轮注册没成功的热键：name → 用户填的组合键串。空 dict = 全部注册上了。"""
+        return dict(self._hotkey_failures)
+
+    def hotkey_fail_note(self) -> str:
+        """一句话人话版：给托盘菜单禁用行和启动气泡用，全部注册上时返回空串。"""
+        if not self._hotkey_failures:
+            return ""
+        specs = "、".join(self._hotkey_failures.values())
+        return f"热键 {specs} 没注册上，可能被其它程序占用"
 
     def nativeEvent(self, etype, message):
         try:

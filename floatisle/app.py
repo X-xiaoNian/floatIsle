@@ -724,6 +724,12 @@ def main():
         spec = cfg.get("hotkeys.snip") or "未设置"
         menu.addAction(f"截图    {spec}").triggered.connect(ctx.actions.snip)
         menu.addAction("设置截图快捷键…").triggered.connect(ctx.actions.snip_hotkey)
+        note = island.hotkey_fail_note()
+        if note:
+            # 菜单每次弹出重建，读的是实时注册结果；禁用行只报状态不响应点击
+            menu.addSeparator()
+            failed = menu.addAction(note)
+            failed.setEnabled(False)
         menu.addSeparator()
         menu.addAction("编辑配置 config.json").triggered.connect(lambda: os.startfile(str(CONFIG_PATH)))  # noqa: S606
         menu.addAction("重新加载配置").triggered.connect(reload_cfg)
@@ -939,6 +945,14 @@ def main():
 
     # ---------------- 启动 ----------------
     island.show()
+
+    def warn_hotkey_failures():
+        """热键被占时只在日志里 print，pythonw 下用户完全看不见；启动几秒后用气泡报一次。"""
+        note = island.hotkey_fail_note()
+        if note:
+            island.activity({"glyph": G.BELL, "title": note}, 6.0)
+
+    QtCore.QTimer.singleShot(4000, warn_hotkey_failures)
     for s in (ctx.media, ctx.audio, ctx.brightness, ctx.radio, ctx.windows, ctx.notify,
               ctx.weather, ctx.clash, ctx.translate, ctx.clipboard, ctx.mailcheck, ctx.feishu,
               ctx.feishu_calendar, ctx.learn):

@@ -1656,7 +1656,9 @@ class SettingsPage(Page):
         def rehotkey(_=None):
             if self.island is not None:
                 self.island.register_hotkeys()
-                self._applied("热键已重新注册")
+                note = self.island.hotkey_fail_note()
+                self._applied("热键已重新注册" if not note
+                              else f"热键已重新注册；{note}")
 
         hk = self._card(
             "sys",

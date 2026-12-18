@@ -293,3 +293,35 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(island.position_preset, "free")
         island.set_position_preset(None)
         self.assertEqual(island.position_preset, "free")
+
+    def test_hotkey_failures_tracked(self):
+        cfg.set("hotkeys", {"toggle": "Ctrl+Alt+I", "translate": "Ctrl+Alt+J",
+                            "clipboard": "", "snip": "foo+bar"})
+        island = self.make_island()
+        u32 = Mock()
+        # 只让 toggle（0xB000）被占用；translate（0xB001）正常注册上
+        u32.RegisterHotKey.side_effect = lambda hwnd, hid, mods, vk: hid != 0xB000
+        with patch("floatisle.ui.island.user32", u32):
+            island.register_hotkeys()
+        # toggle 被占用记失败；snip 填了但解析不动也记失败；clipboard 留空是主动关闭，不算失败
+        self.assertEqual(island.hotkey_failures(),
+                         {"toggle": "Ctrl+Alt+I", "snip": "foo+bar"})
+        note = island.hotkey_fail_note()
+        self.assertIn("Ctrl+Alt+I", note)
+        self.assertIn("foo+bar", note)
+        self.assertIn("被其它程序占用", note)
+
+    def test_hotkey_failures_clear_on_reregister(self):
+        cfg.set("hotkeys", {"toggle": "Ctrl+Alt+I"})
+        island = self.make_island()
+        u32 = Mock()
+        u32.RegisterHotKey.return_value = 0
+        with patch("floatisle.ui.island.user32", u32):
+            island.register_hotkeys()
+        self.assertEqual(island.hotkey_failures(), {"toggle": "Ctrl+Alt+I"})
+        u32.RegisterHotKey.return_value = 1            # 占用者退出后再注册
+        with patch("floatisle.ui.island.user32", u32):
+            island.register_hotkeys()
+        self.assertEqual(island.hotkey_failures(), {})
+        self.assertEqual(island.hotkey_fail_note(), "")
+        self.assertEqual(list(island._registered_hotkeys.values()), ["toggle"])
