@@ -83,7 +83,7 @@ app.py ──► ui/ ──► learn/ ──► live/ ──► services/ ──
 D:\wisland-src\
 ├─ run.pyw               入口（--guard 守护、无控制台重启、_Tee 日志）
 ├─ floatisle\            全部源代码（见上表）
-├─ tests\                37 个 unittest 文件（1073 基线用例，含 test_claude_panel 插件测试）
+├─ tests\                40 个 unittest 文件（1162 基线用例，含 test_claude_panel 插件测试）
 ├─ scripts\              download_models.py（拉 ASR 模型 / 词典）
 ├─ packaging\            build_installer.py + windows.iss + windows-x64-constraints.txt
 ├─ docs\                 PROJECT.md / packaging.md / snip.md / 插件\ + 截图
@@ -339,7 +339,7 @@ cd D:\wisland-src
 
 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
 
-当前基线：**1139 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 50 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_life_leads` 18 / `test_agent_model` 18 / `test_snip_window` 17 / `test_mail_accounts` 16 / `test_config` 16 / `test_feishu_calendar` 15 / `test_settings_page` 15 / `test_agent_watch` 14 / `test_desktop` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 3 分钟。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
+当前基线：**1162 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 50 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_feishu_service` 21 / `test_life_leads` 18 / `test_agent_model` 18 / `test_snip_window` 17 / `test_mail_accounts` 16 / `test_config` 16 / `test_desktop` 16 / `test_feishu_calendar` 15 / `test_settings_page` 15 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 2–3 分钟。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
 
 测试五条纪律：
 
@@ -358,6 +358,7 @@ cd D:\wisland-src
 | 文件 | 用例 | 覆盖 |
 | --- | ---: | --- |
 | `tests/test_youdao.py` | 23 | 有道签名 / 分段 / NMT / LLM / provider 切换 / `TranslateService` 调度（全仓最厚的测试，改翻译先读它） |
+| `tests/test_feishu_service.py` | 21 | 飞书 9499 限流治理：翻页预算 × 间隔不超配额、限流签名识别、指数退避与复位、退避期 `_tick` 空转、滚动分钟闸、`_pace` 最小间隔、truncated 轮水位不推进（下轮续拉）与警告节流、`_save_token` 原子写 |
 | `tests/test_mail_accounts.py` | 16 | 多邮箱迁移（**不许销毁授权码**）、`_accounts()` 逐账户生效、单账户炸掉不牵连别人 |
 | `tests/test_mail_dedupe.py` | 12 | 邮件标题 / mailid 提取、同题不同信各自提醒、QQ toast 与 IMAP 跨来源合并 |
 | `tests/test_longshot.py` | 10 | 长截图拼接、工具栏按钮与滚轮方向 |
@@ -365,7 +366,7 @@ cd D:\wisland-src
 | `tests/test_clip_pin.py` | 8 | 剪贴板文本→卡片图、`pin_clip` 落点、工具条浅色底与深色图标 |
 | `tests/test_usage.py` | 6 | 用量统计 + SSE 流式 token 累加 |
 | `tests/test_lyrics.py` | 4 | `parse_lrc` 与 `Lyrics.at()` 的时间轴 |
-| `tests/test_desktop.py` | 4 | `Island` 的导航栏过滤（`hidden_pages`）、页面切换、`last_tab` 回填 |
+| `tests/test_desktop.py` | 16 | `Island` 的导航栏过滤（`hidden_pages`）、页面切换、`last_tab` 回填、页面顺序与导航拖动、切页过渡三档、双屏拖动还原、展开态误拖回归；热键注册失败记录（patch `island.user32` 按 hid 定向占用，留空不算失败、解析不动算失败、重注册复位） |
 | `tests/test_codex_process.py` | 2 | `services/usage.py` 里解析 codex 进程命令行 |
 | `tests/test_edge_strip.py` | 1 | 四条边的细边命中区（3~4 px）、悬停展开 / 移开收起、`set_edge_strip` 切回收起尺寸 |
 | `tests/test_weather_geo.py` | 44 | 地理编码排序（行政中心压过村 / 山）、Photon 摊平与 503 降级、候选标签与上级行政区、`search_candidates` 过期结果丢弃、查询缓存、页面候选面板回归、候选面板底色跟随主题（四套色板实测像素）、`add_place` 判重、`relocate()` 覆写坐标 |
