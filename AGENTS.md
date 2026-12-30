@@ -328,18 +328,35 @@ D:\wisland-src\
 
 ---
 
-## 3. 质量门（每次改完都跑）
+## 3. 质量门（分层跑，日常秒检、大改全量）
+
+全量 1162 例（40 文件，其中 33 个涉及 Qt）串行跑需要 2–3 分钟，**日常改代码不要每次都跑全量**，按两档走：
+
+**第一档：日常快检（每次改完都跑，通常几秒）**
 
 ```powershell
 cd D:\wisland-src
-& .\.venv\Scripts\python.exe -m compileall -q floatisle       # 必须返回 0
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" --buffer
-"exit: $LASTEXITCODE"                                          # 必须是 0
+# 自动按 git 改动选受影响的测试文件（内置 compileall + --buffer + offscreen）
+& .\.venv\Scripts\python.exe scripts\run_tests.py
+# 或按关键字指定模块（如 feishu / weather / snip）
+& .\.venv\Scripts\python.exe scripts\run_tests.py feishu
 ```
 
-`--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）。
+**第二档：全量回归（改公共底座 / 大重构 / 发版前跑）**
 
-当前基线：**1162 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 50 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_feishu_service` 21 / `test_life_leads` 18 / `test_agent_model` 18 / `test_snip_window` 17 / `test_mail_accounts` 16 / `test_config` 16 / `test_desktop` 16 / `test_feishu_calendar` 15 / `test_settings_page` 15 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 2–3 分钟。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
+改动涉及 `core/`（尤其 `config.py`）、`ui/island.py`、`ui/theme.py`、`ui/widgets.py`、`ui/pages/base.py`、`app.py`，或准备合入主线 / 打包发版时，跑一次全量：
+
+```powershell
+cd D:\wisland-src
+& .\.venv\Scripts\python.exe scripts\run_tests.py --all
+# 需要排查慢用例时加 --profile；也可继续用原始 unittest 命令：
+# & .\.venv\Scripts\python.exe -m compileall -q floatisle
+# & .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" --buffer
+```
+
+用原始 `unittest` 时 `--buffer` 不能省：unittest 往 stderr 打的进度点会被 PowerShell 当成 `NativeCommandError`，不加它看到的失败是假的（详见 8.2）；`scripts/run_tests.py` 已默认走 stdout + buffer。
+
+当前全量基线：**1162 个用例全过**（`test_claude_panel` 132 / `test_life_host` 109 / `test_agent_providers` 96 / `test_agent_page` 77 / `test_plugins` 71 / `test_plugdeps` 56 / `test_custom_theme` 50 / `test_plugin_ui` 46 / `test_life_kernel` 44 / `test_weather_geo` 44 / `test_skits` 29 / `test_absorb` 29 / `test_petface` 28 / `test_agent_service` 27 / `test_life_model` 24 / `test_youdao` 23 / `test_feishu_service` 21 / `test_life_leads` 18 / `test_agent_model` 18 / `test_snip_window` 17 / `test_mail_accounts` 16 / `test_config` 16 / `test_desktop` 16 / `test_feishu_calendar` 15 / `test_settings_page` 15 / `test_agent_watch` 14 / `test_mail_dedupe` 12 / `test_living` 12 / `test_favicon` 12 / `test_resilience` 11 / `test_rest` 10 / `test_longshot` 10 / `test_pages_extra` 8 / `test_msg_row_click` 8 / `test_clip_pin` 8 / `test_island_schedule` 7 / `test_usage` 6 / `test_lyrics` 4 / `test_codex_process` 2 / `test_edge_strip` 1），约 2–3 分钟。`test_agent_page` / `test_claude_panel` 在 CI 无插件目录时整类 skip（插件在仓库里，正常 checkout 都会跑）。
 
 测试五条纪律：
 
