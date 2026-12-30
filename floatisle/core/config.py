@@ -51,6 +51,7 @@ DEFAULTS: dict = {
             "morph": True,          # 形态记忆：按前台应用变形（细长 / 鼓起 / 细边）
             "visual": True,         # 活的视觉：专辑主色染色、脉搏、全屏透明
             "absorb": True,         # 可吞噬：剪贴板吸入与拖出
+            "browser_strip": True,  # 顶边贴边且前台是浏览器时自动压成 4px 细边，避免挡住页签
             "debug": False,         # 收起态角落显示当前模式与前台分类
             "rest": {               # 休息教练（docs/rest-coach/README.md）
                 "enabled": True,    # 连续工作过久时用气泡 + 小形象表情提醒休息

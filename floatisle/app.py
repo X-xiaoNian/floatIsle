@@ -518,18 +518,29 @@ def main():
             sub = n.get("body") or n.get("sender") or "新消息"
         compact.pet.react("surprise")
         P["home"].pet.face.react("surprise")
-        # 活岛阶段 A：新消息保持当前内容、短暂鼓起 1.15x 后回弹（不改颜色）
+        # 活岛阶段 A：新消息鼓起回弹 + 来源色光波双拍脉冲（细边态临时探出展示气泡）
+        msg_col = KIND_COLORS.get(kind, KIND_COLORS["other"])
         if island.living is not None:
             island.living.bump()
-        island.activity({"glyph": glyph, "color": KIND_COLORS.get(kind, KIND_COLORS["other"]),
-                         "title": n.get("name", kind), "sub": sub}, 4.0,
+        island.pulse_message(msg_col)
+        island.activity({"glyph": glyph, "color": msg_col,
+                         "title": n.get("name", kind), "sub": sub,
+                         "peek_strip": True}, 4.5,
                         leads=island.leads_available())   # Life Leads：生命先反应再拉出消息
         if P["msg"].active:
             P["msg"].refresh()
 
     def on_counts(c):
         compact.badges = dict(c)
-        island.nav.set_badge("msg", sum(c.values()))
+        total = sum(c.values())
+        island.nav.set_badge("msg", total)
+        if total <= 0:
+            island.set_unread_color(None)
+        elif island._unread_col is None:
+            for k in ("feishu", "mail", "wechat", "qq", "other"):
+                if c.get(k):
+                    island.set_unread_color(KIND_COLORS.get(k, KIND_COLORS["other"]))
+                    break
         if P["msg"].active:
             P["msg"].refresh()
         island._kick()

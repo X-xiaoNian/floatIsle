@@ -390,6 +390,9 @@ class Island(QtWidgets.QWidget):
         self._t0 = time.perf_counter()
         self._last = self._t0
         self._last_cap = 0.0
+        self._msg_pulse_t0 = 0.0
+        self._msg_pulse_col: QtGui.QColor | None = None
+        self._unread_col: QtGui.QColor | None = None
         self._win_origin = QtCore.QPoint(0, 0)
         self.path = QtGui.QPainterPath()
         self.body = QtCore.QRectF()
@@ -523,10 +526,13 @@ class Island(QtWidgets.QWidget):
         return EXP_W, PAD - 2 + NAV_H + 8 + pg.preferred_height() + PAD
 
     def _strip_wanted(self) -> bool:
-        """是否想压成细边：用户开了「收起时留细边」，或活岛判定前台是全屏视频/会议。"""
+        """是否想压成细边：用户开了「收起时留细边」，或活岛判定全屏 / 顶边浏览器避让。
+        新消息到达期间临时探出展示气泡，结束后自动缩回细边。"""
+        if self.compact.wants_peek_from_strip():
+            return False
         if self.edge_strip:
             return True
-        return self.living is not None and self.living.wants_strip()
+        return self.living is not None and self.living.wants_strip(self.edge)
 
     def target_size(self) -> tuple[float, float]:
         if self.expanded:
@@ -739,10 +745,55 @@ class Island(QtWidgets.QWidget):
         self.compact.show_activity(act, duration, leads=leads)
         self._kick()
 
+    def pulse_message(self, color: QtGui.QColor | str | None):
+        """新消息到达：触发来源色双拍光波脉冲并记住最新未读来源色。"""
+        if color is None:
+            return
+        c = QtGui.QColor(color)
+        if not c.isValid():
+            return
+        self._msg_pulse_col = c
+        self._unread_col = QtGui.QColor(c)
+        self._msg_pulse_t0 = time.monotonic()
+        self._kick()
+
+    def set_unread_color(self, color: QtGui.QColor | str | None):
+        """同步未读常驻光带颜色（未读归零传 None 恢复主题色）。"""
+        if color is None:
+            if self._unread_col is not None:
+                self._unread_col = None
+                self._kick()
+            return
+        c = QtGui.QColor(color)
+        if c.isValid() and self._unread_col != c:
+            self._unread_col = c
+            self._kick()
+
+    def _msg_pulse_strength(self) -> float:
+        """到达脉冲强度 0..1：1.8s 内两拍亮脉冲，减少动效时为平缓单段。"""
+        if self._msg_pulse_col is None or self._msg_pulse_t0 <= 0.0:
+            return 0.0
+        dt = time.monotonic() - self._msg_pulse_t0
+        if dt < 0.0 or dt >= 1.8:
+            return 0.0
+        u = dt / 1.8
+        if bool(cfg.get("island.living.life.reduce_motion")):
+            return clamp(1.0 - u, 0.0, 1.0) * 0.75
+        beat = abs(math.sin(u * math.pi * 2.0))
+        env = (1.0 - u) ** 0.75
+        return clamp((0.25 + 0.75 * beat) * env, 0.0, 1.0)
+
+    def _msg_pulse_active(self) -> bool:
+        return self._msg_pulse_strength() > 0.005
+
+    def _unread_glow_active(self) -> bool:
+        return (self._unread_col is not None
+                and any(v > 0 for v in self.compact.badges.values()))
+
     def leads_available(self) -> bool:
         """Life Leads 是否可用（app.on_notified 决定消息要不要走察觉期）：
-        收起态、可见、没在拖动，生命感开着且未开减少动效。其余场景一律直显。"""
-        if self.expanded or self.edge_strip or self.mode == "drag" or not self.isVisible():
+        收起态、可见、非细边、没在拖动，生命感开着且未开减少动效。其余场景一律直显。"""
+        if self.expanded or self._strip_wanted() or self.mode == "drag" or not self.isVisible():
             return False
         life = cfg.get("island.living.life") or {}
         return bool(life.get("enabled")) and not bool(life.get("reduce_motion"))
@@ -887,12 +938,14 @@ class Island(QtWidgets.QWidget):
                 return True
         if self.living is not None and self.living.moving():
             return True
-        if not self.expanded and not self._fs_hidden and not self._strip_wanted():
-            return True                  # 收起态：常态动画（圆角呼吸 + 底边光带）持续运行
+        if self._msg_pulse_active():
+            return True
+        if not self.expanded and not self._fs_hidden and (not self._strip_wanted() or self._unread_glow_active()):
+            return True                  # 收起态：常态动画（圆角呼吸 + 底边光带）或细边未读呼吸
         return False
 
     def _ambient_only(self) -> bool:
-        """纯常态动画：收起 + 时钟视图 + 全部弹簧静止 + 活岛安静 + 无气泡/字幕/结果。
+        """纯常态动画：收起 + 时钟视图 + 全部弹簧静止 + 活岛安静 + 无气泡/字幕/结果/到达脉冲。
 
         此刻画面里只剩圆角呼吸（0.27Hz）/ 底边光带呼吸（0.19Hz）/ Agent 脉搏（0.54Hz）/
         时钟进位（1/分钟）这类慢效果，重绘不必跟满 38Hz（§6.3-①）。音乐/形象视图、
@@ -900,6 +953,7 @@ class Island(QtWidgets.QWidget):
         变了，不是岛自己在动），同样按常态档节流。"""
         return (self.mode == "anchored" and not self.expanded and not self.drips
                 and (self.living is None or not self.living.moving())
+                and not self._msg_pulse_active()
                 and not self.compact.busy()
                 and all(s.rest for s in (self.sw, self.sh, self.fx, self.fy, self.along,
                                          self.gap, self.neck_s, self.content_a,
@@ -908,12 +962,13 @@ class Island(QtWidgets.QWidget):
     def _frame_due(self) -> bool:
         """本 tick 要不要真的重绘（脏标记跳帧）。准绳：动画请求非零就照画——
 
-        硬动画（吸附外的拖/吸、任一弹簧、水滴、活岛形变、气泡/字幕/结果）全部照画
+        硬动画（吸附外的拖/吸、任一弹簧、水滴、活岛形变、到达脉冲、气泡/字幕/结果）全部照画
         不误；真正静下来后（含玻璃交叉淡化——那是身后画面变了，不是岛自己在动）
         按 AMBIENT_MS 节流，窗口一过必画一帧（心跳兜底，任何漏标的变化最多迟
         AMBIENT_MS 现身）。跳的是 update() 请求，tick 本身照跑。"""
         if (self.mode != "anchored" or self.drips
                 or (self.living is not None and self.living.moving())
+                or self._msg_pulse_active()
                 or self.compact.busy()):
             self._last_paint = time.perf_counter()
             return True
@@ -1394,7 +1449,14 @@ class Island(QtWidgets.QWidget):
             p.setOpacity(clamp(self.living.alpha_mul(), 0.0, 1.0))
         if self._strip_wanted() and not self.expanded and self.mode == "anchored" and min(
                 self.body.width(), self.body.height()) <= STRIP_DEPTH:
-            p.fillPath(path, theme.accent)
+            if self._unread_glow_active() and self._unread_col is not None:
+                t = time.perf_counter() - self._t0
+                s = 0.5 + 0.5 * math.sin(t * 2.4)
+                col = QtGui.QColor(self._unread_col)
+                col.setAlphaF(clamp(0.68 + 0.32 * s, 0.0, 1.0))
+                p.fillPath(path, col)
+            else:
+                p.fillPath(path, theme.accent)
             self._bd_prev = None
             return
         # 1) 柔和阴影（几层半透明描边，廉价近似）
@@ -1403,12 +1465,17 @@ class Island(QtWidgets.QWidget):
             p.strokePath(sp, QtGui.QPen(QtGui.QColor(0, 0, 0, a), wdt))
         self._paint_glass(p, path)
         bb = self.body
-        # 4) 轮廓：外侧极淡暗线 + 内侧高光边
+        # 4) 轮廓：外侧极淡暗线 + 内侧高光边（新消息到达时叠一层来源色脉冲亮边）
         p.strokePath(path, QtGui.QPen(theme.outline(), 1.6))
         rg = QtGui.QLinearGradient(0, bb.top(), 0, bb.bottom())
         rg.setColorAt(0, theme.rim_top())
         rg.setColorAt(1, theme.rim_bottom())
         p.strokePath(path, QtGui.QPen(QtGui.QBrush(rg), 1.0))
+        pulse = self._msg_pulse_strength()
+        if pulse > 0.01 and self._msg_pulse_col is not None and not self.expanded:
+            pc = QtGui.QColor(self._msg_pulse_col)
+            pc.setAlpha(round((215 if theme.dark else 190) * pulse))
+            p.strokePath(path, QtGui.QPen(pc, 2.0))
         self._paint_rest(p, path, bb)
 
     def _paint_glass(self, p: QtGui.QPainter, path: QtGui.QPainterPath):
@@ -1440,6 +1507,14 @@ class Island(QtWidgets.QWidget):
             layer = self.living.tint_layer()
             if layer is not None:
                 p.fillPath(path, layer)
+        if not self.expanded:
+            pulse = self._msg_pulse_strength()
+            msg_col = self._msg_pulse_col if pulse > 0.01 else self.compact.activity_color()
+            if msg_col is not None:
+                wash = 0.24 * pulse if pulse > 0.01 else 0.11
+                wc = QtGui.QColor(msg_col)
+                wc.setAlphaF(clamp(wash, 0.0, 0.30))
+                p.fillPath(path, wc)
         bb = self.body
         g = QtGui.QLinearGradient(0, bb.top(), 0, bb.bottom())
         g.setColorAt(0, QtGui.QColor(255, 255, 255, 26 if not theme.dark else 14))
@@ -1449,21 +1524,31 @@ class Island(QtWidgets.QWidget):
 
     def _paint_rest(self, p: QtGui.QPainter, path: QtGui.QPainterPath, bb: QtCore.QRectF):
         # 5) 常态动画：底边渐变呼吸——远侧边缘一道柔和辉光，亮度以 ~5.2s 周期缓慢起伏。
-        #    （2026-12-08 用户裁定替换旧「边缘流光」：游走高光太弱，浅色主题下完全不可见）
-        #    v2 结构（2026-12-10）：halo 外围弥散 + core 核心光 + rim 贴边亮线。真实辉光
-        #    都是「核心亮、外围散」的双层结构，单层线性渐变平得像色块；深色板用加色
-        #    混合（CompositionMode_Plus，光的真实叠加），浅色板 source-over（浅 tint 上
-        #    加色直接顶成白）。呼吸曲线 s^1.35 让峰更立体、谷更平稳，叠一路 0.04 的微
-        #    波动免得机械。颜色「白掺主题色相」（theme.glow）；设置页可整体关掉
-        #    （island.glow）。三层共用一条渐变轴，开销 = 三次 fillRect。
-        if not self.expanded and cfg.get("island.glow", True):
+        #    新消息到达时切为来源色双拍高亮脉冲；存在未读消息时切为来源色轻快呼吸，
+        #    确保气泡退去后仍有清晰的视觉锚点。
+        pulse = self._msg_pulse_strength()
+        unread_glow = self._unread_glow_active() and self._unread_col is not None
+        draw_glow = (not self.expanded) and (
+            (pulse > 0.01 and self._msg_pulse_col is not None)
+            or unread_glow
+            or bool(cfg.get("island.glow", True))
+        )
+        if draw_glow:
             t = time.perf_counter() - self._t0
-            s = 0.5 + 0.5 * math.sin(t * 1.2)
-            glow = clamp(0.45 + 0.55 * (s ** 1.35) + 0.04 * math.sin(t * 2.7 + 0.9), 0.0, 1.0)
-            gc = theme.glow()
+            if pulse > 0.01 and self._msg_pulse_col is not None:
+                gc = self._msg_pulse_col
+                glow = 0.55 + 0.85 * pulse
+            elif unread_glow and self._unread_col is not None:
+                gc = self._unread_col
+                s = 0.5 + 0.5 * math.sin(t * 2.2)
+                glow = clamp(0.60 + 0.65 * (s ** 1.2), 0.0, 1.25)
+            else:
+                s = 0.5 + 0.5 * math.sin(t * 1.2)
+                glow = clamp(0.45 + 0.55 * (s ** 1.35) + 0.04 * math.sin(t * 2.7 + 0.9), 0.0, 1.0)
+                gc = theme.glow()
             base = (gc.red(), gc.green(), gc.blue())
-            a0 = (70 if theme.dark else 58) * glow   # v2 三层叠加 + 加色混合比单层亮得多，
-            p.save()                                  # 峰值从 110/90 压到这里（2026-12-10 用户反馈太亮）
+            a0 = clamp((70 if theme.dark else 58) * glow, 0.0, 165.0)
+            p.save()
             p.setClipPath(path)               # 光带只落在胶囊内部
             if theme.dark:
                 p.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_Plus)
@@ -1496,7 +1581,7 @@ class Island(QtWidgets.QWidget):
             band_fill(toward_white(0.55), a0 * 0.72, 0.10)   # rim：贴边亮线
             p.restore()
         # 6) 收起状态内容（按压形变参数由 _tick 算好写进 compact，这里只读）
-        if self.compact_a.x > 0.01 and (not self.edge_strip or self.mode == "drag"):
+        if self.compact_a.x > 0.01 and (not self._strip_wanted() or self.mode == "drag"):
             p.save()
             p.setClipPath(path)               # 内容（含表情）不超出灵动岛
             ca = self.compact_a.x
@@ -1697,7 +1782,7 @@ class Island(QtWidgets.QWidget):
     # ================================================================ 鼠标
     def _inside(self, gp: QtCore.QPoint) -> bool:
         lp = QtCore.QPointF(gp - self._win_origin)
-        if self.edge_strip and not self.expanded and self.mode == "anchored":
+        if self._strip_wanted() and not self.expanded and self.mode == "anchored":
             return self.path.contains(lp + QtCore.QPointF(0.5, 0.5))
         if self.path.contains(lp):
             return True

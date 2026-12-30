@@ -195,6 +195,47 @@ class IslandScheduleTests(unittest.TestCase):
             isl._tick()
         self.assertEqual(len(calls), 1, "心跳窗口一过应恰好落一帧")
 
+    def test_browser_strip_peek_and_unread_glow(self):
+        """浏览器顶边避让成细边后，新消息临时探出展示气泡；未读期间细边保持呼吸帧。"""
+        from floatisle.ui.living import KIND_BROWSER
+
+        isl = self.island
+        self.anchor()
+        isl.edge = "top"
+        isl.living._on_foreground(KIND_BROWSER)
+        self.assertTrue(isl._strip_wanted(), "顶边 + 浏览器应进入细边避让")
+
+        isl.compact.badges = {"feishu": 2}
+        isl.pulse_message("#3370ff")
+        isl.activity({"title": "飞书", "sub": "你好", "color": "#3370ff", "peek_strip": True}, 4.0)
+        self.assertFalse(isl._strip_wanted(), "新消息期间应从细边临时探出")
+        self.assertTrue(isl._msg_pulse_active())
+        self.assertFalse(isl._ambient_only(), "到达脉冲期间应走高帧率档")
+
+        # 模拟气泡和脉冲均过期，但未读仍在：回到细边，且细边因未读保持呼吸
+        isl.compact.activity["until"] = time.monotonic() - 1.0
+        isl._msg_pulse_t0 = time.monotonic() - 10.0
+        self.assertTrue(isl._strip_wanted(), "气泡结束后应自动缩回细边")
+        self.assertTrue(isl._unread_glow_active())
+        self.assertTrue(isl._needs_frames(), "有未读时细边应保持呼吸帧")
+
+        # 清空未读后恢复静默
+        isl.compact.badges = {}
+        isl.set_unread_color(None)
+        self.assertFalse(isl._unread_glow_active())
+
+    def test_compact_count_badges_include_feishu(self):
+        """收起态未读角标应包含飞书并格式化大数（99+），宽度随数量增长。"""
+        c = self.island.compact
+        c.badges = {}
+        self.assertEqual(c._badge_items(), [])
+        self.assertEqual(c._badges_pills_w(), 0.0)
+
+        c.badges = {"feishu": 3, "mail": 120, "qq": 0}
+        items = c._badge_items()
+        self.assertEqual([(k, lbl) for k, lbl, _ in items], [("feishu", "3"), ("mail", "99+")])
+        self.assertGreater(c._badges_pills_w(), 40.0)
+
 
 if __name__ == "__main__":
     unittest.main()

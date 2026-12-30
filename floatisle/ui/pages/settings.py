@@ -53,6 +53,7 @@ KEY_NAMES = {
     "island.living.morph": "形态记忆",
     "island.living.visual": "活视觉",
     "island.living.absorb": "可吞噬",
+    "island.living.browser_strip": "浏览器避让",
     "island.living.debug": "调试角标",
     "island.living.rest.enabled": "休息提醒",
     "island.hover_expand_ms": "悬停延迟",
@@ -1326,6 +1327,8 @@ class SettingsPage(Page):
                          "播放音乐时用专辑封面主色给毛玻璃染色（只影响底色，文字仍按主题取色）")
         row_absorb = Row("可吞噬", self._switch("island.living.absorb", apply),
                          "拖进来的文字 / 图片 / 快捷方式会被「吃掉」并转成对应动作")
+        row_browser = Row("浏览器避让", self._switch("island.living.browser_strip", apply),
+                          "岛贴在顶边且前台是浏览器时，自动压成 4px 细边避免遮挡页签（来消息仍会短暂探出）")
         row_rest = Row("休息提醒", self._switch("island.living.rest.enabled", apply),
                        "连续工作 50 分钟后用气泡和小形象表情提醒起来走走（离开 5 分钟自动重新计时）")
         row_life = Row("生命感", self._switch("island.living.life.enabled", apply),
@@ -1366,13 +1369,13 @@ class SettingsPage(Page):
                          "消息到达直接显示，不播「先察觉再拉出」的牵引动画（表情与自主行为不受影响）")
         row_debug = Row("调试角标", self._switch("island.living.debug", apply),
                         "在收起态角上显示当前状态与前台分类；同时停用全屏细边，方便观察")
-        rows = (row_enable, row_morph, row_visual, row_absorb, row_rest,
+        rows = (row_enable, row_morph, row_visual, row_absorb, row_browser, row_rest,
                 row_life, row_agent, row_agent_s, row_motion, row_debug)
 
         def sync_children():
             base = bool(cfg.get("island.living.enabled"))
             life = base and bool(cfg.get("island.living.life.enabled"))
-            for w in (row_morph, row_visual, row_absorb, row_rest, row_life,
+            for w in (row_morph, row_visual, row_absorb, row_browser, row_rest, row_life,
                       row_debug):
                 w.setVisible(base)
             row_agent.setVisible(life)

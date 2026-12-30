@@ -30,6 +30,7 @@
       "morph": true,
       "visual": true,
       "absorb": true,
+      "browser_strip": true,
       "debug": false,
       "rest": {
         "enabled": true,

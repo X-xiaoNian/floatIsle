@@ -324,6 +324,13 @@ FG_CHAT = {
     "telegram.exe", "discord.exe", "slack.exe", "feishu.exe", "lark.exe",
     "dingtalk.exe", "wework.exe", "ms-teams.exe", "teams.exe", "whatsapp.exe",
 }
+FG_BROWSER = {
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "vivaldi.exe",
+    "opera.exe", "opera_gx.exe", "arc.exe", "waterfox.exe", "librewolf.exe",
+    "zen.exe", "floorp.exe", "360chrome.exe", "360chromex.exe", "360se.exe",
+    "qqbrowser.exe", "sogouexplorer.exe", "quark.exe", "centbrowser.exe",
+    "yandex.exe",
+}
 FG_POLL_MS = 800        # 前台分类轮询间隔（规范要求 ≥800ms）
 
 
@@ -922,6 +929,8 @@ class WindowService(QtCore.QObject):
             return "media"
         if exe in FG_CHAT:
             return "chat"
+        if exe in FG_BROWSER:
+            return "browser"
         return "other"
 
 

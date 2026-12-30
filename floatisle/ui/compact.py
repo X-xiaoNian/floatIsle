@@ -1060,6 +1060,22 @@ class CompactView:
         if self.activity:
             self.activity.update(kw)
 
+    def wants_peek_from_strip(self) -> bool:
+        """当前是否有需要从细边态临时探出展示的新消息气泡。"""
+        act = self.activity
+        return bool(act) and time.monotonic() < act.get("until", 0.0) and bool(act.get("peek_strip"))
+
+    def activity_color(self) -> QtGui.QColor | None:
+        """当前正在展示的新消息气泡的来源色（音量/亮度条与无色气泡返回 None）。"""
+        act = self.activity
+        if not act or time.monotonic() >= act.get("until", 0.0) or act.get("type"):
+            return None
+        col = act.get("color")
+        if col is None:
+            return None
+        c = QtGui.QColor(col)
+        return c if c.isValid() else None
+
     def set_view(self, v: str):
         if v in self.views:
             self.view = v
@@ -1149,7 +1165,7 @@ class CompactView:
     # --- 尺寸 ---
     def size_hint(self) -> tuple[float, float]:
         m = self.mode()
-        nb = sum(1 for v in self.badges.values() if v)
+        bw = self._badges_pills_w()
         aw = self._agent_w()
         if m == "activity":
             a = self.activity
@@ -1162,14 +1178,14 @@ class CompactView:
         if m == "result":
             return self._result_size(), H_RES
         if m == "subtitle":
-            return W_TEXT + nb * 12 + aw, H_SUB                   # 固定宽度：说话时不会一直伸缩
+            return W_TEXT + bw + aw, H_SUB                   # 固定宽度：说话时不会一直伸缩
         if m == "media":
             if not self.playing() and not self.media.get("title"):
-                return 190 + nb * 12 + aw, H_MEDIA
-            return max(300, self._lyr_w) + 34 + nb * 12 + aw, H_MEDIA
+                return 190 + bw + aw, H_MEDIA
+            return max(300, self._lyr_w) + 34 + bw + aw, H_MEDIA
         if m == "pet":
-            return 150 + nb * 14 + aw, H_IDLE
-        w = 150 + (64 if self.weather else 0) + (W_CAL if self.next_event else 0) + nb * 14 + aw
+            return 150 + bw + aw, H_IDLE
+        w = 150 + (64 if self.weather else 0) + (W_CAL if self.next_event else 0) + bw + aw
         return w, H_IDLE
 
     # --- 绘制 ---
@@ -1360,8 +1376,29 @@ class CompactView:
         p.setPen(theme.text(a))
         p.drawText(bot, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter, zh)
 
+    _BADGE_KINDS = ("feishu", "mail", "wechat", "qq", "other")
+
+    def _badge_items(self) -> list[tuple[str, str, float]]:
+        """返回 [(kind, 文案, 胶囊宽度), ...]；仅含未读 > 0 的来源。"""
+        out: list[tuple[str, str, float]] = []
+        for kind in self._BADGE_KINDS:
+            cnt = int(self.badges.get(kind) or 0)
+            if cnt <= 0:
+                continue
+            label = "99+" if cnt > 99 else str(cnt)
+            pw = 16.0 if len(label) == 1 else (22.0 if len(label) == 2 else 26.0)
+            out.append((kind, label, pw))
+        return out
+
+    def _badges_pills_w(self) -> float:
+        items = self._badge_items()
+        if not items:
+            return 0.0
+        return sum(pw for _, _, pw in items) + 5.0 * (len(items) - 1) + 6.0
+
     def _badges_w(self) -> float:
-        return 12 + 12 * sum(1 for v in self.badges.values() if v) + self._agent_w()
+        pw = self._badges_pills_w()
+        return (12.0 + pw if pw else 0.0) + self._agent_w()
 
     def _agent_w(self) -> float:
         return 30 if self.agent_count > 0 else 0
@@ -1417,15 +1454,23 @@ class CompactView:
         self._badges(p, x - (3 if self.agent_count > 0 else 0), cy, a)
 
     def _badges(self, p, right: float, cy: float, a: float) -> float:
+        items = self._badge_items()
+        if not items:
+            return right
         x = right
-        for kind in ("mail", "wechat", "qq"):
-            if self.badges.get(kind):
-                c = QtGui.QColor(KIND_COLORS.get(kind, KIND_COLORS["other"]))
-                c.setAlphaF(a)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(c)
-                p.drawEllipse(QtCore.QPointF(x - 4, cy), 4, 4)
-                x -= 13
+        p.save()
+        p.setFont(ui_font(9.5, W.Bold, num=True))
+        for kind, label, pw in items:
+            c = QtGui.QColor(KIND_COLORS.get(kind, KIND_COLORS["other"]))
+            c.setAlphaF(a)
+            pr = QtCore.QRectF(x - pw, cy - 8.0, pw, 16.0)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(pr, 8.0, 8.0)
+            p.setPen(QtGui.QColor(255, 255, 255, round(255 * a)))
+            p.drawText(pr, Qt.AlignmentFlag.AlignCenter, label)
+            x -= pw + 5.0
+        p.restore()
         return x
 
     def _paint_idle(self, p, r, a):

@@ -191,6 +191,26 @@ class LivingMovingTests(unittest.TestCase):
         self.living.step(1 / 60)
         self.assertFalse(self.living.moving())
 
+    def test_browser_strip_only_on_top_edge(self):
+        """浏览器前台分类与顶边自动避让：仅顶边压细边、不降透明度、开关可关。"""
+        from floatisle.services.system import WindowService
+        from floatisle.ui.living import KIND_BROWSER
+
+        self.assertEqual(WindowService._kind_of("chrome.exe", False), KIND_BROWSER)
+        self.assertEqual(WindowService._kind_of("msedge.exe", False), KIND_BROWSER)
+        self.assertEqual(WindowService._kind_of("chrome.exe", True), "fullscreen")
+
+        self.events.clear()
+        self.living._on_foreground(KIND_BROWSER)
+        self.assertGreaterEqual(len(self.events), 1, "切进浏览器应发唤醒信号")
+        self.assertTrue(self.living.wants_strip("top"))
+        self.assertFalse(self.living.wants_strip("bottom"))
+        self.assertFalse(self.living.wants_strip("left"))
+        self.assertAlmostEqual(self.living.alpha_mul(), 1.0, places=3,
+                               msg="浏览器避让不该像全屏那样变淡")
+        self.living.browser_strip = False
+        self.assertFalse(self.living.wants_strip("top"))
+
 
 if __name__ == "__main__":
     unittest.main()

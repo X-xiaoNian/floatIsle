@@ -37,6 +37,7 @@ KIND_IDE = "ide"
 KIND_MEDIA = "media"
 KIND_FULLSCREEN = "fullscreen"
 KIND_CHAT = "chat"
+KIND_BROWSER = "browser"
 KIND_OTHER = "other"
 
 _LEGAL = {
@@ -55,7 +56,7 @@ class Living(QtCore.QObject):
     """活岛状态机 + 形变参数源。island 每帧调 step(dt)，关掉开关后什么都不做。"""
 
     mode_changed = QtCore.Signal(str)
-    context_changed = QtCore.Signal(str)     # 前台分类变化（ide/media/fullscreen/chat/other）
+    context_changed = QtCore.Signal(str)     # 前台分类变化（ide/media/fullscreen/chat/browser/other）
     effects_changed = QtCore.Signal()        # 需要重画
 
     def __init__(self, windows: WindowService, own_hwnd=None, parent=None):
@@ -97,6 +98,7 @@ class Living(QtCore.QObject):
         self.morph = bool(node.get("morph", True))
         self.visual = bool(node.get("visual", True))
         self.absorb = bool(node.get("absorb", True))
+        self.browser_strip = bool(node.get("browser_strip", True))
         self.debug = bool(node.get("debug", False))
 
     def reload(self):
@@ -147,6 +149,7 @@ class Living(QtCore.QObject):
         return True
 
     def _on_foreground(self, kind: str):
+        prev = self.context
         self.context = kind
         self.context_changed.emit(kind)
         moved = False
@@ -159,7 +162,12 @@ class Living(QtCore.QObject):
             # 前台是 IDE 只做「细长」尺寸记忆——沿边框的呼吸形变波已撤（效果不好）。
             self.set_mode(MODE_IDLE if kind == KIND_OTHER else MODE_CONTEXT, f"前台 {kind}")
             moved = self._target(self._proportion, 1.0 if kind == KIND_IDE else 0.0, 220.0, 0.8)
-        if moved:
+        strip_toggled = (
+            prev != kind
+            and (prev in (KIND_FULLSCREEN, KIND_BROWSER)
+                 or kind in (KIND_FULLSCREEN, KIND_BROWSER))
+        )
+        if moved or strip_toggled:
             # 目标变了就要唤醒帧循环（island 的 timer 停着时只有这条信号能拉起来）
             self.effects_changed.emit()
 
@@ -266,14 +274,20 @@ class Living(QtCore.QObject):
             return None
         return tint_color(self._tint_col, a)
 
-    def wants_strip(self) -> bool:
-        """全屏视频/会议：岛压成细边（高度 4px），由 island 决定怎么画。"""
-        return (self.enabled and self.visual and self.morph
-                and self.context == KIND_FULLSCREEN and not self.debug)
+    def wants_strip(self, edge: str = "top") -> bool:
+        """全屏视频/会议压成细边；前台是浏览器且岛贴顶边时自动避让成细边。"""
+        if not self.enabled or self.debug:
+            return False
+        if self.visual and self.morph and self.context == KIND_FULLSCREEN:
+            return True
+        if self.browser_strip and edge == "top" and self.context == KIND_BROWSER:
+            return True
+        return False
 
     def alpha_mul(self) -> float:
-        """全屏时整体更淡一点（透明度 +20%）。"""
-        if self.wants_strip():
+        """全屏时整体更淡一点（透明度 +20%）；浏览器避让保持清晰不降不透明度。"""
+        if (self.enabled and self.visual and self.morph
+                and self.context == KIND_FULLSCREEN and not self.debug):
             return 0.80
         return 1.0
 
@@ -387,4 +401,4 @@ def apply_living_cfg(living: "Living | None") -> bool:
 
 __all__ = ["Living", "apply_living_cfg", "dominant_color", "MODE_IDLE", "MODE_CONTEXT",
            "MODE_ABSORBING", "MODES", "KIND_IDE", "KIND_MEDIA",
-           "KIND_FULLSCREEN", "KIND_CHAT", "KIND_OTHER"]
+           "KIND_FULLSCREEN", "KIND_CHAT", "KIND_BROWSER", "KIND_OTHER"]
