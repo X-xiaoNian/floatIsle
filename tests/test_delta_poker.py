@@ -1,0 +1,273 @@
+# -*- coding: utf-8 -*-
+"""三角洲行动 · 阿萨拉扑克牌收藏册插件测试（catalog / store / page / manifest）。"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+PLUGIN_DIR = Path(__file__).resolve().parent.parent / "plugins" / "delta_poker"
+HAVE_PLUGIN = (PLUGIN_DIR / "__init__.py").is_file()
+if HAVE_PLUGIN and str(PLUGIN_DIR.parent) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_DIR.parent))
+
+HAVE_QT = False
+if HAVE_PLUGIN:
+    from floatisle.core import plugdeps
+    import plugins.delta_poker as delta_poker_pkg
+    from plugins.delta_poker.catalog import (
+        ALL_IDS,
+        CARD_BY_ID,
+        CATALOG,
+        DECK_NORMAL,
+        DECK_PRISM,
+        POKER_CARDS,
+        SPECIAL_CARDS,
+        TOTAL_COUNT,
+        progress_stats,
+        sanitize_owned,
+        suit_card_ids,
+    )
+    from plugins.delta_poker.store import CollectionStore
+
+    try:
+        from PySide6 import QtCore, QtWidgets
+        from PySide6.QtTest import QTest
+
+        from floatisle.ui.theme import theme
+        from plugins.delta_poker.page import (
+            FILTER_ALL,
+            FILTER_MISSING,
+            FILTER_OWNED,
+            DeltaPokerPage,
+        )
+        HAVE_QT = True
+    except ModuleNotFoundError:
+        HAVE_QT = False
+
+
+class _MemConfig:
+    """模拟 ctx.config（深拷贝隔离省略，够验证读写键名与持久性）。"""
+
+    def __init__(self, initial: dict | None = None, fail_write: bool = False):
+        self.data: dict = dict(initial or {})
+        self.fail_write = fail_write
+        self.writes = 0
+
+    def get(self, key: str, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key: str, value) -> None:
+        if self.fail_write:
+            raise OSError("disk full")
+        self.data[key] = value
+        self.writes += 1
+
+
+class _FakeLog:
+    def __init__(self):
+        self.warns: list[str] = []
+
+    def warn(self, msg: str) -> None:
+        self.warns.append(msg)
+
+
+class _FakeIsland:
+    def __init__(self):
+        self.activities: list[tuple[str, str]] = []
+
+    def activity(self, glyph: str, text: str) -> None:
+        self.activities.append((glyph, text))
+
+
+class _FakeCtx:
+    def __init__(self, cfg=None, island=None):
+        self.config = cfg
+        self.log = _FakeLog()
+        self.island = island
+
+
+@unittest.skipUnless(HAVE_PLUGIN, "plugins/delta_poker 不存在")
+class CatalogTests(unittest.TestCase):
+    def test_catalog_counts_and_distributions(self):
+        self.assertEqual(TOTAL_COUNT, 55)
+        self.assertEqual(len(CATALOG), 55)
+        self.assertEqual(len(SPECIAL_CARDS), 3)
+        self.assertEqual(len(POKER_CARDS), 52)
+        self.assertEqual(len(ALL_IDS), 55)
+
+        empty = progress_stats(set())
+        self.assertEqual(empty["count"], 0)
+        self.assertEqual(empty["pct"], 0)
+        self.assertFalse(empty["complete"])
+        self.assertEqual(
+            empty["rarity_total"],
+            {"red": 2, "gold": 1, "purple": 4, "blue": 12, "green": 36},
+        )
+        self.assertEqual(
+            empty["by_map_missing"],
+            {"dam": 3, "layali": 4, "az3": 12, "brakkesh": 36},
+        )
+
+    def test_sanitize_owned_filters_invalid(self):
+        cleaned = sanitize_owned(["box", "spade_A", "not_a_card", 123, None])
+        self.assertEqual(cleaned, {"box", "spade_A"})
+        self.assertEqual(sanitize_owned("bad"), set())
+
+    def test_suit_card_ids(self):
+        spades = suit_card_ids("spade")
+        self.assertEqual(len(spades), 13)
+        self.assertEqual(spades[0], "spade_A")
+        self.assertEqual(spades[-1], "spade_K")
+
+    def test_manifest_validates(self):
+        meta, err = plugdeps.read_manifest("delta_poker", PLUGIN_DIR)
+        self.assertIsNone(err)
+        self.assertIsNotNone(meta)
+        self.assertEqual(meta["id"], "delta_poker")
+        self.assertEqual(meta["api_version"], 1)
+
+
+@unittest.skipUnless(HAVE_PLUGIN, "plugins/delta_poker 不存在")
+class StoreTests(unittest.TestCase):
+    def test_toggle_persists_and_isolates_decks(self):
+        mem = _MemConfig()
+        ctx = _FakeCtx(cfg=mem)
+        store = CollectionStore(ctx)
+
+        self.assertEqual(store.deck, DECK_NORMAL)
+        self.assertTrue(store.toggle("box"))
+        self.assertTrue(store.has("box"))
+        self.assertEqual(mem.data["owned_normal"], ["box"])
+
+        store.set_deck(DECK_PRISM)
+        self.assertFalse(store.has("box"))
+        self.assertTrue(store.toggle("joker_big"))
+        self.assertEqual(mem.data["owned_prism"], ["joker_big"])
+        self.assertEqual(mem.data["last_deck"], DECK_PRISM)
+
+        # 重新加载确认持久化一致
+        reloaded = CollectionStore(ctx)
+        self.assertEqual(reloaded.deck, DECK_PRISM)
+        self.assertEqual(reloaded.owned(DECK_NORMAL), {"box"})
+        self.assertEqual(reloaded.owned(DECK_PRISM), {"joker_big"})
+
+    def test_batch_and_clear(self):
+        mem = _MemConfig()
+        store = CollectionStore(_FakeCtx(cfg=mem))
+        spades = suit_card_ids("spade")
+        self.assertTrue(store.set_many(spades, True))
+        self.assertEqual(len(store.owned()), 13)
+        self.assertFalse(store.set_many(spades, True))
+        self.assertTrue(store.clear())
+        self.assertEqual(store.owned(), set())
+        self.assertFalse(store.clear())
+
+    def test_write_error_does_not_crash(self):
+        mem = _MemConfig(fail_write=True)
+        ctx = _FakeCtx(cfg=mem)
+        store = CollectionStore(ctx)
+        self.assertTrue(store.toggle("spade_A"))
+        self.assertTrue(ctx.log.warns)
+
+
+@unittest.skipUnless(HAVE_PLUGIN and HAVE_QT, "需要 plugins/delta_poker 与 PySide6")
+class PageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    def _make_page(self, initial: dict | None = None):
+        mem = _MemConfig(initial)
+        island = _FakeIsland()
+        ctx = _FakeCtx(cfg=mem, island=island)
+        page = DeltaPokerPage(ctx)
+        page.island = island
+        page.resize(616, page.height)
+        return page, mem, island
+
+    def test_setup_returns_page(self):
+        pages = delta_poker_pkg.setup(_FakeCtx(cfg=_MemConfig()))
+        self.assertEqual(len(pages), 1)
+        self.assertIsInstance(pages[0], DeltaPokerPage)
+        self.assertEqual(pages[0].key, "delta_poker")
+
+    def test_click_card_updates_summary_and_map_pills(self):
+        page, mem, _ = self._make_page()
+        self.assertIn("0/55", page._summary_lbl.text())
+
+        tile = page._poker_widgets["spade_A"]
+        QTest.mouseClick(tile, QtCore.Qt.MouseButton.LeftButton)
+        self.assertIn("1/55", page._summary_lbl.text())
+        self.assertEqual(mem.data["owned_normal"], ["spade_A"])
+        self.assertEqual(page._map_pills["layali"]._missing, 3)
+        self.assertEqual(page._suit_headers["spade"]._count, 1)
+
+        # 再点一次取消
+        QTest.mouseClick(tile, QtCore.Qt.MouseButton.LeftButton)
+        self.assertIn("0/55", page._summary_lbl.text())
+        self.assertEqual(page._map_pills["layali"]._missing, 4)
+
+    def test_filter_and_map_highlight_dim_without_hiding(self):
+        page, _, _ = self._make_page({"owned_normal": ["box", "spade_A"]})
+
+        # 缺牌筛选：已获得的压暗，未获得的高亮，位置控件仍保持可见
+        page._on_filter_changed(1)
+        self.assertEqual(page._filter, FILTER_MISSING)
+        self.assertTrue(page._special_widgets["box"]._dimmed)
+        self.assertFalse(page._special_widgets["joker_big"]._dimmed)
+        self.assertTrue(page._poker_widgets["spade_A"]._dimmed)
+        self.assertFalse(page._poker_widgets["heart_A"]._dimmed)
+
+        # 已收筛选
+        page._on_filter_changed(2)
+        self.assertEqual(page._filter, FILTER_OWNED)
+        self.assertFalse(page._special_widgets["box"]._dimmed)
+        self.assertTrue(page._special_widgets["joker_big"]._dimmed)
+
+        # 回到全部 + 地图高亮长弓溪谷（仅四张 A 不压暗）
+        page._on_filter_changed(0)
+        self.assertEqual(page._filter, FILTER_ALL)
+        QTest.mouseClick(page._map_pills["layali"], QtCore.Qt.MouseButton.LeftButton)
+        self.assertFalse(page._poker_widgets["spade_A"]._dimmed)
+        self.assertTrue(page._poker_widgets["spade_2"]._dimmed)
+        self.assertTrue(page._special_widgets["box"]._dimmed)
+
+        # 再次点击取消地图高亮
+        QTest.mouseClick(page._map_pills["layali"], QtCore.Qt.MouseButton.LeftButton)
+        self.assertFalse(page._poker_widgets["spade_2"]._dimmed)
+
+    def test_complete_celebration_triggers_once(self):
+        almost = sorted(ALL_IDS - {"box"})
+        page, _, island = self._make_page({"owned_normal": almost})
+        self.assertEqual(island.activities, [])
+
+        QTest.mouseClick(page._special_widgets["box"], QtCore.Qt.MouseButton.LeftButton)
+        self.assertEqual(len(island.activities), 1)
+        self.assertIn("55/55", island.activities[0][1])
+
+    def test_offscreen_render_both_themes(self):
+        page, _, _ = self._make_page({"owned_normal": ["box", "joker_big", "spade_A", "heart_K", "club_7"]})
+        old_mode = theme.mode
+        try:
+            for mode in ("dark", "light"):
+                theme.set_mode(mode)
+                pix = page.grab()
+                self.assertFalse(pix.isNull())
+                self.assertEqual(pix.width(), 616)
+                self.assertEqual(pix.height(), page.height)
+            # 炫彩模式渲染冒烟
+            page._on_deck_changed(1)
+            page.store.toggle("joker_small")
+            page._sync_ui()
+            pix_prism = page.grab()
+            self.assertFalse(pix_prism.isNull())
+        finally:
+            theme.set_mode(old_mode)
+
+
+if __name__ == "__main__":
+    unittest.main()
