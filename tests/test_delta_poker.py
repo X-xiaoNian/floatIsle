@@ -31,6 +31,15 @@ if HAVE_PLUGIN:
         sanitize_owned,
         suit_card_ids,
     )
+    from plugins.delta_poker.remote import (
+        format_coins,
+        format_duration,
+        parse_passwords_dfapi,
+        parse_passwords_hykb_html,
+        parse_passwords_itapi,
+        parse_workshop_dfapi,
+        rank_workshop,
+    )
     from plugins.delta_poker.store import CollectionStore
 
     try:
@@ -184,6 +193,82 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(reloaded.fancy)
         self.assertFalse(reloaded.set_fancy(False))
         self.assertEqual(mem.data["visual_style"], "standard")
+
+    def test_workshop_prefs_and_caches(self):
+        mem = _MemConfig()
+        ctx = _FakeCtx(cfg=mem)
+        store = CollectionStore(ctx)
+        self.assertEqual(store.workshop_level, 3)
+        self.assertEqual(store.workshop_sort, "profit_per_hour")
+        store.set_workshop_level(2)
+        store.set_workshop_sort("profit")
+        store.save_passwords_cache({"items": [{"name": "零号大坝", "password": "7586"}]})
+        store.save_workshop_cache({"recipes": [{"place": "tech", "name": "光学瞄具", "profit": 50000}]})
+
+        reloaded = CollectionStore(ctx)
+        self.assertEqual(reloaded.workshop_level, 2)
+        self.assertEqual(reloaded.workshop_sort, "profit")
+        self.assertEqual(reloaded.passwords_cache["items"][0]["password"], "7586")
+        self.assertEqual(reloaded.workshop_cache["recipes"][0]["name"], "光学瞄具")
+
+
+@unittest.skipUnless(HAVE_PLUGIN, "plugins/delta_poker 不存在")
+class RemoteTests(unittest.TestCase):
+    def test_parse_passwords_all_sources(self):
+        itapi = parse_passwords_itapi({
+            "update_date": "12月31日",
+            "data": [
+                {"name": "AZ3核电站", "password": "4345", "location": "海水处理区"},
+                {"name": "零号大坝", "password": "7586", "location": "主变电站地下"},
+            ],
+        })
+        self.assertEqual(itapi["update_date"], "12月31日")
+        self.assertEqual([x["name"] for x in itapi["items"]], ["零号大坝", "AZ3核电站"])
+        self.assertEqual(itapi["items"][0]["password"], "7586")
+
+        hykb = parse_passwords_hykb_html(
+            "<div>12月31日每日密码已更新</div><p>巴克什：7670</p><p>零号大坝：7586</p>"
+        )
+        self.assertEqual(hykb["update_date"], "12月31日")
+        self.assertEqual([x["name"] for x in hykb["items"]], ["零号大坝", "巴克什"])
+
+        df = parse_passwords_dfapi({"data": {"bdData": {"db": {"password": "1234"}, "bks": {"password": "5678"}}}})
+        self.assertEqual(len(df["items"]), 2)
+        self.assertEqual(df["items"][0]["password"], "1234")
+
+    def test_workshop_rank_level_and_sort(self):
+        data = {
+            "recipes": [
+                {
+                    "place": "tech", "name": "高利润慢速", "profit": 200000, "cost": 80000,
+                    "req_lv": 3, "base_sec": 36000, "dbl": {"3": 28800}, "mats": ["芯片×1"],
+                },
+                {
+                    "place": "tech", "name": "高时薪快速", "profit": 60000, "cost": 20000,
+                    "req_lv": 1, "base_sec": 7200, "dbl": {"1": 7200, "3": 3600}, "mats": [],
+                },
+            ]
+        }
+        # 3 级按时薪：快速 60000/h > 慢速 25000/h
+        by_hr = rank_workshop(data, level=3, sort_by="profit_per_hour", top_n=3)
+        self.assertEqual([x["name"] for x in by_hr["tech"]], ["高时薪快速", "高利润慢速"])
+        self.assertEqual(by_hr["tech"][0]["profit_per_hour"], 60000)
+        self.assertEqual(by_hr["tech"][0]["duration_text"], "1h")
+
+        # 3 级按总利润：慢速 200000 > 快速 60000
+        by_total = rank_workshop(data, level=3, sort_by="profit", top_n=3)
+        self.assertEqual(by_total["tech"][0]["name"], "高利润慢速")
+
+        # 1 级过滤掉需 3 级的配方，耗时按 1 级 2h 计算
+        lv1 = rank_workshop(data, level=1, sort_by="profit_per_hour", top_n=3)
+        self.assertEqual(len(lv1["tech"]), 1)
+        self.assertEqual(lv1["tech"][0]["profit_per_hour"], 30000)
+
+        # dfapi 降级解析
+        df = parse_workshop_dfapi({"data": {"spData": {"workbench": {"itemName": "金弹", "profit": 120000}}}})
+        self.assertEqual(df["recipes"][0]["name"], "金弹")
+        self.assertEqual(format_coins(42500), "+4.2万")
+        self.assertEqual(format_duration(5400), "1h30m")
 
 
 @unittest.skipUnless(HAVE_PLUGIN and HAVE_QT, "需要 plugins/delta_poker 与 PySide6")

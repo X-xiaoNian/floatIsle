@@ -1,8 +1,8 @@
 {
   "id": "delta_poker",
-  "name": "阿萨拉扑克牌",
-  "description": "三角洲行动阿萨拉扑克牌收藏册（54 张扑克 + 牌盒，支持普通/炫彩两套进度、缺牌筛选与地图推荐）。",
-  "version": "1.0.0",
+  "name": "三角洲助手",
+  "description": "三角洲行动桌面小助手：阿萨拉扑克牌收藏册（标准/精装闪卡）、每日密码门一键复制、特勤处 4 台制造收益排行。",
+  "version": "1.1.0",
   "api_version": 1,
   "dependency_mode": "hybrid",
   "dependencies": {

@@ -17,6 +17,7 @@ _VALID_DECKS = frozenset((DECK_NORMAL, DECK_PRISM))
 STYLE_STANDARD = "standard"
 STYLE_FANCY = "fancy"
 _VALID_STYLES = frozenset((STYLE_STANDARD, STYLE_FANCY))
+_VALID_SORTS = frozenset(("profit_per_hour", "profit"))
 
 
 def _cfg_key(deck: str) -> str:
@@ -24,7 +25,7 @@ def _cfg_key(deck: str) -> str:
 
 
 class CollectionStore:
-    """封装两套扑克牌收集进度的读写与容错。"""
+    """封装两套扑克牌收集进度、偏好与在线数据缓存的读写。"""
 
     def __init__(self, ctx=None):
         self._cfg = getattr(ctx, "config", None)
@@ -35,6 +36,10 @@ class CollectionStore:
         }
         self._deck: str = DECK_NORMAL
         self._style: str = STYLE_STANDARD
+        self._ws_level: int = 3
+        self._ws_sort: str = "profit_per_hour"
+        self._pwd_cache: dict | None = None
+        self._ws_cache: dict | None = None
         self._load()
 
     def _warn(self, msg: str) -> None:
@@ -43,6 +48,14 @@ class CollectionStore:
                 self._log.warn(msg)
             except Exception:  # noqa: BLE001
                 pass
+
+    def _save_key(self, key: str, value) -> None:
+        if self._cfg is None:
+            return
+        try:
+            self._cfg.set(key, value)
+        except Exception as e:  # noqa: BLE001
+            self._warn(f"保存 {key} 失败：{e!r}")
 
     def _load(self) -> None:
         if self._cfg is None:
@@ -54,19 +67,26 @@ class CollectionStore:
             saved_style = self._cfg.get("visual_style", STYLE_STANDARD)
             if saved_style in _VALID_STYLES:
                 self._style = saved_style
+            lv = self._cfg.get("workshop_level", 3)
+            if isinstance(lv, int) and 1 <= lv <= 3:
+                self._ws_level = lv
+            sort = self._cfg.get("workshop_sort", "profit_per_hour")
+            if sort in _VALID_SORTS:
+                self._ws_sort = sort
+            pc = self._cfg.get("passwords_cache", None)
+            if isinstance(pc, dict) and isinstance(pc.get("items"), list):
+                self._pwd_cache = pc
+            wc = self._cfg.get("workshop_cache", None)
+            if isinstance(wc, dict) and isinstance(wc.get("recipes"), list):
+                self._ws_cache = wc
             for deck in _VALID_DECKS:
                 raw = self._cfg.get(_cfg_key(deck), [])
                 self._decks[deck] = sanitize_owned(raw)
         except Exception as e:  # noqa: BLE001
-            self._warn(f"读取扑克牌收集进度失败：{e!r}")
+            self._warn(f"读取插件数据失败：{e!r}")
 
     def _save_deck(self, deck: str) -> None:
-        if self._cfg is None:
-            return
-        try:
-            self._cfg.set(_cfg_key(deck), sorted(self._decks[deck]))
-        except Exception as e:  # noqa: BLE001
-            self._warn(f"保存扑克牌收集进度失败：{e!r}")
+        self._save_key(_cfg_key(deck), sorted(self._decks[deck]))
 
     @property
     def fancy(self) -> bool:
@@ -76,15 +96,51 @@ class CollectionStore:
         style = STYLE_FANCY if on else STYLE_STANDARD
         if style != self._style:
             self._style = style
-            if self._cfg is not None:
-                try:
-                    self._cfg.set("visual_style", style)
-                except Exception as e:  # noqa: BLE001
-                    self._warn(f"保存视觉模式失败：{e!r}")
+            self._save_key("visual_style", style)
         return self.fancy
 
     def toggle_fancy(self) -> bool:
         return self.set_fancy(not self.fancy)
+
+    @property
+    def workshop_level(self) -> int:
+        return self._ws_level
+
+    def set_workshop_level(self, level: int) -> int:
+        lv = max(1, min(3, int(level)))
+        if lv != self._ws_level:
+            self._ws_level = lv
+            self._save_key("workshop_level", lv)
+        return self._ws_level
+
+    @property
+    def workshop_sort(self) -> str:
+        return self._ws_sort
+
+    def set_workshop_sort(self, sort_by: str) -> str:
+        s = sort_by if sort_by in _VALID_SORTS else "profit_per_hour"
+        if s != self._ws_sort:
+            self._ws_sort = s
+            self._save_key("workshop_sort", s)
+        return self._ws_sort
+
+    @property
+    def passwords_cache(self) -> dict | None:
+        return self._pwd_cache
+
+    def save_passwords_cache(self, data: dict) -> None:
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            self._pwd_cache = data
+            self._save_key("passwords_cache", data)
+
+    @property
+    def workshop_cache(self) -> dict | None:
+        return self._ws_cache
+
+    def save_workshop_cache(self, data: dict) -> None:
+        if isinstance(data, dict) and isinstance(data.get("recipes"), list):
+            self._ws_cache = data
+            self._save_key("workshop_cache", data)
 
     @property
     def deck(self) -> str:

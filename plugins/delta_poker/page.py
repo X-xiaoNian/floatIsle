@@ -38,6 +38,7 @@ from .catalog import (
     suit_card_ids,
 )
 from .store import CollectionStore
+from .views import PasswordsView, WorkshopView
 
 Qt = QtCore.Qt
 
@@ -877,12 +878,12 @@ class _MapPill(Hoverable):
 
 
 class DeltaPokerPage(Page):
-    """三角洲行动 · 阿萨拉扑克牌收藏册插件页。"""
+    """三角洲行动桌面小助手：阿萨拉扑克牌收藏册 · 每日密码门 · 特勤处制造台收益。"""
 
     key = "delta_poker"
     glyph = _GLYPH_GAME
-    title = "阿萨拉牌"
-    height = 388
+    title = "三角洲"
+    height = 418
 
     def __init__(self, ctx=None, store: CollectionStore | None = None):
         super().__init__(ctx)
@@ -900,35 +901,57 @@ class DeltaPokerPage(Page):
         self._sync_ui()
 
     def _build_ui(self) -> None:
-        root = vbox(spacing=8, margins=(4, 2, 4, 4))
+        root = vbox(spacing=6, margins=(4, 2, 4, 4))
         self.setLayout(root)
 
-        # 1) 顶栏：卡组切换 + 总进度 + 筛选 + 精装闪卡切换 + 清空
+        # 顶层模块切换栏：扑克牌 / 每日密码 / 制造台 + 视觉增强切换
+        nav = hbox(spacing=6)
+        self._tab_seg = Segmented(["扑克牌", "每日密码", "制造台"], height=26)
+        self._tab_seg.changed.connect(self._on_tab_changed)
+        nav.addWidget(self._tab_seg)
+        nav.addStretch(1)
+
+        self._fancy_btn = IconButton(_GLYPH_STAR_OFF, size=26, icon_px=13)
+        self._fancy_btn.clicked.connect(self._on_toggle_fancy)
+        nav.addWidget(self._fancy_btn)
+        root.addLayout(nav)
+
+        # 三视图堆栈
+        self._stack = QtWidgets.QStackedWidget()
+        self._stack.addWidget(self._build_poker_view())
+        self._pwd_view = PasswordsView(self.store)
+        self._stack.addWidget(self._pwd_view)
+        self._ws_view = WorkshopView(self.store)
+        self._stack.addWidget(self._ws_view)
+        root.addWidget(self._stack, 1)
+
+    def _build_poker_view(self) -> QtWidgets.QWidget:
+        panel = QtWidgets.QWidget()
+        lay = vbox(spacing=7, margins=(0, 0, 0, 0))
+        panel.setLayout(lay)
+
+        # 1) 顶栏：卡组切换 + 总进度 + 筛选 + 清空
         top = hbox(spacing=6)
-        self._deck_seg = Segmented([label for _, label in DECKS], height=26)
+        self._deck_seg = Segmented([label for _, label in DECKS], height=24)
         self._deck_seg.set_index(1 if self.store.deck == DECK_PRISM else 0)
         self._deck_seg.changed.connect(self._on_deck_changed)
         top.addWidget(self._deck_seg)
 
-        self._summary_lbl = Label("0/55 · 0%", px=12.5, weight=W.DemiBold, num=True)
+        self._summary_lbl = Label("0/55 · 0%", px=12, weight=W.DemiBold, num=True)
         top.addWidget(self._summary_lbl, 1)
 
-        self._filter_seg = Segmented(["全部", "缺牌", "已收"], height=26)
+        self._filter_seg = Segmented(["全部", "缺牌", "已收"], height=24)
         self._filter_seg.changed.connect(self._on_filter_changed)
         top.addWidget(self._filter_seg)
 
-        self._fancy_btn = IconButton(_GLYPH_STAR_OFF, size=26, icon_px=13)
-        self._fancy_btn.clicked.connect(self._on_toggle_fancy)
-        top.addWidget(self._fancy_btn)
-
-        self._reset_btn = IconButton(G.TRASH, size=26, icon_px=13, tip="清空当前进度")
+        self._reset_btn = IconButton(G.TRASH, size=24, icon_px=12, tip="清空当前进度")
         self._reset_btn.clicked.connect(self._open_reset_menu)
         top.addWidget(self._reset_btn)
-        root.addLayout(top)
+        lay.addLayout(top)
 
         # 2) 分段进度条
         self._progress = _RarityProgressBar()
-        root.addWidget(self._progress)
+        lay.addWidget(self._progress)
 
         # 3) 顶稀三卡（牌盒 / 大王 / 小王）
         sp_row = hbox(spacing=8)
@@ -938,7 +961,7 @@ class DeltaPokerPage(Page):
             w.hover_changed.connect(self._on_card_hovered)
             self._special_widgets[card.id] = w
             sp_row.addWidget(w, 1)
-        root.addLayout(sp_row)
+        lay.addLayout(sp_row)
 
         # 4) 4×13 扑克矩阵
         grid_box = vbox(spacing=5)
@@ -959,7 +982,7 @@ class DeltaPokerPage(Page):
                 self._poker_widgets[card.id] = tile
                 row.addWidget(tile, 1)
             grid_box.addLayout(row)
-        root.addLayout(grid_box)
+        lay.addLayout(grid_box)
 
         # 5) 底部「去哪刷」地图缺口条
         bot = hbox(spacing=6)
@@ -969,9 +992,17 @@ class DeltaPokerPage(Page):
             pill.clicked.connect(lambda mid=map_id: self._on_map_clicked(mid))
             self._map_pills[map_id] = pill
             bot.addWidget(pill, 1)
-        root.addLayout(bot)
+        lay.addLayout(bot)
+        return panel
 
     # ------------------------------------------------------------ 交互槽
+
+    def _on_tab_changed(self, idx: int) -> None:
+        self._stack.setCurrentIndex(idx)
+        if idx == 1:
+            self._pwd_view.ensure_fresh()
+        elif idx == 2:
+            self._ws_view.ensure_fresh()
 
     def _widget_for(self, card_id: str) -> _CardInteractive | None:
         return self._special_widgets.get(card_id) or self._poker_widgets.get(card_id)
@@ -989,7 +1020,9 @@ class DeltaPokerPage(Page):
     def _on_toggle_fancy(self) -> None:
         on = self.store.toggle_fancy()
         self._sync_ui()
-        if on:
+        self._pwd_view.set_fancy(on)
+        self._ws_view.set_fancy(on)
+        if on and self._stack.currentIndex() == 0:
             # 切入精装闪卡时给已拥有卡牌来一波轻盈波浪预览
             owned = self.store.owned()
             self._trigger_wave([c.id for c in CATALOG if c.id in owned], step_ms=14)
