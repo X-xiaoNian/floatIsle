@@ -274,6 +274,7 @@ class _CardInteractive(Hoverable):
         self.card = card
         self._owned = False
         self._dimmed = False
+        self._missing_hl = False
         self._prism = False
         self._fancy = False
         self._mx = 0.5
@@ -287,9 +288,17 @@ class _CardInteractive(Hoverable):
         self._anim_t = 1.0
         self._fx_timer = QtCore.QTimer(self, interval=16, timeout=self._fx_tick)
 
-    def set_state(self, owned: bool, dimmed: bool, prism: bool, fancy: bool = False) -> None:
+    def set_state(
+        self,
+        owned: bool,
+        dimmed: bool,
+        prism: bool,
+        fancy: bool = False,
+        missing_hl: bool = False,
+    ) -> None:
         self._owned = owned
         self._dimmed = dimmed
+        self._missing_hl = missing_hl and not owned and not dimmed
         self._prism = prism
         self._fancy = fancy
         self.setMouseTracking(fancy)
@@ -466,6 +475,12 @@ class _SpecialCard(_CardInteractive):
             border = QtGui.QColor(rc)
             border.setAlphaF(0.68 if theme.dark else 0.55)
             pen = QtGui.QPen(border, 1.2)
+        elif self._missing_hl:
+            bg = QtGui.QColor(theme.card())
+            bg.setAlphaF(min(1.0, bg.alphaF() + (0.16 if theme.dark else 0.12) + 0.06 * hov))
+            border = QtGui.QColor(rc)
+            border.setAlphaF(0.85 if theme.dark else 0.72)
+            pen = QtGui.QPen(border, 1.3)
         else:
             bg = QtGui.QColor(theme.card())
             bg.setAlphaF(bg.alphaF() * (0.48 + 0.25 * hov))
@@ -476,26 +491,34 @@ class _SpecialCard(_CardInteractive):
         p.setPen(pen)
         p.drawRoundedRect(r, 10, 10)
 
+        if self._missing_hl:
+            tint = QtGui.QColor(rc)
+            tint.setAlphaF(0.12 if theme.dark else 0.09)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(tint)
+            p.drawRoundedRect(r, 10, 10)
+
         bar = QtCore.QRectF(r.x() + 5, r.y() + 8, 3.5, r.height() - 16)
         p.setPen(Qt.PenStyle.NoPen)
         if self._owned and self._prism:
             p.setBrush(_prism_gradient(QtCore.QRectF(r.x(), r.y(), r.width(), 4)))
         else:
             bar_c = QtGui.QColor(rc)
-            if not self._owned:
+            if not self._owned and not self._missing_hl:
                 bar_c.setAlphaF(0.45)
             p.setBrush(bar_c)
         p.drawRoundedRect(bar, 1.8, 1.8)
 
+        lit = self._owned or self._missing_hl
         tx = r.x() + 15
         tw = r.width() - 44
-        p.setFont(ui_font(12.5, W.DemiBold if self._owned else W.Medium))
-        p.setPen(theme.text(0.95) if self._owned else theme.text2(0.75))
+        p.setFont(ui_font(12.5, W.DemiBold if lit else W.Medium))
+        p.setPen(theme.text(0.96) if lit else theme.text2(0.75))
         p.drawText(QtCore.QRectF(tx, r.y() + 6, tw, 18), Qt.AlignmentFlag.AlignVCenter, self.card.name)
 
         sub = f"{RARITY_LABEL[self.card.rarity]} · {self.card.map_name}"
         p.setFont(ui_font(10.5, W.Normal))
-        p.setPen(theme.text3(0.85 if self._owned else 0.7))
+        p.setPen(theme.text3(0.88 if lit else 0.7))
         p.drawText(QtCore.QRectF(tx, r.y() + 24, tw, 15), Qt.AlignmentFlag.AlignVCenter, sub)
 
         self._paint_badge(p, r, rc, hov)
@@ -542,6 +565,36 @@ class _SpecialCard(_CardInteractive):
             in_c.setAlphaF(0.32 if theme.dark else 0.28)
             p.setPen(QtGui.QPen(in_c, 0.75))
             p.drawRoundedRect(inner, 7.5, 7.5)
+        elif self._missing_hl:
+            bg = QtGui.QColor(theme.card())
+            bg.setAlphaF(min(1.0, bg.alphaF() + (0.20 if theme.dark else 0.16) + 0.06 * hov))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r, 10, 10)
+
+            p.save()
+            clip = QtGui.QPainterPath()
+            clip.addRoundedRect(r, 10, 10)
+            p.setClipPath(clip)
+            glow = QtGui.QRadialGradient(r.left() + 26, r.center().y(), r.width() * 0.68)
+            gc = QtGui.QColor(rc)
+            gc.setAlphaF((0.26 if theme.dark else 0.18) + 0.08 * hov)
+            glow.setColorAt(0.0, gc)
+            glow.setColorAt(1.0, QtGui.QColor(rc.red(), rc.green(), rc.blue(), 0))
+            p.setBrush(glow)
+            p.drawRect(r)
+            p.restore()
+
+            _draw_glass_specular(p, r, 10)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            bd = QtGui.QColor(rc)
+            bd.setAlphaF(0.86 if theme.dark else 0.74)
+            p.setPen(QtGui.QPen(bd, 1.3))
+            p.drawRoundedRect(r, 10, 10)
+            in_c = QtGui.QColor(rc)
+            in_c.setAlphaF(0.32 if theme.dark else 0.28)
+            p.setPen(QtGui.QPen(in_c, 0.75))
+            p.drawRoundedRect(r.adjusted(2.8, 2.8, -2.8, -2.8), 7.5, 7.5)
         else:
             bg = QtGui.QColor(theme.card())
             bg.setAlphaF(bg.alphaF() * (0.42 + 0.26 * hov))
@@ -552,22 +605,23 @@ class _SpecialCard(_CardInteractive):
             p.setPen(QtGui.QPen(theme.text(0.08), 0.7))
             p.drawRoundedRect(r.adjusted(3, 3, -3, -3), 7.5, 7.5)
 
+        lit = self._owned or self._missing_hl
         # 左侧矢量徽标
         emb_r = QtCore.QRectF(r.x() + 10, r.center().y() - 12, 24, 24)
         emb_c = QtGui.QColor(rc)
-        if not self._owned:
+        if not lit:
             emb_c.setAlphaF(0.45)
         _draw_special_emblem(p, self.card.id, emb_r, emb_c)
 
         tx = r.x() + 38
         tw = r.width() - 66
-        p.setFont(ui_font(12.5, W.Bold if self._owned else W.Medium))
-        p.setPen(theme.text(0.96) if self._owned else theme.text2(0.72))
+        p.setFont(ui_font(12.5, W.Bold if lit else W.Medium))
+        p.setPen(theme.text(0.96) if lit else theme.text2(0.72))
         p.drawText(QtCore.QRectF(tx, r.y() + 6, tw, 18), Qt.AlignmentFlag.AlignVCenter, self.card.name)
 
         sub = f"{RARITY_LABEL[self.card.rarity]} · {self.card.map_name}"
         p.setFont(ui_font(10.2, W.Normal))
-        p.setPen(theme.text3(0.86 if self._owned else 0.68))
+        p.setPen(theme.text3(0.88 if lit else 0.68))
         p.drawText(QtCore.QRectF(tx, r.y() + 24, tw, 15), Qt.AlignmentFlag.AlignVCenter, sub)
 
         self._paint_badge(p, r, rc, hov)
@@ -585,6 +639,12 @@ class _SpecialCard(_CardInteractive):
             p.setFont(icon_font(10))
             p.setPen(QtGui.QColor("#ffffff"))
             p.drawText(badge, Qt.AlignmentFlag.AlignCenter, G.CHECK)
+        elif self._missing_hl:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            ring = QtGui.QColor(rc)
+            ring.setAlphaF(0.88)
+            p.setPen(QtGui.QPen(ring, 1.5))
+            p.drawEllipse(badge)
         else:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QtGui.QPen(theme.text(0.24 + 0.16 * hov), 1.2))
@@ -652,6 +712,44 @@ class _PokerTile(_CardInteractive):
             )
             p.setFont(ui_font(9.5, W.Normal))
             p.setPen(_suit_color(self.card.is_red_suit, 0.72))
+            p.drawText(
+                QtCore.QRectF(r.x(), r.y() + 28, r.width(), 13),
+                Qt.AlignmentFlag.AlignCenter,
+                self.card.suit_sym,
+            )
+        elif self._missing_hl:
+            # 「缺牌」筛选点亮态：醒目品质色实线框 + 柔和底晕 + 高对比度点数，一眼锁定缺牌
+            bg = QtGui.QColor(theme.card())
+            bg.setAlphaF(min(1.0, bg.alphaF() + (0.18 if theme.dark else 0.14) + 0.06 * hov))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r, 7, 7)
+
+            tint = QtGui.QColor(rc)
+            tint.setAlphaF(0.16 if theme.dark else 0.12)
+            p.setBrush(tint)
+            p.drawRoundedRect(r, 7, 7)
+
+            bd = QtGui.QColor(rc)
+            bd.setAlphaF(0.85 if theme.dark else 0.72)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QtGui.QPen(bd, 1.25))
+            p.drawRoundedRect(r, 7, 7)
+
+            stripe = QtCore.QRectF(r.x() + 6, r.y() + 2.5, r.width() - 12, 2.6)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(rc)
+            p.drawRoundedRect(stripe, 1.3, 1.3)
+
+            p.setFont(ui_font(13, W.Bold, num=True))
+            p.setPen(_suit_color(self.card.is_red_suit, 0.96))
+            p.drawText(
+                QtCore.QRectF(r.x(), r.y() + 10, r.width(), 19),
+                Qt.AlignmentFlag.AlignCenter,
+                self.card.rank,
+            )
+            p.setFont(ui_font(9.5, W.Normal))
+            p.setPen(_suit_color(self.card.is_red_suit, 0.78))
             p.drawText(
                 QtCore.QRectF(r.x(), r.y() + 28, r.width(), 13),
                 Qt.AlignmentFlag.AlignCenter,
@@ -770,6 +868,62 @@ class _PokerTile(_CardInteractive):
             if sheen is not None:
                 use_holo = self._prism or self.card.rarity == "purple"
                 _draw_foil_sheen(p, r, 7, sheen[0], holo=use_holo, strength=sheen[1])
+        elif self._missing_hl:
+            # 精装「缺牌」点亮态：亮卡基底 + 品质色光晕 + 玻璃反光 + 清晰点数与花色（无勾以示未收）
+            base = QtGui.QColor(theme.card())
+            base.setAlphaF(min(1.0, base.alphaF() + (0.22 if theme.dark else 0.18) + 0.06 * hov))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(base)
+            p.drawRoundedRect(r, 7, 7)
+
+            p.save()
+            clip = QtGui.QPainterPath()
+            clip.addRoundedRect(r, 7, 7)
+            p.setClipPath(clip)
+            rg = QtGui.QRadialGradient(r.center().x(), r.center().y(), r.width() * 0.95)
+            tint = QtGui.QColor(rc)
+            tint.setAlphaF(0.24 if theme.dark else 0.16)
+            rg.setColorAt(0.0, tint)
+            rg.setColorAt(1.0, QtGui.QColor(rc.red(), rc.green(), rc.blue(), 0))
+            p.setBrush(rg)
+            p.drawRect(r)
+            p.restore()
+
+            _draw_glass_specular(p, r, 7)
+
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            bd = QtGui.QColor(rc)
+            bd.setAlphaF(0.86 if theme.dark else 0.74)
+            p.setPen(QtGui.QPen(bd, 1.25))
+            p.drawRoundedRect(r, 7, 7)
+
+            in_c = QtGui.QColor(rc)
+            in_c.setAlphaF(0.32 if theme.dark else 0.26)
+            p.setPen(QtGui.QPen(in_c, 0.7))
+            p.drawRoundedRect(r.adjusted(2.4, 2.4, -2.4, -2.4), 5.0, 5.0)
+
+            p.setFont(ui_font(20, W.Normal))
+            p.setPen(_suit_color(self.card.is_red_suit, 0.24 if theme.dark else 0.20))
+            p.drawText(
+                QtCore.QRectF(r.x() + 2, r.y() + 8, r.width() - 2, r.height() - 10),
+                Qt.AlignmentFlag.AlignCenter,
+                self.card.suit_sym,
+            )
+
+            p.setFont(ui_font(12 if len(self.card.rank) == 1 else 10.5, W.Bold, num=True))
+            p.setPen(_suit_color(self.card.is_red_suit, 0.96))
+            p.drawText(
+                QtCore.QRectF(r.x() + 4.5, r.y() + 3.5, r.width() - 9, 15),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                self.card.rank,
+            )
+            p.setFont(ui_font(8.5, W.Normal))
+            p.setPen(_suit_color(self.card.is_red_suit, 0.85))
+            p.drawText(
+                QtCore.QRectF(r.x() + 5.0, r.y() + 16.5, 12, 11),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                self.card.suit_sym,
+            )
         else:
             # 收藏册空槽感：虚线外框 + 极淡实线内槽 + 隐约花色剪影
             bg = QtGui.QColor(theme.card())
@@ -1250,15 +1404,18 @@ class DeltaPokerPage(Page):
         if not fancy and self._hover_map:
             self._hover_map = ""
 
+        hl_missing = self._filter == FILTER_MISSING
         for cid, w in self._special_widgets.items():
             card = CARD_BY_ID[cid]
             has = cid in owned
-            w.set_state(has, self._is_dimmed(card, has), prism, fancy)
+            dim = self._is_dimmed(card, has)
+            w.set_state(has, dim, prism, fancy, missing_hl=(hl_missing and not has and not dim))
 
         for cid, tile in self._poker_widgets.items():
             card = CARD_BY_ID[cid]
             has = cid in owned
-            tile.set_state(has, self._is_dimmed(card, has), prism, fancy)
+            dim = self._is_dimmed(card, has)
+            tile.set_state(has, dim, prism, fancy, missing_hl=(hl_missing and not has and not dim))
 
         for suit_id, hdr in self._suit_headers.items():
             hdr.set_count(sum(1 for cid in suit_card_ids(suit_id) if cid in owned))

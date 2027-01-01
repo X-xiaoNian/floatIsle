@@ -407,13 +407,16 @@ class PageTests(unittest.TestCase):
     def test_filter_and_map_highlight_dim_without_hiding(self):
         page, _, _ = self._make_page({"owned_normal": ["box", "spade_A"]})
 
-        # 缺牌筛选：已获得的压暗，未获得的高亮，位置控件仍保持可见
+        # 缺牌筛选：已获得的压暗，未获得的点亮高亮，位置控件仍保持可见
         page._on_filter_changed(1)
         self.assertEqual(page._filter, FILTER_MISSING)
         self.assertTrue(page._special_widgets["box"]._dimmed)
+        self.assertFalse(page._special_widgets["box"]._missing_hl)
         self.assertFalse(page._special_widgets["joker_big"]._dimmed)
+        self.assertTrue(page._special_widgets["joker_big"]._missing_hl)
         self.assertTrue(page._poker_widgets["spade_A"]._dimmed)
         self.assertFalse(page._poker_widgets["heart_A"]._dimmed)
+        self.assertTrue(page._poker_widgets["heart_A"]._missing_hl)
 
         # 已收筛选
         page._on_filter_changed(2)
