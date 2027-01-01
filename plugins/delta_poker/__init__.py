@@ -8,8 +8,8 @@
 """
 from __future__ import annotations
 
-title = "三角洲助手"
-description = "阿萨拉扑克牌收藏册 · 每日密码门 · 特勤处制造台收益"
+title = "三角洲行动"
+description = "阿萨拉扑克牌收藏册 · 每日密码门 · 特勤处制造收益 · 改枪码库"
 
 
 def setup(ctx):

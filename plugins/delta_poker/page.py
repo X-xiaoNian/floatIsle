@@ -37,6 +37,7 @@ from .catalog import (
     progress_stats,
     suit_card_ids,
 )
+from .gunsmith import GunsmithView
 from .store import CollectionStore
 from .views import PasswordsView, WorkshopView
 
@@ -47,10 +48,48 @@ FILTER_MISSING = "missing"
 FILTER_OWNED = "owned"
 _FILTER_KEYS = (FILTER_ALL, FILTER_MISSING, FILTER_OWNED)
 
-# 导航栏与视觉切换图标（Segoe Fluent Icons）
+# 导航栏兜底字形与视觉切换图标（Segoe Fluent Icons）
 _GLYPH_GAME = "\uE7FC"
 _GLYPH_STAR_OFF = "\uE734"
 _GLYPH_STAR_ON = "\uE735"
+
+# 《三角洲行动》官方标志归一化矢量顶点（单连通闭合多边形：非对称 Δ + 内部闪电）
+_DELTA_EMBLEM_PTS: tuple[tuple[float, float], ...] = (
+    (0.500, 0.055),
+    (0.500, 0.312),
+    (0.242, 0.770),
+    (0.766, 0.770),
+    (0.586, 0.453),
+    (0.520, 0.555),
+    (0.625, 0.555),
+    (0.400, 0.742),
+    (0.484, 0.602),
+    (0.375, 0.602),
+    (0.598, 0.222),
+    (0.992, 0.906),
+    (0.016, 0.906),
+)
+
+
+def draw_delta_emblem(p: QtGui.QPainter, rect: QtCore.QRectF, color: QtGui.QColor, size: float = 17.5) -> None:
+    """按官方标志几何比例居中绘制《三角洲行动》矢量图标。"""
+    side = min(size, rect.width() - 4.0, rect.height() - 4.0)
+    if side <= 0:
+        return
+    ox = rect.center().x() - side / 2.0
+    oy = rect.center().y() - side / 2.0 + 0.5  # 三角形重心偏下，微调视觉居中
+    path = QtGui.QPainterPath()
+    for i, (nx, ny) in enumerate(_DELTA_EMBLEM_PTS):
+        pt = QtCore.QPointF(ox + nx * side, oy + ny * side)
+        if i == 0:
+            path.moveTo(pt)
+        else:
+            path.lineTo(pt)
+    path.closeSubpath()
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    p.drawPath(path)
 
 _REVEAL_DUR_S = 0.28
 _WAVE_DUR_S = 0.36
@@ -915,8 +954,18 @@ class DeltaPokerPage(Page):
 
     key = "delta_poker"
     glyph = _GLYPH_GAME
-    title = "三角洲"
+    title = "三角洲行动"
     height = 420
+
+    def paint_glyph(
+        self,
+        p: QtGui.QPainter,
+        rect: QtCore.QRectF,
+        color: QtGui.QColor,
+        active: bool = False,
+    ) -> None:
+        """导航栏自定义图标绘制：使用重绘的《三角洲行动》官方矢量标志。"""
+        draw_delta_emblem(p, rect, color)
 
     def __init__(self, ctx=None, store: CollectionStore | None = None):
         super().__init__(ctx)
@@ -937,9 +986,9 @@ class DeltaPokerPage(Page):
         root = vbox(spacing=6, margins=(4, 2, 4, 4))
         self.setLayout(root)
 
-        # 顶层模块切换栏：扑克牌 / 每日密码 / 制造台 + 视觉增强切换
+        # 顶层模块切换栏：扑克牌 / 每日密码 / 制造台 / 改枪码 + 视觉增强切换
         nav = hbox(spacing=6)
-        self._tab_seg = Segmented(["扑克牌", "每日密码", "制造台"], height=26)
+        self._tab_seg = Segmented(["扑克牌", "每日密码", "制造台", "改枪码"], height=26)
         self._tab_seg.changed.connect(self._on_tab_changed)
         nav.addWidget(self._tab_seg)
         nav.addStretch(1)
@@ -950,13 +999,15 @@ class DeltaPokerPage(Page):
         root.addLayout(nav)
         root.addWidget(_Hairline())
 
-        # 三视图堆栈
+        # 四视图堆栈
         self._stack = QtWidgets.QStackedWidget()
         self._stack.addWidget(self._build_poker_view())
         self._pwd_view = PasswordsView(self.store)
         self._stack.addWidget(self._pwd_view)
         self._ws_view = WorkshopView(self.store)
         self._stack.addWidget(self._ws_view)
+        self._gun_view = GunsmithView(self.store, on_focus=self.want_focus)
+        self._stack.addWidget(self._gun_view)
         root.addWidget(self._stack, 1)
 
     def _build_poker_view(self) -> QtWidgets.QWidget:
@@ -1037,6 +1088,8 @@ class DeltaPokerPage(Page):
             self._pwd_view.ensure_fresh()
         elif idx == 2:
             self._ws_view.ensure_fresh()
+        elif idx == 3:
+            self._gun_view.ensure_fresh()
 
     def _widget_for(self, card_id: str) -> _CardInteractive | None:
         return self._special_widgets.get(card_id) or self._poker_widgets.get(card_id)
@@ -1056,6 +1109,7 @@ class DeltaPokerPage(Page):
         self._sync_ui()
         self._pwd_view.set_fancy(on)
         self._ws_view.set_fancy(on)
+        self._gun_view.set_fancy(on)
         if on and self._stack.currentIndex() == 0:
             # 切入精装闪卡时给已拥有卡牌来一波轻盈波浪预览
             owned = self.store.owned()

@@ -432,7 +432,8 @@ class Island(QtWidgets.QWidget):
 
         # ---- 展开内容 ----
         self.content = QtWidgets.QWidget(self)
-        self.nav = NavBar([(pg.key, pg.glyph, pg.title) for pg in pages], self.content, NAV_H)
+        self.nav = NavBar([(pg.key, getattr(pg, "paint_glyph", None) or pg.glyph, pg.title) for pg in pages],
+                          self.content, NAV_H)
         self.stack = QtWidgets.QStackedWidget(self.content)
         sp = self.stack.sizePolicy()
         sp.setRetainSizeWhenHidden(True)
@@ -674,7 +675,7 @@ class Island(QtWidgets.QWidget):
 
     def refresh_pages(self):
         hidden = cfg.get("island.hidden_pages") or []
-        items = [(pg.key, pg.glyph, pg.title) for pg in self.pages
+        items = [(pg.key, getattr(pg, "paint_glyph", None) or pg.glyph, pg.title) for pg in self.pages
                  if pg.key == "home" or pg.key not in hidden]
         # 用户拖拽过的顺序优先（island.page_order 只存图标 key，home 永远第一位）
         order = cfg.get("island.page_order") or []

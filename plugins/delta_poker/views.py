@@ -2,6 +2,7 @@
 """三角洲助手子视图：每日密码门（3×2 电子密码槽卡片）与特勤处制造台收益（2×2 四台 Top 3）。"""
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -39,6 +40,80 @@ _MAP_HEX: dict[str, tuple[str, str]] = {
     "AZ3核电站": ("#fb923c", "#c2410c"),
 }
 
+_MAP_TAG: dict[str, str] = {
+    "零号大坝": "DAM",
+    "长弓溪谷": "LAYALI",
+    "巴克什": "BRAKKESH",
+    "航天基地": "SPACE",
+    "潮汐监狱": "PRISON",
+    "AZ3核电站": "AZ3",
+}
+
+
+def draw_glass_specular(p: QtGui.QPainter, r: QtCore.QRectF, radius: float) -> None:
+    """左上角液态玻璃反光弧（与扑克牌精装模式统一）。"""
+    p.save()
+    clip = QtGui.QPainterPath()
+    clip.addRoundedRect(r, radius, radius)
+    p.setClipPath(clip)
+    g = QtGui.QLinearGradient(
+        r.topLeft(),
+        QtCore.QPointF(r.left() + r.width() * 0.44, r.top() + r.height() * 0.56),
+    )
+    hi = 0.22 if theme.dark else 0.44
+    g.setColorAt(0.0, QtGui.QColor(255, 255, 255, int(255 * hi)))
+    g.setColorAt(0.55, QtGui.QColor(255, 255, 255, int(255 * hi * 0.18)))
+    g.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(g)
+    p.drawRect(r)
+    p.restore()
+
+
+def draw_foil_sheen(
+    p: QtGui.QPainter,
+    r: QtCore.QRectF,
+    radius: float,
+    pos: float,
+    *,
+    holo: bool = False,
+    strength: float = 0.34,
+) -> None:
+    """扑克同款斜向琉璃 / 全息折光扫光带（pos ∈ [-0.3, 1.3]）。"""
+    if strength <= 0.005:
+        return
+    p.save()
+    clip = QtGui.QPainterPath()
+    clip.addRoundedRect(r, radius, radius)
+    p.setClipPath(clip)
+
+    span = r.width() + r.height()
+    cx = r.left() - r.height() * 0.35 + span * pos
+    band = max(20.0, r.width() * 0.38)
+    g = QtGui.QLinearGradient(cx - band, r.top(), cx + band, r.bottom())
+
+    def _c(hex_s: str, a: float) -> QtGui.QColor:
+        c = QtGui.QColor(hex_s)
+        c.setAlphaF(max(0.0, min(1.0, a)))
+        return c
+
+    g.setColorAt(0.0, _c("#ffffff", 0.0))
+    if holo:
+        g.setColorAt(0.28, _c("#c084fc", strength * 0.65))
+        g.setColorAt(0.45, _c("#38bdf8", strength * 0.90))
+        g.setColorAt(0.55, _c("#fef08a", strength * 0.95))
+        g.setColorAt(0.72, _c("#f472b6", strength * 0.65))
+    else:
+        g.setColorAt(0.35, _c("#fff8e1", strength * 0.34))
+        g.setColorAt(0.50, _c("#ffffff", strength))
+        g.setColorAt(0.65, _c("#fff8e1", strength * 0.34))
+    g.setColorAt(1.0, _c("#ffffff", 0.0))
+
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(g)
+    p.drawRect(r)
+    p.restore()
+
 
 def _station_color(place: str) -> QtGui.QColor:
     d, l = _STATION_HEX.get(place, ("#94a3b8", "#475569"))
@@ -48,6 +123,35 @@ def _station_color(place: str) -> QtGui.QColor:
 def _map_color(name: str) -> QtGui.QColor:
     d, l = _MAP_HEX.get(name, ("#94a3b8", "#475569"))
     return QtGui.QColor(d if theme.dark else l)
+
+
+def _elide_multiline(text: str, font: QtGui.QFont, max_w: float, max_lines: int) -> str:
+    """按像素宽度折行，并在超出 max_lines 行时在末行末尾加省略号，彻底杜绝溢出遮挡。"""
+    s = " ".join((text or "").split())
+    if not s or max_w <= 8 or max_lines <= 0:
+        return ""
+    fm = QtGui.QFontMetrics(font)
+    lines: list[str] = []
+    pos = 0
+    n = len(s)
+    w_lim = int(max_w)
+    while pos < n and len(lines) < max_lines:
+        if len(lines) == max_lines - 1:
+            rest = s[pos:].strip()
+            lines.append(fm.elidedText(rest, Qt.TextElideMode.ElideRight, w_lim))
+            pos = n
+            break
+        # 逐字符累加到即将超宽为止
+        end = pos
+        while end < n and fm.horizontalAdvance(s[pos : end + 1]) <= w_lim:
+            end += 1
+        if end == pos:
+            end = pos + 1
+        lines.append(s[pos:end].rstrip())
+        pos = end
+        while pos < n and s[pos] == " ":
+            pos += 1
+    return "\n".join(lines)
 
 
 def _age_text(ts: int | float | None) -> str:
@@ -64,7 +168,7 @@ def _age_text(ts: int | float | None) -> str:
 
 
 class _PasswordCard(Hoverable):
-    """单张地图密码门卡片：4 格独立电子数字槽，左键单击复制 4 位密码。"""
+    """单张地图密码门卡片：4 格独立电子数字槽 + 完整多行点位舱 + 扑克同款光效。"""
 
     def __init__(self, map_name: str, parent=None):
         super().__init__(parent)
@@ -73,14 +177,20 @@ class _PasswordCard(Hoverable):
         self._location = ""
         self._copied = False
         self._fancy = False
+        self._mx = 0.5
+        self._my = 0.5
+        self._wave_start = 0.0
+        self._wave_t = 1.0
+        self._fx_timer = QtCore.QTimer(self, interval=16, timeout=self._fx_tick)
         self._reset_timer = QtCore.QTimer(self, singleShot=True, timeout=self._clear_copied)
-        self.setMinimumHeight(112)
+        self.setMinimumHeight(118)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding)
 
     def set_data(self, password: str, location: str, fancy: bool = False) -> None:
         self._password = password or "----"
         self._location = location or ""
         self._fancy = fancy
+        self.setMouseTracking(fancy)
         tip = f"{self.map_name}：{self._password}（点击复制）"
         if self._location:
             tip += f"\n位置：{self._location}"
@@ -90,11 +200,34 @@ class _PasswordCard(Hoverable):
     def flash_copied(self) -> None:
         self._copied = True
         self._reset_timer.start(1300)
+        if self._fancy:
+            self._wave_start = time.perf_counter()
+            self._wave_t = 0.0
+            if not self._fx_timer.isActive():
+                self._fx_timer.start()
         self.update()
 
     def _clear_copied(self) -> None:
         self._copied = False
         self.update()
+
+    def _fx_tick(self) -> None:
+        t = (time.perf_counter() - self._wave_start) / 0.34
+        if t >= 1.0:
+            self._wave_t = 1.0
+            self._fx_timer.stop()
+        else:
+            self._wave_t = t
+        self.update()
+
+    def mouseMoveEvent(self, e) -> None:
+        super().mouseMoveEvent(e)
+        if self._fancy:
+            w = max(1, self.width())
+            h = max(1, self.height())
+            self._mx = max(0.0, min(1.0, e.position().x() / w))
+            self._my = max(0.0, min(1.0, e.position().y() / h))
+            self.update()
 
     @property
     def password(self) -> str:
@@ -105,72 +238,96 @@ class _PasswordCard(Hoverable):
         r = QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1)
         s = self.press_scale()
         hov = self._hover.x
-        lift = -1.4 * hov if self._fancy else 0.0
-        p.translate(r.center().x(), r.center().y() + lift)
-        p.scale(s, s)
-        p.translate(-r.center())
+        if abs(s - 1.0) > 0.001:
+            p.translate(r.center())
+            p.scale(s, s)
+            p.translate(-r.center())
 
         mc = _map_color(self.map_name)
         ok_c = QtGui.QColor("#4ade80" if theme.dark else "#15803d")
 
-        # 卡片底色
+        # 卡片底色（不做悬停浮起位移，保持沉稳毛玻璃质感）
         bg = QtGui.QColor(theme.card())
-        bg.setAlphaF(min(1.0, bg.alphaF() * (0.96 + 0.24 * hov)))
+        bg.setAlphaF(min(1.0, bg.alphaF() + ((0.14 if theme.dark else 0.10) if self._fancy else 0.0) + 0.04 * hov))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(bg)
         p.drawRoundedRect(r, 11, 11)
 
-        # 精装模式：左上角特征色径向微光 + 玻璃反光弧
+        # 精装模式：双角特征色径向光晕 + 玻璃反光弧 + 细内框
         if self._fancy:
             p.save()
             clip = QtGui.QPainterPath()
             clip.addRoundedRect(r, 11, 11)
             p.setClipPath(clip)
-            glow = QtGui.QRadialGradient(r.left() + 24, r.top() + 18, r.width() * 0.72)
+            glow = QtGui.QRadialGradient(r.left() + 28, r.top() + 20, r.width() * 0.80)
             gc = QtGui.QColor(ok_c if self._copied else mc)
-            gc.setAlphaF((0.20 if theme.dark else 0.12) + 0.08 * hov)
+            gc.setAlphaF((0.24 if theme.dark else 0.15) + 0.06 * hov)
             glow.setColorAt(0.0, gc)
             glow.setColorAt(1.0, QtGui.QColor(gc.red(), gc.green(), gc.blue(), 0))
             p.setBrush(glow)
             p.drawRect(r)
 
-            spec = QtGui.QLinearGradient(
-                r.topLeft(), QtCore.QPointF(r.left() + r.width() * 0.42, r.top() + r.height() * 0.50)
-            )
-            hi = 0.16 if theme.dark else 0.34
-            spec.setColorAt(0.0, QtGui.QColor(255, 255, 255, int(255 * hi)))
-            spec.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
-            p.setBrush(spec)
+            glow2 = QtGui.QRadialGradient(r.right() - 16, r.bottom() - 12, r.width() * 0.65)
+            gc2 = QtGui.QColor(mc)
+            gc2.setAlphaF(0.14 if theme.dark else 0.08)
+            glow2.setColorAt(0.0, gc2)
+            glow2.setColorAt(1.0, QtGui.QColor(mc.red(), mc.green(), mc.blue(), 0))
+            p.setBrush(glow2)
             p.drawRect(r)
             p.restore()
 
-        # 外框
+            draw_glass_specular(p, r, 11)
+
+        # 外框 + 精装细内框
         p.setBrush(Qt.BrushStyle.NoBrush)
         if self._copied:
             p.setPen(QtGui.QPen(ok_c, 1.35))
         elif self._fancy:
             bd = QtGui.QColor(mc)
-            bd.setAlphaF((0.42 + 0.35 * hov) if theme.dark else (0.34 + 0.32 * hov))
-            p.setPen(QtGui.QPen(bd, 1.1))
+            bd.setAlphaF((0.55 + 0.25 * hov) if theme.dark else (0.45 + 0.25 * hov))
+            p.setPen(QtGui.QPen(bd, 1.15))
         else:
-            p.setPen(QtGui.QPen(theme.text(0.14 + 0.22 * hov), 1.0))
+            p.setPen(QtGui.QPen(theme.text(0.14 + 0.18 * hov), 1.0))
         p.drawRoundedRect(r, 11, 11)
 
-        # 顶行：地图色标 + 地图名 + 复制反馈胶囊
+        if self._fancy:
+            in_c = QtGui.QColor(ok_c if self._copied else mc)
+            in_c.setAlphaF(0.26 if theme.dark else 0.22)
+            p.setPen(QtGui.QPen(in_c, 0.75))
+            p.drawRoundedRect(r.adjusted(2.8, 2.8, -2.8, -2.8), 8.5, 8.5)
+
+        # 顶行：地图色标 + 地图名 + 英文代号徽标 + 复制反馈
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(ok_c if self._copied else mc)
-        p.drawRoundedRect(QtCore.QRectF(r.x() + 10, r.y() + 12, 3.2, 12), 1.6, 1.6)
+        p.drawRoundedRect(QtCore.QRectF(r.x() + 10, r.y() + 12, 3.4, 13), 1.7, 1.7)
 
-        p.setFont(ui_font(12, W.DemiBold))
-        p.setPen(theme.text(0.92))
+        name_font = ui_font(12.5, W.DemiBold)
+        p.setFont(name_font)
+        p.setPen(theme.text(0.95))
+        name_w = QtGui.QFontMetrics(name_font).horizontalAdvance(self.map_name)
         p.drawText(
-            QtCore.QRectF(r.x() + 18, r.y() + 9, r.width() - 68, 18),
+            QtCore.QRectF(r.x() + 18, r.y() + 9, name_w + 4, 19),
             Qt.AlignmentFlag.AlignVCenter,
             self.map_name,
         )
 
+        tag = _MAP_TAG.get(self.map_name, "")
+        if tag and not self._copied and r.width() > 150:
+            tag_font = ui_font(8.8, W.DemiBold)
+            tw = QtGui.QFontMetrics(tag_font).horizontalAdvance(tag) + 8
+            tag_r = QtCore.QRectF(r.x() + 24 + name_w, r.y() + 11.5, tw, 14)
+            if tag_r.right() < r.right() - 28:
+                t_bg = QtGui.QColor(mc)
+                t_bg.setAlphaF(0.16 if theme.dark else 0.12)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(t_bg)
+                p.drawRoundedRect(tag_r, 4.0, 4.0)
+                p.setFont(tag_font)
+                p.setPen(mc)
+                p.drawText(tag_r, Qt.AlignmentFlag.AlignCenter, tag)
+
         if self._copied:
-            pill = QtCore.QRectF(r.right() - 56, r.y() + 9, 46, 18)
+            pill = QtCore.QRectF(r.right() - 56, r.y() + 9.5, 46, 18)
             p_bg = QtGui.QColor(ok_c)
             p_bg.setAlphaF(0.22 if theme.dark else 0.16)
             p.setPen(Qt.PenStyle.NoPen)
@@ -181,57 +338,95 @@ class _PasswordCard(Hoverable):
             p.drawText(pill, Qt.AlignmentFlag.AlignCenter, "已复制")
         else:
             p.setFont(icon_font(11.5))
-            p.setPen(theme.text3(0.42 + 0.48 * hov))
+            p.setPen(theme.text3(0.45 + 0.45 * hov))
             p.drawText(
-                QtCore.QRectF(r.right() - 26, r.y() + 9, 16, 18),
+                QtCore.QRectF(r.right() - 26, r.y() + 9.5, 16, 18),
                 Qt.AlignmentFlag.AlignCenter,
                 G.COPY,
             )
 
-        # 中央：4 格独立电子密码槽（Keypad Digits）
+        # 中部：4 格独立电子密码槽
         digits = list(self._password[:4].ljust(4, "-"))
         has_pwd = self._password and self._password != "----"
         gap = 6.0
-        slot_w = min(36.0, (r.width() - 24.0 - gap * 3) / 4.0)
-        slot_h = 40.0
+        slot_w = min(39.0, (r.width() - 22.0 - gap * 3) / 4.0)
+        slot_h = 42.0
         total_w = slot_w * 4 + gap * 3
         sx = r.center().x() - total_w / 2.0
-        sy = r.y() + 34.0
+        sy = r.y() + 31.0
 
-        slot_font = ui_font(22, W.Bold, num=True)
+        slot_font = ui_font(22.5, W.Bold, num=True)
         for i, ch in enumerate(digits):
             sr = QtCore.QRectF(sx + i * (slot_w + gap), sy, slot_w, slot_h)
-            s_bg = QtGui.QColor(0, 0, 0, 52 if theme.dark else 16)
+            s_bg = QtGui.QColor(0, 0, 0, 56 if theme.dark else 16)
             if self._copied:
                 s_bd = QtGui.QColor(ok_c)
-                s_bd.setAlphaF(0.70)
+                s_bd.setAlphaF(0.75)
             elif self._fancy and has_pwd:
                 s_bd = QtGui.QColor(mc)
-                s_bd.setAlphaF(0.26 + 0.28 * hov)
+                s_bd.setAlphaF(0.32 + 0.24 * hov)
             else:
-                s_bd = theme.text(0.12 + 0.14 * hov)
+                s_bd = theme.text(0.13 + 0.12 * hov)
             p.setBrush(s_bg)
-            p.setPen(QtGui.QPen(s_bd, 0.9))
-            p.drawRoundedRect(sr, 7, 7)
+            p.setPen(QtGui.QPen(s_bd, 0.95))
+            p.drawRoundedRect(sr, 8, 8)
 
-            # 槽内顶部极淡反光
             if self._fancy and has_pwd:
+                # 槽内顶部高光线 + 底部微特征色光条
                 p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QtGui.QColor(255, 255, 255, 16 if theme.dark else 40))
-                p.drawRoundedRect(QtCore.QRectF(sr.x() + 2, sr.y() + 1.5, sr.width() - 4, 2.2), 1.1, 1.1)
+                p.setBrush(QtGui.QColor(255, 255, 255, 20 if theme.dark else 52))
+                p.drawRoundedRect(QtCore.QRectF(sr.x() + 3, sr.y() + 1.8, sr.width() - 6, 2.2), 1.1, 1.1)
+                bot_bar = QtGui.QColor(ok_c if self._copied else mc)
+                bot_bar.setAlphaF(0.50 if theme.dark else 0.42)
+                p.setBrush(bot_bar)
+                p.drawRoundedRect(QtCore.QRectF(sr.x() + 7, sr.bottom() - 3.6, sr.width() - 14, 1.8), 0.9, 0.9)
 
             p.setFont(slot_font)
             p.setPen(theme.text(0.96) if has_pwd else theme.text3(0.42))
             p.drawText(sr, Qt.AlignmentFlag.AlignCenter, ch)
 
-        # 底部位置说明（单行省略）
-        loc_rect = QtCore.QRectF(r.x() + 12, r.bottom() - 25, r.width() - 24, 17)
-        loc_font = ui_font(10.2, W.Normal)
+        # 下半区：半透明点位信息舱（按可用高度精确折行与末行省略 + 严格裁边，绝不溢出遮挡）
+        loc_top = sy + slot_h + 7.0
+        loc_h = max(24.0, r.bottom() - loc_top - 8.0)
+        loc_box = QtCore.QRectF(r.x() + 9, loc_top, r.width() - 18, loc_h)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QtGui.QColor(0, 0, 0, 32 if theme.dark else 10))
+        p.drawRoundedRect(loc_box, 7, 7)
+
+        loc_font = ui_font(9.8, W.Normal)
+        fm = QtGui.QFontMetrics(loc_font)
+        line_h = max(12.0, float(fm.lineSpacing()))
+        text_r = loc_box.adjusted(16, 4, -7, -4)
+        max_lines = max(1, int(text_r.height() // line_h))
+        loc_raw = self._location or "点击卡片复制 4 位密码"
+        shown = _elide_multiline(loc_raw, loc_font, text_r.width(), max_lines)
+        n_lines = shown.count("\n") + 1
+
+        # 左侧圆点与第一行文字中线对齐
+        dot_y = text_r.center().y() - 2.2 if n_lines == 1 else text_r.top() + line_h * 0.5 - 2.2
+        dot_c = QtGui.QColor(mc)
+        dot_c.setAlphaF(0.78)
+        p.setBrush(dot_c)
+        p.drawEllipse(QtCore.QRectF(loc_box.x() + 7, dot_y, 4.2, 4.2))
+
+        p.save()
+        p.setClipRect(loc_box.adjusted(2, 2, -2, -2))
         p.setFont(loc_font)
-        p.setPen(theme.text3(0.76))
-        loc_text = self._location or "点击卡片复制 4 位密码"
-        elided = QtGui.QFontMetrics(loc_font).elidedText(loc_text, Qt.TextElideMode.ElideRight, int(loc_rect.width()))
-        p.drawText(loc_rect, Qt.AlignmentFlag.AlignCenter, elided)
+        p.setPen(theme.text2(0.86 if self._location else 0.62))
+        align = Qt.AlignmentFlag.AlignLeft | (
+            Qt.AlignmentFlag.AlignVCenter if n_lines < max_lines else Qt.AlignmentFlag.AlignTop
+        )
+        p.drawText(text_r, align, shown)
+        p.restore()
+
+        # 精装模式：扑克同款斜向光效（复制扫光波 + 光标跟随折光）
+        if self._fancy:
+            if self._wave_t < 1.0:
+                pos = -0.2 + 1.4 * self._wave_t
+                draw_foil_sheen(p, r, 11, pos, holo=True, strength=0.46 * math.sin(math.pi * self._wave_t))
+            elif hov > 0.02:
+                pos = 0.10 + 0.80 * self._mx + 0.12 * (self._my - 0.5)
+                draw_foil_sheen(p, r, 11, pos, holo=True, strength=0.30 * hov)
 
 
 class PasswordsView(QtWidgets.QWidget):
@@ -474,7 +669,7 @@ class _RecipeRow(Hoverable):
 
 
 class _StationCard(QtWidgets.QWidget, Themed):
-    """单个制造台卡片（彩色标题栏 + 分隔光丝 + Top 3 产物行）。"""
+    """单个制造台卡片（彩色标题栏 + 分隔光丝 + Top 3 产物行 + 精装全息彩虹光效）。"""
 
     item_copied = QtCore.Signal(str)
 
@@ -483,6 +678,12 @@ class _StationCard(QtWidgets.QWidget, Themed):
         self.place = place
         self.label = label
         self._fancy = False
+        self._hovered = False
+        self._mx = 0.5
+        self._my = 0.5
+        self._wave_start = 0.0
+        self._wave_t = 1.0
+        self._fx_timer = QtCore.QTimer(self, interval=16, timeout=self._fx_tick)
         self._rows: list[_RecipeRow] = []
         self._hook_theme()
 
@@ -491,11 +692,15 @@ class _StationCard(QtWidgets.QWidget, Themed):
         for i in range(1, 4):
             row = _RecipeRow(i, place)
             row.clicked.connect(lambda r=row: self._on_row_clicked(r))
+            row.installEventFilter(self)
             self._rows.append(row)
             lay.addWidget(row)
 
     def set_items(self, items: list[dict], sort_by: str, fancy: bool = False) -> None:
         self._fancy = fancy
+        self.setMouseTracking(fancy)
+        for row in self._rows:
+            row.setMouseTracking(fancy)
         vals: list[float] = []
         for it in items:
             v = it.get("profit") if sort_by == "profit" else it.get("profit_per_hour")
@@ -512,6 +717,51 @@ class _StationCard(QtWidgets.QWidget, Themed):
                 row.set_item(None, sort_by, ratio=0.0, fancy=fancy)
         self.update()
 
+    def _fx_tick(self) -> None:
+        t = (time.perf_counter() - self._wave_start) / 0.36
+        if t >= 1.0:
+            self._wave_t = 1.0
+            self._fx_timer.stop()
+        else:
+            self._wave_t = t
+        self.update()
+
+    def _update_cursor_pos(self, local_pt: QtCore.QPointF) -> None:
+        w = max(1, self.width())
+        h = max(1, self.height())
+        self._mx = max(0.0, min(1.0, local_pt.x() / w))
+        self._my = max(0.0, min(1.0, local_pt.y() / h))
+        self._hovered = True
+        self.update()
+
+    def eventFilter(self, obj, ev) -> bool:
+        if self._fancy and obj in self._rows:
+            et = ev.type()
+            if et == QtCore.QEvent.Type.MouseMove:
+                pt = obj.mapTo(self, ev.position().toPoint())
+                self._update_cursor_pos(QtCore.QPointF(pt))
+            elif et == QtCore.QEvent.Type.Enter:
+                self._hovered = True
+                self.update()
+        return super().eventFilter(obj, ev)
+
+    def enterEvent(self, e) -> None:
+        super().enterEvent(e)
+        self._hovered = True
+        if self._fancy:
+            self.update()
+
+    def leaveEvent(self, e) -> None:
+        super().leaveEvent(e)
+        self._hovered = False
+        if self._fancy:
+            self.update()
+
+    def mouseMoveEvent(self, e) -> None:
+        super().mouseMoveEvent(e)
+        if self._fancy:
+            self._update_cursor_pos(e.position())
+
     def _on_row_clicked(self, row: _RecipeRow) -> None:
         name = row.item_name
         if not name:
@@ -520,6 +770,12 @@ class _StationCard(QtWidgets.QWidget, Themed):
         if cb is not None:
             cb.setText(name)
         row.flash_copied()
+        if self._fancy:
+            self._wave_start = time.perf_counter()
+            self._wave_t = 0.0
+            if not self._fx_timer.isActive():
+                self._fx_timer.start()
+            self.update()
         self.item_copied.emit(name)
 
     def paintEvent(self, e) -> None:
@@ -536,21 +792,27 @@ class _StationCard(QtWidgets.QWidget, Themed):
             clip = QtGui.QPainterPath()
             clip.addRoundedRect(r, 11, 11)
             p.setClipPath(clip)
-            glow = QtGui.QRadialGradient(r.left() + 36, r.top() + 14, r.width() * 0.60)
+            glow = QtGui.QRadialGradient(r.left() + 36, r.top() + 14, r.width() * 0.65)
             gc = QtGui.QColor(sc)
-            gc.setAlphaF(0.18 if theme.dark else 0.11)
+            gc.setAlphaF(0.20 if theme.dark else 0.12)
             glow.setColorAt(0.0, gc)
             glow.setColorAt(1.0, QtGui.QColor(sc.red(), sc.green(), sc.blue(), 0))
             p.setBrush(glow)
             p.drawRect(r)
             p.restore()
+            draw_glass_specular(p, r, 11)
 
         p.setBrush(Qt.BrushStyle.NoBrush)
         bd = QtGui.QColor(sc) if self._fancy else theme.text(0.14)
         if self._fancy:
-            bd.setAlphaF(0.42 if theme.dark else 0.34)
-        p.setPen(QtGui.QPen(bd, 1.0))
+            bd.setAlphaF(0.48 if theme.dark else 0.38)
+        p.setPen(QtGui.QPen(bd, 1.05 if self._fancy else 1.0))
         p.drawRoundedRect(r, 11, 11)
+        if self._fancy:
+            in_c = QtGui.QColor(sc)
+            in_c.setAlphaF(0.24 if theme.dark else 0.20)
+            p.setPen(QtGui.QPen(in_c, 0.7))
+            p.drawRoundedRect(r.adjusted(2.6, 2.6, -2.6, -2.6), 8.6, 8.6)
 
         # 标题栏：色条 + 台名 + 右侧 Top 3 标
         p.setPen(Qt.PenStyle.NoPen)
@@ -572,6 +834,15 @@ class _StationCard(QtWidgets.QWidget, Themed):
         # 标题栏底部分隔细线
         p.setPen(QtGui.QPen(theme.text(0.08), 0.8))
         p.drawLine(QtCore.QPointF(r.x() + 10, r.y() + 27.5), QtCore.QPointF(r.right() - 10, r.y() + 27.5))
+
+        # 精装模式：全息彩虹折光（复制扫光波 + 光标跟随折光）
+        if self._fancy:
+            if self._wave_t < 1.0:
+                pos = -0.2 + 1.4 * self._wave_t
+                draw_foil_sheen(p, r, 11, pos, holo=True, strength=0.46 * math.sin(math.pi * self._wave_t))
+            elif self._hovered:
+                pos = 0.10 + 0.80 * self._mx + 0.12 * (self._my - 0.5)
+                draw_foil_sheen(p, r, 11, pos, holo=True, strength=0.28)
 
 
 class WorkshopView(QtWidgets.QWidget):

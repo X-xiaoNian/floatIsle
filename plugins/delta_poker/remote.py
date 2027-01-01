@@ -74,6 +74,21 @@ WORKSHOP_PLACES: tuple[tuple[str, str], ...] = (
 )
 WORKSHOP_LABELS: dict[str, str] = dict(WORKSHOP_PLACES)
 
+# 改枪码在线数据源（sjz.one 公开目录）
+GUNSMITH_URL_SJZ = "https://www.sjz.one/api/catalog"
+
+# 改枪码展示分类（统一口径，便于顶栏胶囊筛选）
+GUNSMITH_CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("all", "全部"),
+    ("步枪", "步枪"),
+    ("冲锋枪", "冲锋枪"),
+    ("精准射手步枪", "射手"),
+    ("狙击步枪", "狙击"),
+    ("霰弹枪", "霰弹"),
+    ("其他", "其他"),
+)
+_KNOWN_GUN_CATS = frozenset(("步枪", "冲锋枪", "精准射手步枪", "狙击步枪", "霰弹枪"))
+
 
 # ------------------------------------------------------------------ HTTP 工具
 
@@ -533,3 +548,151 @@ def fetch_workshop_profits(timeout: float = 15.0) -> dict[str, Any]:
             errors.append(f"dfapi: {e}")
 
     raise RuntimeError("；".join(errors[-2:]) or "无法获取制造台收益")
+
+
+# ------------------------------------------------------------------ 改枪码库
+
+_GUN_CODE_RE = re.compile(
+    r"(?P<weapon>[\u4e00-\u9fa5A-Za-z0-9._+/]+?)"
+    r"-(?P<mode>烽火地带|全面战场)"
+    r"-(?P<token>[A-Za-z0-9]{10,48})"
+)
+
+
+def infer_gun_category(weapon_name: str, raw_category: str = "") -> str:
+    """根据接口分类或武器名称归并到统一展示分类。"""
+    cat = (raw_category or "").strip()
+    if cat in _KNOWN_GUN_CATS:
+        return cat
+    w = (weapon_name or "").strip()
+    if "冲锋枪" in w or "紧凑突击步枪" in w:
+        return "冲锋枪"
+    if "射手步枪" in w:
+        return "精准射手步枪"
+    if "狙击" in w:
+        return "狙击步枪"
+    if "霰弹" in w:
+        return "霰弹枪"
+    if "步枪" in w:
+        return "步枪"
+    return "其他"
+
+
+def parse_gun_codes_from_text(text: str) -> list[dict[str, Any]]:
+    """从任意粘贴文本中智能提取一条或多条三角洲改枪码。
+
+    支持：
+    - 裸改枪码：`M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M`
+    - 带备注/标题的多行清单：`满改M7：M7战斗步枪-烽火地带-6M0U...`
+    """
+    if not text:
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        raw_line = line.strip()
+        if not raw_line:
+            continue
+        matches = list(_GUN_CODE_RE.finditer(raw_line))
+        if not matches:
+            continue
+        for idx, m in enumerate(matches):
+            weapon = m.group("weapon").strip()
+            mode = m.group("mode").strip()
+            token = m.group("token").strip()
+            code = f"{weapon}-{mode}-{token}"
+            if code in seen:
+                continue
+            seen.add(code)
+
+            # 若整行只有一条改枪码，把同行的其余文字提取为方案标题/备注
+            title = ""
+            if len(matches) == 1:
+                prefix = raw_line[: m.start()].strip(" ：:|-—[]【】()（）\t")
+                suffix = raw_line[m.end() :].strip(" ：:|-—[]【】()（）\t")
+                hint = prefix or suffix
+                if hint and hint != weapon:
+                    title = hint[:24]
+            if not title:
+                title = f"{weapon} 方案" if idx == 0 else f"{weapon} 方案 #{idx + 1}"
+
+            out.append({
+                "weapon": weapon,
+                "category": infer_gun_category(weapon),
+                "title": title,
+                "summary": mode,
+                "guide": "",
+                "code": code,
+                "scene": mode,
+                "pinned": False,
+                "added_at": int(time.time()),
+            })
+    return out
+
+
+def parse_gunsmith_sjz(obj: Any) -> dict[str, Any]:
+    """解析 sjz.one /api/catalog JSON。"""
+    data = obj.get("data") if isinstance(obj, dict) else None
+    raw_items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(raw_items, list):
+        raise ValueError("sjz.one 响应缺少 data.items")
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in raw_items:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("buildCode") or "").strip()
+        weapon = str(row.get("weaponName") or "").strip()
+        if not code or not weapon or code in seen:
+            continue
+        seen.add(code)
+        items.append({
+            "id": str(row.get("id") or code),
+            "weapon": weapon,
+            "category": infer_gun_category(weapon, str(row.get("category") or "")),
+            "title": str(row.get("title") or weapon).strip(),
+            "summary": str(row.get("summary") or "").strip(),
+            "guide": str(row.get("usageGuide") or "").strip(),
+            "code": code,
+            "scene": str(row.get("recommendedScene") or "").strip(),
+            "copies": int(row.get("copyCount") or 0),
+        })
+    if not items:
+        raise ValueError("sjz.one 未包含有效改枪方案")
+    return {
+        "fetched_at": int(time.time()),
+        "source": "sjz.one",
+        "total": int(data.get("total") or len(items)),
+        "pages": int(data.get("pages") or 1),
+        "items": items,
+    }
+
+
+def fetch_gunsmith_catalog(timeout: float = 12.0) -> dict[str, Any]:
+    """拉取在线热门改枪码目录（sjz.one，自动补拉多页）。"""
+    raw, _ = _open_url(
+        f"{GUNSMITH_URL_SJZ}?page=1&limit=100",
+        headers={"Accept": "application/json"},
+        timeout=timeout,
+    )
+    first = parse_gunsmith_sjz(json.loads(raw.decode("utf-8")))
+    items = list(first["items"])
+    seen = {it["code"] for it in items}
+    pages = min(5, max(1, int(first.get("pages") or 1)))
+    for pg in range(2, pages + 1):
+        try:
+            r2, _ = _open_url(
+                f"{GUNSMITH_URL_SJZ}?page={pg}&limit=100",
+                headers={"Accept": "application/json"},
+                timeout=timeout,
+            )
+            part = parse_gunsmith_sjz(json.loads(r2.decode("utf-8")))
+            for it in part["items"]:
+                if it["code"] not in seen:
+                    seen.add(it["code"])
+                    items.append(it)
+        except Exception:  # noqa: BLE001
+            break
+    first["items"] = items
+    first["total"] = len(items)
+    return first

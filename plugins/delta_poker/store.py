@@ -40,6 +40,8 @@ class CollectionStore:
         self._ws_sort: str = "profit_per_hour"
         self._pwd_cache: dict | None = None
         self._ws_cache: dict | None = None
+        self._gun_cache: dict | None = None
+        self._my_guns: list[dict] = []
         self._load()
 
     def _warn(self, msg: str) -> None:
@@ -79,6 +81,15 @@ class CollectionStore:
             wc = self._cfg.get("workshop_cache", None)
             if isinstance(wc, dict) and isinstance(wc.get("recipes"), list):
                 self._ws_cache = wc
+            gc = self._cfg.get("gunsmith_cache", None)
+            if isinstance(gc, dict) and isinstance(gc.get("items"), list):
+                self._gun_cache = gc
+            mg = self._cfg.get("my_gunsmith", [])
+            if isinstance(mg, list):
+                self._my_guns = [
+                    dict(it) for it in mg
+                    if isinstance(it, dict) and isinstance(it.get("code"), str) and it["code"].strip()
+                ]
             for deck in _VALID_DECKS:
                 raw = self._cfg.get(_cfg_key(deck), [])
                 self._decks[deck] = sanitize_owned(raw)
@@ -141,6 +152,72 @@ class CollectionStore:
         if isinstance(data, dict) and isinstance(data.get("recipes"), list):
             self._ws_cache = data
             self._save_key("workshop_cache", data)
+
+    @property
+    def gunsmith_cache(self) -> dict | None:
+        return self._gun_cache
+
+    def save_gunsmith_cache(self, data: dict) -> None:
+        if isinstance(data, dict) and isinstance(data.get("items"), list):
+            self._gun_cache = data
+            self._save_key("gunsmith_cache", data)
+
+    def my_gunsmith(self) -> list[dict]:
+        """返回用户收藏的改枪方案（置顶在前，其余按加入顺序倒序）。"""
+        pinned = [dict(x) for x in self._my_guns if x.get("pinned")]
+        normal = [dict(x) for x in self._my_guns if not x.get("pinned")]
+        return pinned + normal
+
+    def has_my_gunsmith(self, code: str) -> bool:
+        c = (code or "").strip()
+        return bool(c) and any(x.get("code") == c for x in self._my_guns)
+
+    def add_my_gunsmith(self, item: dict) -> bool:
+        """收藏或新增一条改枪方案（按 code 去重），返回是否新增。"""
+        if not isinstance(item, dict):
+            return False
+        code = str(item.get("code") or "").strip()
+        if not code or self.has_my_gunsmith(code):
+            return False
+        entry = {
+            "weapon": str(item.get("weapon") or "未知武器").strip(),
+            "category": str(item.get("category") or "其他").strip(),
+            "title": str(item.get("title") or item.get("weapon") or "未命名方案").strip(),
+            "summary": str(item.get("summary") or "").strip(),
+            "guide": str(item.get("guide") or "").strip(),
+            "code": code,
+            "scene": str(item.get("scene") or "").strip(),
+            "pinned": bool(item.get("pinned", False)),
+        }
+        self._my_guns.insert(0, entry)
+        self._save_key("my_gunsmith", self._my_guns)
+        return True
+
+    def add_many_gunsmith(self, items: list[dict]) -> int:
+        """批量导入改枪方案，返回实际新增条数。"""
+        added = 0
+        for it in reversed(items or []):
+            if self.add_my_gunsmith(it):
+                added += 1
+        return added
+
+    def remove_my_gunsmith(self, code: str) -> bool:
+        c = (code or "").strip()
+        before = len(self._my_guns)
+        self._my_guns = [x for x in self._my_guns if x.get("code") != c]
+        if len(self._my_guns) != before:
+            self._save_key("my_gunsmith", self._my_guns)
+            return True
+        return False
+
+    def toggle_pin_gunsmith(self, code: str) -> bool:
+        c = (code or "").strip()
+        for x in self._my_guns:
+            if x.get("code") == c:
+                x["pinned"] = not bool(x.get("pinned"))
+                self._save_key("my_gunsmith", self._my_guns)
+                return bool(x["pinned"])
+        return False
 
     @property
     def deck(self) -> str:

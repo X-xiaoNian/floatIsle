@@ -34,6 +34,9 @@ if HAVE_PLUGIN:
     from plugins.delta_poker.remote import (
         format_coins,
         format_duration,
+        infer_gun_category,
+        parse_gun_codes_from_text,
+        parse_gunsmith_sjz,
         parse_passwords_dfapi,
         parse_passwords_hykb_html,
         parse_passwords_itapi,
@@ -211,6 +214,40 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(reloaded.passwords_cache["items"][0]["password"], "7586")
         self.assertEqual(reloaded.workshop_cache["recipes"][0]["name"], "光学瞄具")
 
+    def test_gunsmith_store_crud_pin_and_dedup(self):
+        mem = _MemConfig()
+        ctx = _FakeCtx(cfg=mem)
+        store = CollectionStore(ctx)
+        item1 = {
+            "weapon": "M7战斗步枪",
+            "category": "步枪",
+            "title": "红点满改M7",
+            "code": "M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M",
+            "scene": "绝密",
+        }
+        item2 = {
+            "weapon": "Vector冲锋枪",
+            "category": "冲锋枪",
+            "title": "腰射满改短剑",
+            "code": "Vector冲锋枪-烽火地带-6M0UAAAA1111222233334",
+            "scene": "机密",
+        }
+        self.assertTrue(store.add_my_gunsmith(item1))
+        self.assertFalse(store.add_my_gunsmith(item1))  # 去重
+        self.assertEqual(store.add_many_gunsmith([item1, item2]), 1)
+        self.assertTrue(store.has_my_gunsmith(item1["code"]))
+
+        # 置顶 item1 排在最前
+        self.assertTrue(store.toggle_pin_gunsmith(item1["code"]))
+        self.assertEqual(store.my_gunsmith()[0]["code"], item1["code"])
+
+        # 重载持久化一致
+        reloaded = CollectionStore(ctx)
+        self.assertEqual(len(reloaded.my_gunsmith()), 2)
+        self.assertTrue(reloaded.my_gunsmith()[0]["pinned"])
+        self.assertTrue(reloaded.remove_my_gunsmith(item1["code"]))
+        self.assertEqual(len(reloaded.my_gunsmith()), 1)
+
 
 @unittest.skipUnless(HAVE_PLUGIN, "plugins/delta_poker 不存在")
 class RemoteTests(unittest.TestCase):
@@ -270,6 +307,53 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(format_coins(42500), "+4.2万")
         self.assertEqual(format_duration(5400), "1h30m")
 
+    def test_parse_gunsmith_sjz_and_text_extract(self):
+        parsed = parse_gunsmith_sjz({
+            "success": True,
+            "data": {
+                "total": 2,
+                "pages": 1,
+                "items": [
+                    {
+                        "id": 1,
+                        "weaponName": "M7战斗步枪",
+                        "category": "步枪",
+                        "title": "轻语红点满改M7",
+                        "summary": "全距离作战",
+                        "usageGuide": "压枪直下",
+                        "buildCode": "M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M",
+                        "recommendedScene": "绝密",
+                        "copyCount": 12,
+                    },
+                    {
+                        "id": 2,
+                        "weaponName": "Vector冲锋枪",
+                        "category": "冲锋枪",
+                        "title": "近战短剑",
+                        "buildCode": "Vector冲锋枪-全面战场-6M0UAAAA1111222233334",
+                        "recommendedScene": "机密",
+                    },
+                ],
+            },
+        })
+        self.assertEqual(parsed["source"], "sjz.one")
+        self.assertEqual(len(parsed["items"]), 2)
+        self.assertEqual(parsed["items"][0]["weapon"], "M7战斗步枪")
+        self.assertEqual(infer_gun_category("SR-3M紧凑突击步枪"), "冲锋枪")
+
+        raw_text = (
+            "满改M7：M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M\n"
+            "无备注重复：M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M\n"
+            "Vector冲锋枪-全面战场-6M0UAAAA1111222233334 性价比腰射\n"
+            "这是一行无关废话"
+        )
+        extracted = parse_gun_codes_from_text(raw_text)
+        self.assertEqual(len(extracted), 2)
+        self.assertEqual(extracted[0]["title"], "满改M7")
+        self.assertEqual(extracted[0]["category"], "步枪")
+        self.assertEqual(extracted[1]["title"], "性价比腰射")
+        self.assertEqual(extracted[1]["category"], "冲锋枪")
+
 
 @unittest.skipUnless(HAVE_PLUGIN and HAVE_QT, "需要 plugins/delta_poker 与 PySide6")
 class PageTests(unittest.TestCase):
@@ -291,6 +375,18 @@ class PageTests(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         self.assertIsInstance(pages[0], DeltaPokerPage)
         self.assertEqual(pages[0].key, "delta_poker")
+        self.assertEqual(pages[0].title, "三角洲行动")
+        self.assertEqual(delta_poker_pkg.title, "三角洲行动")
+
+    def test_custom_nav_icon_renders_in_navbar(self):
+        from floatisle.ui.nav import NavBar
+
+        page, _, _ = self._make_page()
+        nav = NavBar([(page.key, page.paint_glyph, page.title), ("other", "\uE80F", "主页")])
+        nav.resize(260, 36)
+        pix = nav.grab()
+        self.assertFalse(pix.isNull())
+        self.assertEqual(pix.width(), 260)
 
     def test_click_card_updates_summary_and_map_pills(self):
         page, mem, _ = self._make_page()
@@ -381,6 +477,70 @@ class PageTests(unittest.TestCase):
         self.assertFalse(page._map_pills["dam"]._linked)
         page._on_card_hovered("")
         self.assertFalse(page._map_pills["layali"]._linked)
+
+    def test_gunsmith_view_filter_import_and_render(self):
+        cache = {
+            "source": "sjz.one",
+            "fetched_at": 1798765432,
+            "items": [
+                {
+                    "id": "1",
+                    "weapon": "M7战斗步枪",
+                    "category": "步枪",
+                    "title": "轻语红点满改M7",
+                    "summary": "全距离作战",
+                    "guide": "压枪直下",
+                    "code": "M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M",
+                    "scene": "绝密",
+                },
+                {
+                    "id": "2",
+                    "weapon": "Vector冲锋枪",
+                    "category": "冲锋枪",
+                    "title": "短剑腰射",
+                    "summary": "室内爆发",
+                    "guide": "",
+                    "code": "Vector冲锋枪-烽火地带-6M0UAAAA1111222233334",
+                    "scene": "机密",
+                },
+            ],
+        }
+        page, _, _ = self._make_page({"gunsmith_cache": cache})
+        page._tab_seg.set_index(3)
+        page._on_tab_changed(3)
+        gv = page._gun_view
+        self.assertEqual(len(gv._cards), 2)
+
+        # 按分类过滤
+        gv._on_cat_changed("冲锋枪")
+        self.assertEqual(len(gv._cards), 1)
+        self.assertEqual(gv._cards[0].item["weapon"], "Vector冲锋枪")
+
+        # 恢复全部 + 关键词过滤
+        gv._on_cat_changed("all")
+        gv._search.setText("M7")
+        self.assertEqual(len(gv._cards), 1)
+        gv._search.setText("")
+
+        # 文本导入并自动切到「我的」
+        added = gv.import_text("主力AK：AKM突击步枪-烽火地带-6M0UBBBB1111222233335")
+        self.assertEqual(added, 1)
+        self.assertEqual(gv._mode, "mine")
+        self.assertEqual(len(gv._cards), 1)
+        self.assertEqual(gv._cards[0].item["title"], "主力AK")
+
+        # 双主题 + 精装闪卡离屏渲染冒烟
+        old_mode = theme.mode
+        try:
+            for mode in ("dark", "light"):
+                theme.set_mode(mode)
+                pix = page.grab()
+                self.assertFalse(pix.isNull())
+            page._on_toggle_fancy()
+            pix_fancy = page.grab()
+            self.assertFalse(pix_fancy.isNull())
+        finally:
+            theme.set_mode(old_mode)
 
 
 if __name__ == "__main__":
