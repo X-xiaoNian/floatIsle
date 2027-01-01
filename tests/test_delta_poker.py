@@ -520,13 +520,27 @@ class PageTests(unittest.TestCase):
         gv._on_cat_changed("all")
         gv._search.setText("M7")
         self.assertEqual(len(gv._cards), 1)
+
+        # 真实鼠标点击卡片中心 → 复制改枪码并亮起已复制反馈
+        card = gv._cards[0]
+        card.resize(280, 86)
+        QTest.mouseClick(card, QtCore.Qt.MouseButton.LeftButton, pos=QtCore.QPoint(100, 50))
+        self.assertTrue(card._copied)
+        self.assertEqual(
+            QtWidgets.QApplication.clipboard().text(),
+            "M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M",
+        )
+
+        # 真实鼠标点击右上星标热区 → 收藏到「我的」
+        QTest.mouseClick(card, QtCore.Qt.MouseButton.LeftButton, pos=QtCore.QPoint(264, 16))
+        self.assertTrue(page.store.has_my_gunsmith("M7战斗步枪-烽火地带-6M0U20C03HHJQHM5DHM1M"))
         gv._search.setText("")
 
-        # 文本导入并自动切到「我的」
+        # 文本导入并自动切到「我的」（加上前面星标收藏的 M7，共 2 条，新导入排首位）
         added = gv.import_text("主力AK：AKM突击步枪-烽火地带-6M0UBBBB1111222233335")
         self.assertEqual(added, 1)
         self.assertEqual(gv._mode, "mine")
-        self.assertEqual(len(gv._cards), 1)
+        self.assertEqual(len(gv._cards), 2)
         self.assertEqual(gv._cards[0].item["title"], "主力AK")
 
         # 双主题 + 精装闪卡离屏渲染冒烟

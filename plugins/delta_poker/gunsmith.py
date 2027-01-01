@@ -192,26 +192,23 @@ class _GunsmithCard(Hoverable):
         return [("fav", r_fav)]
 
     def mouseReleaseEvent(self, e) -> None:
-        if e.button() == Qt.MouseButton.LeftButton and self._pressed:
+        self._press.to(0)
+        self._kick()
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
             pos = e.position()
             for kind, ar in self._action_rects():
                 if ar.contains(pos):
-                    self._pressed = False
-                    self._scale.to(1.0)
-                    self._kick()
                     if kind == "fav":
                         self.fav_clicked.emit(self.item)
                     elif kind == "pin":
                         self.pin_clicked.emit(self.item)
                     elif kind == "del":
                         self.del_clicked.emit(self.item)
+                    e.accept()
                     return
-            if self.rect().contains(pos.toPoint()):
-                self._pressed = False
-                self._scale.to(1.0)
-                self._kick()
-                self.copy_clicked.emit(self.item)
-                return
+            self.copy_clicked.emit(self.item)
+            e.accept()
+            return
         super().mouseReleaseEvent(e)
 
     def paintEvent(self, e) -> None:
