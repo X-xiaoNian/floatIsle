@@ -392,7 +392,7 @@
   与 DeepSeek 在同一处切换（设置页 / 翻译页右上角按钮）。客户端在 `floatisle/services/youdao.py`。
 - **崩溃记录**（`floatisle/core/crash.py`）：每次启动开一个会话日志，写入 Python 异常、线程异常、
   Qt 消息、原生崩溃栈（faulthandler）、心跳与退出码，落在 `data/crash/`；启动 3.5 秒后异常退出会在
-  岛内提示「上次异常退出」。闪退取证的读法见 [README](README.md#崩溃记录)。
+  岛内提示「上次异常退出」。闪退取证的读法见 [README](README.md#故障与崩溃诊断)。
 - **开机自启自愈**：`island.autostart` 成为单一事实来源，启动时按它补写
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\floatisle`；写入后读回校验，
   失败则回退开关并提示。自启命令优先用 PE 子系统为 GUI 的 `pythonw.exe` 直连，不再依赖 WSH。
