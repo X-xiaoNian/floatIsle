@@ -227,8 +227,8 @@ class _PageGhost(QtWidgets.QWidget):
         self.t0 = time.perf_counter()
         self._dead = False
         self.setGeometry(geo)
+        # 保留 timer 供外部/测试兼容，正常帧率由 Island._tick() 单时钟同频驱动，避免双定时器撕裂闪屏
         self.timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
-        self.timer.start()
 
     def dismiss(self, restore_stack: bool = True):
         """立即退场（到点或快速连切时调用），不留残相并恢复实况 stack。"""
@@ -248,7 +248,9 @@ class _PageGhost(QtWidgets.QWidget):
     def _tick(self):
         if self._dead:
             return
-        self.setGeometry(self._island.stack.geometry())   # 几何跟随：骑着高度弹簧走
+        geo = self._island.stack.geometry()
+        if geo != self.geometry():
+            self.setGeometry(geo)
         if (time.perf_counter() - self.t0) / self.life >= 1.0:
             self.dismiss()
             return
@@ -266,6 +268,11 @@ class _PageGhost(QtWidgets.QWidget):
         t = min(1.0, (time.perf_counter() - self.t0) / self.life)
         pt = QtGui.QPainter(self)
         pt.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        # 直接按岛当前弹簧形变矩形裁剪绘制区域，彻底替代会触发分层窗闪屏的 content.setMask()
+        off = self.mapTo(self._island, QtCore.QPoint(0, 0))
+        body_local = self._island.body.translated(-off.x(), -off.y())
+        if not body_local.isEmpty():
+            pt.setClipRect(body_local.intersected(QtCore.QRectF(self.rect())))
         if self.mode == "glass":
             # 玻璃沉浮：纯页面内容下沉淡出、新页自下方轻浮淡入，真玻璃全程只画一次不闪屏
             p_out = self._ease_out(t / 0.45)
@@ -948,8 +955,17 @@ class Island(QtWidgets.QWidget):
             # 否则展开 / 收起的第一帧要等下一次心跳，最多晚 100ms 才动起来。
             self.timer.setInterval(16)
 
+    def _weather_anim_active(self) -> bool:
+        return (self.expanded and self._page_key == "weather"
+                and not bool(cfg.get("island.living.life.reduce_motion")))
+
+    def _ghost_active(self) -> bool:
+        return self._page_ghost is not None and not self._page_ghost._dead
+
     def _needs_frames(self) -> bool:
         if self.mode != "anchored" or self.drips or self._bd_prev is not None:
+            return True
+        if self._ghost_active() or self._weather_anim_active():
             return True
         for s in (self.sw, self.sh, self.content_a, self.compact_a, self.neck_s):
             if not s.rest:
@@ -985,6 +1001,7 @@ class Island(QtWidgets.QWidget):
         按 AMBIENT_MS 节流，窗口一过必画一帧（心跳兜底，任何漏标的变化最多迟
         AMBIENT_MS 现身）。跳的是 update() 请求，tick 本身照跑。"""
         if (self.mode != "anchored" or self.drips
+                or self._ghost_active()
                 or (self.living is not None and self.living.moving())
                 or self._msg_pulse_active()
                 or self.compact.busy()):
@@ -996,6 +1013,9 @@ class Island(QtWidgets.QWidget):
                 self._last_paint = time.perf_counter()
                 return True
         now = time.perf_counter()
+        if self._weather_anim_active() and now - self._last_paint >= 1 / 30.0:
+            self._last_paint = now
+            return True
         if now - self._last_paint >= AMBIENT_MS / 1000.0:
             self._last_paint = now
             return True
@@ -1096,6 +1116,8 @@ class Island(QtWidgets.QWidget):
             self._set_content_opacity(0)
 
         self._update_geometry()
+        if self._ghost_active():
+            self._page_ghost._tick()
         if not self.expanded:
             # 按压形变参数：原来在 _paint_rest 里现算现写（绘制路径不该改状态），
             # 挪到 tick 算好写进 compact，paint 只读（规范 §4.1）。
@@ -1360,15 +1382,11 @@ class Island(QtWidgets.QWidget):
             cr = self._content_rect(tw, th, lbody)
             if cr != self.content.geometry():
                 self.content.setGeometry(cr)
-            vis = lbody.toAlignedRect().intersected(cr).translated(-cr.topLeft())
-            # 只在遮罩真正变化时设置：每帧 setMask/clearMask 会让内容单独重绘一遍，出现没有玻璃底的帧
-            want = vis if vis.size() != cr.size() else None
-            if want != self._mask_rect:
-                self._mask_rect = want
-                if want is None:
-                    self.content.clearMask()
-                else:
-                    self.content.setMask(QtGui.QRegion(want))
+            # 切页高度弹簧期间不再每帧 setMask/clearMask（Windows 分层窗上 setMask 会触发
+            # 无玻璃底的子控件单独重绘，导致明显闪屏）；过渡帧由 _PageGhost 自行按 body 裁剪。
+            if self._mask_rect is not None:
+                self._mask_rect = None
+                self.content.clearMask()
 
         # ---- 毛玻璃采样（后台线程）：覆盖当前形状 + 目标形状，一次截图够整段展开动画用 ----
         self._request_backdrop()
@@ -1525,6 +1543,12 @@ class Island(QtWidgets.QWidget):
             layer = self.living.tint_layer()
             if layer is not None:
                 p.fillPath(path, layer)
+        if self.expanded and self._page_key == "weather":
+            wpg = self.page_by_key.get("weather")
+            if wpg is not None and hasattr(wpg, "weather_scene"):
+                from .pages.info import paint_weather_atmosphere
+                wt = 0.0 if cfg.get("island.living.life.reduce_motion") else (time.perf_counter() - self._t0)
+                paint_weather_atmosphere(p, path, self.body, wpg.weather_scene(), wt)
         if not self.expanded:
             pulse = self._msg_pulse_strength()
             msg_col = self._msg_pulse_col if pulse > 0.01 else self.compact.activity_color()

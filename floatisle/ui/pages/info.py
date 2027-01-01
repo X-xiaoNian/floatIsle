@@ -287,13 +287,11 @@ class GlyphLabel(QtWidgets.QWidget, Themed):
 
 
 class Hourly(QtWidgets.QWidget, Themed):
-    """逐 3 小时预报卡：毛玻璃轻卡片 + 平滑温度趋势曲线 + 降水概率。"""
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.items = []
         self.tz = None
-        self.setFixedHeight(84)
+        self.setFixedHeight(78)
         self._hook_theme()
 
     def set_items(self, items):
@@ -303,70 +301,33 @@ class Hourly(QtWidgets.QWidget, Themed):
     def paintEvent(self, e):
         from ...services.weather import weather_glyph
         p = painter(self)
-        r = QtCore.QRectF(self.rect())
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.card(0.75))
-        p.drawRoundedRect(r, 14, 14)
-        if not self.items:
-            return
-        n = len(self.items)
-        pad_x = 6.0
-        cw = (r.width() - pad_x * 2) / n
-        temps = [float(it.get("temp", 0)) for it in self.items]
-        t_lo, t_hi = min(temps), max(temps)
-        span = max(2.0, t_hi - t_lo)
-
-        # 轻量化温度趋势平滑曲线（落在图标和温度数字之间）
-        if n >= 2:
-            pts = []
-            for i, tv in enumerate(temps):
-                cx = pad_x + (i + 0.5) * cw
-                ny = 63.0 - ((tv - t_lo) / span) * 10.0
-                pts.append(QtCore.QPointF(cx, ny))
-            path = Sparkline._build_path(pts, True)
-            line_col = QtGui.QColor("#ff9f0a" if theme.dark else "#e07a00")
-            line_col.setAlpha(120)
-            p.setPen(QtGui.QPen(line_col, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawPath(path)
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(line_col)
-            for pt in pts:
-                p.drawEllipse(pt, 2.0, 2.0)
-
+        n = max(1, len(self.items))
+        cw = self.width() / n
         for i, it in enumerate(self.items):
-            x = pad_x + i * cw
-            if i == 0:
-                # 首个时段轻微胶囊高亮
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(theme.card(0.85))
-                p.drawRoundedRect(QtCore.QRectF(x + 2, 4, cw - 4, r.height() - 8), 10, 10)
-            p.setFont(ui_font(10.5, W.DemiBold if i == 0 else W.Normal, num=True))
-            p.setPen(theme.text(0.88) if i == 0 else theme.text3())
-            lbl = "现在" if i == 0 else (
-                dt.datetime.fromtimestamp(it.get("time", 0) + self.tz, dt.timezone.utc)
-                if self.tz is not None else dt.datetime.fromtimestamp(it.get("time", 0))
-            ).strftime("%H时")
-            p.drawText(QtCore.QRectF(x, 5, cw, 15), Qt.AlignmentFlag.AlignCenter, lbl)
+            x = i * cw
+            p.setFont(ui_font(11, num=True))
+            p.setPen(theme.text3())
+            p.drawText(QtCore.QRectF(x, 0, cw, 16), Qt.AlignmentFlag.AlignCenter,
+                       (dt.datetime.fromtimestamp(it.get("time", 0) + self.tz, dt.timezone.utc) if self.tz is not None
+                        else dt.datetime.fromtimestamp(it.get("time", 0))).strftime("%H时"))
             g, fam = weather_glyph(it.get("icon"))
             f = QtGui.QFont()
             f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
-            f.setPixelSize(18)
+            f.setPixelSize(19)
             p.setFont(f)
-            p.setPen(theme.text(0.92))
-            p.drawText(QtCore.QRectF(x, 20, cw, 24), Qt.AlignmentFlag.AlignCenter, g)
-            p.setFont(ui_font(12, W.DemiBold, num=True))
+            p.setPen(theme.text(0.9))
+            p.drawText(QtCore.QRectF(x, 18, cw, 28), Qt.AlignmentFlag.AlignCenter, g)
+            p.setFont(ui_font(13, W.DemiBold, num=True))
             p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(x, 42, cw, 15), Qt.AlignmentFlag.AlignCenter, f"{round(it.get('temp', 0))}°")
+            p.drawText(QtCore.QRectF(x, 46, cw, 16), Qt.AlignmentFlag.AlignCenter, f"{round(it.get('temp', 0))}°")
             pop = it.get("pop") or 0
             if pop >= 0.2:
-                p.setFont(ui_font(9.5, W.Medium, num=True))
-                p.setPen(QtGui.QColor("#5ac8fa" if theme.dark else "#1a73e8"))
-                p.drawText(QtCore.QRectF(x, 68, cw, 13), Qt.AlignmentFlag.AlignCenter, f"{round(pop * 100)}%")
+                p.setFont(ui_font(10, num=True))
+                p.setPen(QtGui.QColor("#4f9cff"))
+                p.drawText(QtCore.QRectF(x, 62, cw, 14), Qt.AlignmentFlag.AlignCenter, f"{round(pop * 100)}%")
 
 
 class Daily(QtWidgets.QWidget, Themed):
-    """未来 5 日预报卡：毛玻璃底 + 温差渐变条 + 今日当前温度指示点。"""
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.items = []
@@ -380,20 +341,15 @@ class Daily(QtWidgets.QWidget, Themed):
 
     def paintEvent(self, e):
         from ...services.weather import weather_glyph
-        p = painter(self)
-        r = QtCore.QRectF(self.rect())
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.card(0.75))
-        p.drawRoundedRect(r, 14, 14)
         if not self.items:
             return
-        inner = r.adjusted(10, 6, -10, -6)
+        p = painter(self)
         lo = min(i["min"] for i in self.items)
         hi = max(i["max"] for i in self.items)
-        rh = inner.height() / len(self.items)
+        rh = self.height() / len(self.items)
         wk = "一二三四五六日"
         for k, it in enumerate(self.items):
-            y = inner.y() + k * rh
+            y = k * rh
             d = it.get("date")
             is_today = False
             try:
@@ -402,28 +358,22 @@ class Daily(QtWidgets.QWidget, Themed):
                 name = "今天" if is_today else "周" + wk[day.weekday()]
             except Exception:  # noqa: BLE001
                 name = str(d)
-            if is_today:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(theme.card(0.7))
-                p.drawRoundedRect(QtCore.QRectF(inner.x() - 4, y + 1, inner.width() + 8, rh - 2), 8, 8)
-            p.setFont(ui_font(12, W.DemiBold if is_today else W.Medium))
-            p.setPen(theme.text() if is_today else theme.text(0.86))
-            p.drawText(QtCore.QRectF(inner.x(), y, 38, rh), Qt.AlignmentFlag.AlignVCenter, name)
+            p.setFont(ui_font(12.5, W.DemiBold if is_today else W.Medium))
+            p.setPen(theme.text())
+            p.drawText(QtCore.QRectF(0, y, 44, rh), Qt.AlignmentFlag.AlignVCenter, name)
             g, fam = weather_glyph(it.get("icon"))
             f = QtGui.QFont()
             f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
-            f.setPixelSize(15)
+            f.setPixelSize(16)
             p.setFont(f)
-            p.drawText(QtCore.QRectF(inner.x() + 38, y, 24, rh), Qt.AlignmentFlag.AlignCenter, g)
-            p.setFont(ui_font(11.5, num=True))
+            p.drawText(QtCore.QRectF(44, y, 26, rh), Qt.AlignmentFlag.AlignCenter, g)
+            p.setFont(ui_font(12, num=True))
             p.setPen(theme.text2())
-            p.drawText(QtCore.QRectF(inner.x() + 64, y, 28, rh),
-                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"{round(it['min'])}°")
+            p.drawText(QtCore.QRectF(74, y, 30, rh), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"{round(it['min'])}°")
             p.setPen(theme.text())
-            p.drawText(QtCore.QRectF(inner.right() - 28, y, 28, rh),
-                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"{round(it['max'])}°")
-            bx = inner.x() + 98
-            bw = max(24.0, inner.right() - 34 - bx)
+            p.drawText(QtCore.QRectF(self.width() - 32, y, 32, rh), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                       f"{round(it['max'])}°")
+            bx, bw = 112, self.width() - 112 - 40
             span = max(1e-6, hi - lo)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(theme.track())
@@ -439,7 +389,7 @@ class Daily(QtWidgets.QWidget, Themed):
                 cx = bx + bw * clamp((self.cur_temp - lo) / span, 0.0, 1.0)
                 cy = y + rh / 2
                 p.setBrush(QtGui.QColor(255, 255, 255, 235) if theme.dark else QtGui.QColor(24, 28, 36, 235))
-                p.drawEllipse(QtCore.QPointF(cx, cy), 3.3, 3.3)
+                p.drawEllipse(QtCore.QPointF(cx, cy), 3.2, 3.2)
 
 
 class CityChip(Hoverable):
@@ -629,126 +579,169 @@ def _weather_scene_kind(icon: str) -> str:
     return "cloudy"
 
 
-def _paint_weather_scene(p: QtGui.QPainter, r: QtCore.QRectF, kind: str, t: float) -> None:
-    """在天气页内容区底层绘制柔和氛围动效（晴/夜/云/雨/雷/雪/雾），低透明不抢文字对比度。"""
+def paint_weather_atmosphere(p: QtGui.QPainter, path: QtGui.QPainterPath, r: QtCore.QRectF,
+                             kind: str, t: float) -> None:
+    """铺满整个液态毛玻璃岛体的柔和氛围动效（由 Island._paint_glass 调用，严格裁在 path 内）。
+
+    所有光晕/云团/雪花均用径向渐变柔边绘制，无硬边几何块，与毛玻璃自然融合。
+    """
     if r.width() < 20 or r.height() < 20:
         return
     p.save()
-    clip = QtGui.QPainterPath()
-    clip.addRoundedRect(r, 18, 18)
-    p.setClipPath(clip)
+    p.setClipPath(path)
     dark = theme.dark
     w, h = r.width(), r.height()
     x0, y0 = r.x(), r.y()
 
     if kind == "sunny":
-        # 暖金阳光径向光晕 + 柔和缓慢旋转光线 + 漂浮微尘
-        cx, cy = x0 + w * 0.14, y0 + h * 0.18
-        pulse = 1.0 + 0.06 * math.sin(t * 1.1)
-        g = QtGui.QRadialGradient(cx, cy, max(w, h) * 0.56 * pulse)
-        g.setColorAt(0.0, QtGui.QColor(255, 200, 92, 68 if dark else 82))
-        g.setColorAt(0.45, QtGui.QColor(255, 168, 60, 26 if dark else 34))
-        g.setColorAt(1.0, QtGui.QColor(255, 168, 60, 0))
-        p.fillRect(r, g)
+        # 1) 右上角极柔暖阳核心光晕 + 广域暖光漫反射（无硬边三角光线）
+        cx, cy = x0 + w * 0.82, y0 + h * 0.10
+        breath = 1.0 + 0.05 * math.sin(t * 0.9)
+        g1 = QtGui.QRadialGradient(cx, cy, max(w, h) * 0.72 * breath)
+        g1.setColorAt(0.0, QtGui.QColor(255, 226, 150, 72 if dark else 92))
+        g1.setColorAt(0.28, QtGui.QColor(255, 192, 96, 38 if dark else 52))
+        g1.setColorAt(0.65, QtGui.QColor(255, 170, 72, 12 if dark else 18))
+        g1.setColorAt(1.0, QtGui.QColor(255, 170, 72, 0))
+        p.fillRect(r, g1)
+        # 2) 左上轻暖补光
+        g2 = QtGui.QRadialGradient(x0 + w * 0.16, y0 + h * 0.24, max(w, h) * 0.42)
+        g2.setColorAt(0.0, QtGui.QColor(255, 214, 130, 34 if dark else 44))
+        g2.setColorAt(1.0, QtGui.QColor(255, 214, 130, 0))
+        p.fillRect(r, g2)
+        # 3) 极淡漂浮柔焦光斑（径向渐变柔边，模拟空气中的阳光散景）
         p.setPen(Qt.PenStyle.NoPen)
-        for i in range(6):
-            ang = t * 0.12 + i * (math.pi / 3.0)
-            ray = QtGui.QPainterPath(QtCore.QPointF(cx, cy))
-            rad = max(w, h) * 0.42
-            ray.lineTo(cx + math.cos(ang - 0.09) * rad, cy + math.sin(ang - 0.09) * rad)
-            ray.lineTo(cx + math.cos(ang + 0.09) * rad, cy + math.sin(ang + 0.09) * rad)
-            ray.closeSubpath()
-            p.setBrush(QtGui.QColor(255, 224, 140, 14 if dark else 20))
-            p.drawPath(ray)
+        for i in range(7):
+            bx = x0 + ((i * 89 + 23) % 95) / 95.0 * w + math.sin(t * (0.35 + i * 0.07) + i) * 14.0
+            by = y0 + ((i * 53 + 17) % 80) / 80.0 * h + math.cos(t * (0.28 + i * 0.06) + i * 1.4) * 10.0
+            rad = 18.0 + (i % 3) * 12.0
+            a = round((20 if dark else 28) * (0.55 + 0.45 * math.sin(t * 0.7 + i * 1.9)))
+            bg = QtGui.QRadialGradient(bx, by, rad)
+            bg.setColorAt(0.0, QtGui.QColor(255, 238, 190, a))
+            bg.setColorAt(0.55, QtGui.QColor(255, 215, 135, round(a * 0.35)))
+            bg.setColorAt(1.0, QtGui.QColor(255, 215, 135, 0))
+            p.setBrush(bg)
+            p.drawEllipse(QtCore.QPointF(bx, by), rad, rad)
     elif kind == "night":
-        # 静谧靛蓝夜空光晕 + 闪烁星点
-        g = QtGui.QRadialGradient(x0 + w * 0.18, y0 + h * 0.16, max(w, h) * 0.65)
-        g.setColorAt(0.0, QtGui.QColor(96, 130, 255, 58 if dark else 46))
-        g.setColorAt(0.55, QtGui.QColor(52, 74, 168, 22 if dark else 18))
-        g.setColorAt(1.0, QtGui.QColor(30, 44, 110, 0))
+        # 静谧深靛夜空渐变 + 呼吸星光 + 偶发细流星
+        g = QtGui.QLinearGradient(x0, y0, x0, y0 + h)
+        g.setColorAt(0.0, QtGui.QColor(28, 42, 108, 72 if dark else 54))
+        g.setColorAt(0.55, QtGui.QColor(42, 62, 136, 26 if dark else 20))
+        g.setColorAt(1.0, QtGui.QColor(20, 30, 74, 0))
         p.fillRect(r, g)
         p.setPen(Qt.PenStyle.NoPen)
-        star_col = QtGui.QColor(235, 242, 255) if dark else QtGui.QColor(72, 102, 210)
-        for i in range(18):
+        for i in range(22):
             sx = x0 + ((i * 73 + 19) % 97) / 97.0 * w
-            sy = y0 + ((i * 41 + 11) % 67) / 67.0 * (h * 0.52)
-            tw = 0.30 + 0.70 * (0.5 + 0.5 * math.sin(t * (1.4 + (i % 5) * 0.35) + i * 1.7))
-            star_col.setAlpha(round((150 if dark else 110) * tw))
-            p.setBrush(star_col)
-            rad = 1.2 + (i % 3) * 0.55
+            sy = y0 + ((i * 41 + 11) % 62) / 62.0 * (h * 0.58)
+            tw = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(t * (1.2 + (i % 5) * 0.32) + i * 1.7))
+            col = QtGui.QColor(232, 242, 255) if dark else QtGui.QColor(70, 96, 200)
+            col.setAlpha(round((155 if dark else 110) * tw))
+            rad = 1.0 + (i % 3) * 0.45
+            halo = QtGui.QRadialGradient(sx, sy, rad * 3.2)
+            hc = QtGui.QColor(col)
+            hc.setAlpha(round(col.alpha() * 0.42))
+            halo.setColorAt(0.0, hc)
+            halo.setColorAt(1.0, QtGui.QColor(col.red(), col.green(), col.blue(), 0))
+            p.setBrush(halo)
+            p.drawEllipse(QtCore.QPointF(sx, sy), rad * 3.2, rad * 3.2)
+            p.setBrush(col)
             p.drawEllipse(QtCore.QPointF(sx, sy), rad, rad)
+        # 每 7.5s 划过一道极淡流星
+        m_t = t % 7.5
+        if 0.0 <= m_t < 0.65:
+            mp = m_t / 0.65
+            mx = x0 + w * (0.78 - mp * 0.32)
+            my = y0 + h * (0.08 + mp * 0.24)
+            mg = QtGui.QLinearGradient(mx, my, mx + 44, my - 22)
+            ma = round(140 * math.sin(mp * math.pi))
+            mg.setColorAt(0.0, QtGui.QColor(240, 248, 255, ma if dark else round(ma * 0.7)))
+            mg.setColorAt(1.0, QtGui.QColor(240, 248, 255, 0))
+            p.setPen(QtGui.QPen(QtGui.QBrush(mg), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QtCore.QPointF(mx, my), QtCore.QPointF(mx + 44, my - 22))
     elif kind in ("rain", "thunder"):
-        # 冷静蓝灰雨幕 + 斜向细雨丝（雷暴叠加偶发柔光闪电）
+        # 铺满的冷蓝雨天氛围 + 双景深渐变雨丝（雷暴叠加柔光闪电）
         g = QtGui.QLinearGradient(x0, y0, x0, y0 + h)
-        g.setColorAt(0.0, QtGui.QColor(76, 128, 200, 56 if dark else 48))
-        g.setColorAt(1.0, QtGui.QColor(46, 82, 140, 12 if dark else 10))
+        g.setColorAt(0.0, QtGui.QColor(60, 108, 178, 62 if dark else 50))
+        g.setColorAt(0.6, QtGui.QColor(46, 86, 148, 22 if dark else 18))
+        g.setColorAt(1.0, QtGui.QColor(36, 68, 120, 0))
         p.fillRect(r, g)
         if kind == "thunder":
-            cycle = t % 4.6
-            if 0.0 <= cycle < 0.14 or 0.20 <= cycle < 0.30:
-                flash_a = 44 if cycle < 0.14 else 28
-                p.fillRect(r, QtGui.QColor(220, 232, 255, flash_a if dark else round(flash_a * 0.75)))
-        col = QtGui.QColor(156, 210, 255, 115 if dark else 105)
-        p.setPen(QtGui.QPen(col, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        for i in range(24):
-            speed = 115.0 + (i % 5) * 28.0
-            rx = x0 + ((i * 53 + t * 22.0) % (w + 40.0)) - 20.0
-            ry = y0 + ((i * 37 + t * speed) % (h + 30.0)) - 20.0
-            length = 11.0 + (i % 4) * 3.5
-            p.drawLine(QtCore.QPointF(rx, ry), QtCore.QPointF(rx - length * 0.28, ry + length))
+            cyc = t % 5.2
+            if 0.0 <= cyc < 0.14 or 0.22 <= cyc < 0.32:
+                lg = QtGui.QRadialGradient(x0 + w * 0.65, y0 + h * 0.15, max(w, h) * 0.75)
+                fa = 58 if cyc < 0.14 else 36
+                lg.setColorAt(0.0, QtGui.QColor(225, 238, 255, fa if dark else round(fa * 0.8)))
+                lg.setColorAt(1.0, QtGui.QColor(225, 238, 255, 0))
+                p.fillRect(r, lg)
+        for i in range(28):
+            far = i < 14
+            spd = (105.0 if far else 175.0) + (i % 4) * 22.0
+            rx = x0 + ((i * 59 + t * (16.0 if far else 30.0)) % (w + 50.0)) - 25.0
+            ry = y0 + ((i * 43 + t * spd) % (h + 40.0)) - 25.0
+            ln = (12.0 if far else 19.0) + (i % 3) * 3.0
+            dx = -ln * 0.24
+            rg = QtGui.QLinearGradient(rx, ry, rx + dx, ry + ln)
+            a_tip = (65 if far else 125) if dark else (55 if far else 105)
+            rg.setColorAt(0.0, QtGui.QColor(175, 218, 255, 0))
+            rg.setColorAt(1.0, QtGui.QColor(175, 218, 255, a_tip))
+            p.setPen(QtGui.QPen(QtGui.QBrush(rg), 0.9 if far else 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QtCore.QPointF(rx, ry), QtCore.QPointF(rx + dx, ry + ln))
     elif kind == "snow":
-        # 清冷冰蓝底色 + 轻摇飘雪
+        # 冰蓝冬日天光 + 双景深柔边飘雪
         g = QtGui.QLinearGradient(x0, y0, x0, y0 + h)
-        g.setColorAt(0.0, QtGui.QColor(140, 198, 255, 48 if dark else 42))
-        g.setColorAt(1.0, QtGui.QColor(140, 198, 255, 8))
+        g.setColorAt(0.0, QtGui.QColor(135, 192, 248, 52 if dark else 44))
+        g.setColorAt(1.0, QtGui.QColor(135, 192, 248, 0))
         p.fillRect(r, g)
         p.setPen(Qt.PenStyle.NoPen)
-        flake = QtGui.QColor(245, 250, 255) if dark else QtGui.QColor(110, 165, 235)
-        for i in range(20):
-            speed = 22.0 + (i % 4) * 9.0
-            base_x = x0 + ((i * 67 + 13) % 100) / 100.0 * w
-            sx = base_x + math.sin(t * (0.9 + (i % 3) * 0.35) + i) * 14.0
-            sy = y0 + ((i * 29 + t * speed) % (h + 16.0)) - 8.0
-            flake.setAlpha(round((145 if dark else 115) * (0.55 + 0.45 * ((i % 3) / 2.0))))
-            p.setBrush(flake)
-            rad = 1.6 + (i % 3) * 0.9
+        for i in range(24):
+            far = i < 12
+            spd = (18.0 if far else 32.0) + (i % 4) * 6.0
+            bx = x0 + ((i * 67 + 13) % 100) / 100.0 * w
+            sx = bx + math.sin(t * (0.7 + (i % 3) * 0.25) + i) * (10.0 if far else 16.0)
+            sy = y0 + ((i * 31 + t * spd) % (h + 24.0)) - 12.0
+            rad = (2.2 if far else 3.8) + (i % 3) * 0.7
+            a = (90 if far else 155) if dark else (70 if far else 120)
+            fg = QtGui.QRadialGradient(sx, sy, rad)
+            c = QtGui.QColor(248, 252, 255) if dark else QtGui.QColor(115, 168, 235)
+            fg.setColorAt(0.0, QtGui.QColor(c.red(), c.green(), c.blue(), a))
+            fg.setColorAt(0.55, QtGui.QColor(c.red(), c.green(), c.blue(), round(a * 0.4)))
+            fg.setColorAt(1.0, QtGui.QColor(c.red(), c.green(), c.blue(), 0))
+            p.setBrush(fg)
             p.drawEllipse(QtCore.QPointF(sx, sy), rad, rad)
     elif kind == "fog":
-        # 柔雾分层横向缓流
+        # 铺满的柔雾分层慢流（径向/线性柔边）
         p.setPen(Qt.PenStyle.NoPen)
         for i in range(4):
-            fy = y0 + h * (0.14 + i * 0.18)
-            fx = x0 + math.sin(t * (0.28 + i * 0.08) + i * 1.6) * 28.0
-            g = QtGui.QLinearGradient(fx, fy, fx + w, fy)
-            a = (30 if dark else 36) - i * 4
-            c = QtGui.QColor(215, 224, 236, max(10, a))
-            c0 = QtGui.QColor(215, 224, 236, 0)
-            g.setColorAt(0.0, c0)
-            g.setColorAt(0.35, c)
-            g.setColorAt(0.65, c)
-            g.setColorAt(1.0, c0)
-            p.setBrush(g)
-            p.drawRoundedRect(QtCore.QRectF(x0 - 20, fy, w + 40, 26 + i * 4), 14, 14)
+            fy = y0 + h * (0.12 + i * 0.22)
+            shift = math.sin(t * (0.22 + i * 0.06) + i * 1.5) * 36.0
+            fg = QtGui.QRadialGradient(x0 + w * 0.5 + shift, fy, w * 0.65)
+            a = (36 if dark else 46) - i * 5
+            fg.setColorAt(0.0, QtGui.QColor(225, 232, 242, max(10, a)))
+            fg.setColorAt(1.0, QtGui.QColor(225, 232, 242, 0))
+            p.setBrush(fg)
+            p.fillRect(QtCore.QRectF(x0, fy - 42, w, 84), fg)
     else:
-        # 多云 / 阴：柔和飘动云团
-        g = QtGui.QLinearGradient(x0, y0, x0, y0 + h * 0.7)
-        g.setColorAt(0.0, QtGui.QColor(145, 178, 220, 38 if dark else 34))
-        g.setColorAt(1.0, QtGui.QColor(145, 178, 220, 0))
+        # 多云 / 阴：体积感径向渐变云雾团缓慢飘移（绝无硬边椭圆）
+        g = QtGui.QLinearGradient(x0, y0, x0, y0 + h * 0.75)
+        g.setColorAt(0.0, QtGui.QColor(135, 172, 218, 42 if dark else 36))
+        g.setColorAt(1.0, QtGui.QColor(135, 172, 218, 0))
         p.fillRect(r, g)
         p.setPen(Qt.PenStyle.NoPen)
-        cloud_c = QtGui.QColor(255, 255, 255, 20 if dark else 44)
-        p.setBrush(cloud_c)
-        for i in range(4):
-            cw = 110.0 + (i % 3) * 34.0
-            ch = 34.0 + (i % 2) * 10.0
-            cx = x0 + ((i * 155 + t * (9.0 + i * 2.5)) % (w + cw)) - cw
-            cy = y0 + 10.0 + (i % 3) * 26.0
-            p.drawEllipse(QtCore.QRectF(cx, cy, cw, ch))
+        for i in range(5):
+            rad = 85.0 + (i % 3) * 32.0
+            cx = x0 + ((i * 155 + t * (7.0 + i * 1.8)) % (w + rad * 2.0)) - rad
+            cy = y0 + 18.0 + (i % 3) * 28.0
+            cg = QtGui.QRadialGradient(cx, cy, rad)
+            a = 30 if dark else 54
+            cg.setColorAt(0.0, QtGui.QColor(255, 255, 255, a))
+            cg.setColorAt(0.5, QtGui.QColor(255, 255, 255, round(a * 0.35)))
+            cg.setColorAt(1.0, QtGui.QColor(255, 255, 255, 0))
+            p.setBrush(cg)
+            p.drawEllipse(QtCore.QPointF(cx, cy), rad, rad * 0.52)
     p.restore()
 
 
 class WeatherPage(Page):
-    key, glyph, title, height = "weather", G.CLOUD, "天气", 328
+    key, glyph, title, height = "weather", G.CLOUD, "天气", 318
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -757,8 +750,6 @@ class WeatherPage(Page):
         self.chips: list[CityChip] = []
         self._pending_add = False
         self._scene = "cloudy"
-        self._scene_t0 = time.perf_counter()
-        self._scene_timer = QtCore.QTimer(self, interval=40, timeout=self.update)
         self._cand = CandidateList()
         self._cand.picked.connect(self._pick)
         self._cand.cancelled.connect(self._end_add)
@@ -1072,36 +1063,24 @@ class WeatherPage(Page):
             self._end_add()
         return False
 
-    def paintEvent(self, e):
-        if not self.body.isVisible():
-            return
-        r = QtCore.QRectF(self.body.geometry())
-        if r.isEmpty():
-            return
-        p = painter(self)
-        t = 0.0 if cfg.get("island.living.life.reduce_motion") else (time.perf_counter() - self._scene_t0)
-        _paint_weather_scene(p, r, self._scene, t)
+    def weather_scene(self) -> str:
+        """当前选中城市的背景动效场景名，供 Island._paint_glass 全幅铺满绘制。"""
+        return self._scene
 
     def on_show(self):
         super().on_show()
         if self.data:
             self.select(self.sel)
-        if not cfg.get("island.living.life.reduce_motion"):
-            self._scene_t0 = time.perf_counter()
-            self._scene_timer.start()
-        self.update()
-
-    def on_hide(self):
-        super().on_hide()
-        self._scene_timer.stop()
+        if self.island is not None:
+            self.island._kick()
 
 
 class Facts(QtWidgets.QWidget, Themed):
-    """详情网格：毛玻璃轻卡片内两行四列，标签与等宽数值两端对齐不拥挤。"""
+    """详情网格：两行四列的小标签。"""
     def __init__(self, parent=None):
         super().__init__(parent)
         self.items: list[tuple[str, str]] = []
-        self.setFixedHeight(48)
+        self.setFixedHeight(44)
         self._hook_theme()
 
     def set_items(self, items):
@@ -1110,27 +1089,17 @@ class Facts(QtWidgets.QWidget, Themed):
 
     def paintEvent(self, e):
         p = painter(self)
-        r = QtCore.QRectF(self.rect())
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(theme.card(0.75))
-        p.drawRoundedRect(r, 14, 14)
-        inner = r.adjusted(10, 4, -10, -4)
         cols = 4
-        cw = inner.width() / cols
-        rh = inner.height() / 2
+        cw = self.width() / cols
+        rh = self.height() / 2
         for i, (k, v) in enumerate(self.items[:8]):
-            col_i, row_i = i % cols, i // cols
-            x, y = inner.x() + col_i * cw, inner.y() + row_i * rh
-            if col_i > 0:
-                p.setPen(QtGui.QPen(theme.text3(0.14), 1))
-                p.drawLine(QtCore.QPointF(x, y + 4), QtCore.QPointF(x, y + rh - 4))
-            cell = QtCore.QRectF(x + (8 if col_i > 0 else 2), y, cw - (14 if col_i > 0 else 8), rh)
-            p.setFont(ui_font(10.5))
+            x, y = (i % cols) * cw, (i // cols) * rh
+            p.setFont(ui_font(11))
             p.setPen(theme.text3())
-            p.drawText(cell, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, k)
-            p.setFont(ui_font(11.5, W.Medium, num=True))
+            p.drawText(QtCore.QRectF(x, y, 48, rh), Qt.AlignmentFlag.AlignVCenter, k)
+            p.setFont(ui_font(12, W.Medium, num=True))
             p.setPen(theme.text())
-            p.drawText(cell, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, v)
+            p.drawText(QtCore.QRectF(x + 48, y, cw - 50, rh), Qt.AlignmentFlag.AlignVCenter, v)
 
 
 _ = (cfg, clamp)
