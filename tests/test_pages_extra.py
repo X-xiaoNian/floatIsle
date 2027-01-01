@@ -276,8 +276,10 @@ class PageTests(unittest.TestCase):
 
         ctx = SimpleNamespace(perf=FakePerf())
         page = PerfPage(ctx)
+        page.HIDE_STOP_MS = 0
         self.addCleanup(page.deleteLater)
         page.on_show()
+        page._start_perf()
         self.assertIn("start", calls)
         page.set_data({
             "cpu": 82.0, "cpu_count": 16, "mem_pct": 64.0,
@@ -314,20 +316,22 @@ class PageTests(unittest.TestCase):
         page = ControlsPage(ctx)
         self.addCleanup(page.deleteLater)
 
-        # 未运行 Clash 时保持紧凑高度且隐藏 Clash 卡片
+        # 未运行代理时保持紧凑高度且隐藏中间行
         self.assertEqual(page.height, ControlsPage.HEIGHT_BASE)
-        self.assertFalse(page.card.isVisibleTo(page))
+        self.assertFalse(page.mid_row.isVisibleTo(page))
 
-        # 检测到 Clash 运行时展开卡片并调高页面
+        # 检测到 Clash 运行时满宽展开卡片，不显示右半系统工具卡
         page.set_clash({"ok": True, "mode": "rule", "sysproxy": True, "tun": False,
                         "up": 1024, "down": 2048, "node": "a@hk01.test", "delay": 42})
         self.assertTrue(page.card.isVisibleTo(page))
+        self.assertFalse(page.v2_side_card.isVisibleTo(page))
         self.assertEqual(page.height, ControlsPage.HEIGHT_CLASH)
 
-        # 检测到 v2rayN 运行时展开卡片，隐藏 Clash 专属的模式/TUN 控件
+        # 检测到 v2rayN 运行时 50/50 拆分（左 v2rayN + 右系统工具），隐藏 Clash 专属控件
         page.set_clash({"ok": True, "backend": "v2rayn", "sysproxy": True, "tun": False,
                         "port": 10808, "node": "日本东京 01", "delay": 68})
         self.assertTrue(page.card.isVisibleTo(page))
+        self.assertTrue(page.v2_side_card.isVisibleTo(page))
         self.assertEqual(page.height, ControlsPage.HEIGHT_CLASH)
         self.assertEqual(page.clash_state.text(), "v2rayN")
         self.assertFalse(page.mode.isVisibleTo(page))
@@ -335,7 +339,7 @@ class PageTests(unittest.TestCase):
 
         # 代理退出后自动收回，避免空旷
         page.set_clash({"ok": False})
-        self.assertFalse(page.card.isVisibleTo(page))
+        self.assertFalse(page.mid_row.isVisibleTo(page))
         self.assertEqual(page.height, ControlsPage.HEIGHT_BASE)
 
         # 保持唤醒开关状态切换

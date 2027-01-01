@@ -7,7 +7,7 @@ import os
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from ...core.bg import run_bg
+from ...core.bg import launch, run_bg
 from ...core.config import cfg
 from ..anim import clamp
 from ..theme import G, THEME_NAMES, W, icon_font, theme, ui_font
@@ -143,8 +143,10 @@ class _QuickAction(Hoverable):
         p.scale(s, s)
         p.translate(-r.center())
         if self._hover.x > 0.01:
+            bg = QtGui.QColor(theme.hover())
+            bg.setAlphaF(bg.alphaF() * clamp(self._hover.x, 0.0, 1.0))
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(theme.hover(self._hover.x))
+            p.setBrush(bg)
             p.drawRoundedRect(r, 10, 10)
         p.setFont(icon_font(13))
         ifm = QtGui.QFontMetrics(p.font())
@@ -273,7 +275,7 @@ class ControlsPage(Page):
 
         top_row = hbox((self.sliders_card, 1), gw, spacing=10)
 
-        # ---- 中间：Clash 卡片（仅在 Clash Verge 运行时展开显示，不运行则零占位）----
+        # ---- 中间：代理卡片（Clash 满宽；v2rayN 左半 + 右半系统工具卡；未运行则零占位）----
         self.card = Card(radius=18)
         self.mode = Segmented([n for _, n in MODES])
         self.mode.setFixedWidth(156)
@@ -289,14 +291,35 @@ class ControlsPage(Page):
         self.node.setMaximumWidth(175)
         self.speed = Label("", 11.5, level=2, num=True)
         self.clash_state = Label("Clash Verge", 13, W.DemiBold)
-        openv = IconButton(G.OPEN, 26, 12, "打开 Clash Verge")
-        openv.clicked.connect(lambda: ctx.clash.open_app())
+        self.open_proxy = IconButton(G.OPEN, 26, 12, "打开代理客户端")
+        self.open_proxy.clicked.connect(lambda: ctx.clash.open_app())
         self.card.setLayout(vbox(
-            hbox(self.clash_state, None, self.speed, openv, spacing=6),
+            hbox(self.clash_state, None, self.speed, self.open_proxy, spacing=6),
             hbox(self.mode, self.proxy, self.tun, None, self.node, spacing=6),
             spacing=6, margins=(14, 10, 10, 10),
         ))
         self.card.hide()
+
+        # v2rayN 时的右半卡：高频系统工具（与左半 v2rayN 卡严格等高对齐）
+        self.v2_side_card = Card(radius=18)
+        mixer_btn = IconButton(G.VOLUME, 26, 12, "音量合成器")
+        mixer_btn.clicked.connect(lambda: self._open_settings("ms-settings:apps-volume"))
+        btn_taskmgr = PillButton("任务管理", G.PULSE, height=28)
+        btn_term = PillButton("终端", G.TERMINAL, height=28)
+        btn_calc = PillButton("计算器", G.APPS, height=28)
+        btn_taskmgr.clicked.connect(lambda: self._launch_tool("taskmgr.exe"))
+        btn_term.clicked.connect(self._open_terminal)
+        btn_calc.clicked.connect(lambda: self._launch_tool("calc.exe"))
+        self.v2_side_card.setLayout(vbox(
+            hbox(Label("系统工具", 13, W.DemiBold), None, mixer_btn, spacing=6),
+            hbox((btn_taskmgr, 1), (btn_term, 1), (btn_calc, 1), spacing=6),
+            spacing=6, margins=(14, 10, 10, 10),
+        ))
+        self.v2_side_card.hide()
+
+        self.mid_row = QtWidgets.QWidget()
+        self.mid_row.setLayout(hbox((self.card, 1), (self.v2_side_card, 1), spacing=8))
+        self.mid_row.hide()
 
         # ---- 底部：全宽快捷系统操作条 ----
         self.quick_bar = Card(radius=16)
@@ -317,9 +340,20 @@ class ControlsPage(Page):
             spacing=4, margins=(6, 5, 6, 5),
         ))
 
-        self.setLayout(vbox(top_row, self.card, self.quick_bar, None, spacing=8))
+        self.setLayout(vbox(top_row, self.mid_row, self.quick_bar, None, spacing=8))
 
     # --- 动作 ---
+    def _launch_tool(self, exe: str):
+        launch(exe)
+        if self.island:
+            self.island.collapse()
+
+    def _open_terminal(self):
+        if not launch("wt.exe"):
+            launch("powershell.exe")
+        if self.island:
+            self.island.collapse()
+
     def _open_settings(self, uri: str):
         try:
             os.startfile(uri)  # noqa: S606
@@ -430,8 +464,10 @@ class ControlsPage(Page):
         self._clash = d
         ok = bool(d.get("ok"))
         is_v2 = d.get("backend") == "v2rayn"
-        # 只有检测到代理客户端（Clash Verge / v2rayN）在运行时才显示代理卡片，并同步自适应高度
+        # 只有检测到代理客户端（Clash Verge / v2rayN）在运行时才显示中间行，并同步自适应高度
+        self.mid_row.setVisible(ok)
         self.card.setVisible(ok)
+        self.v2_side_card.setVisible(ok and is_v2)
         self.set_height(self.HEIGHT_CLASH if ok else self.HEIGHT_BASE)
         self.mode.setVisible(ok and not is_v2)
         self.tun.setVisible(ok and not is_v2)
@@ -442,12 +478,14 @@ class ControlsPage(Page):
             if is_v2:
                 self.clash_state.setText("v2rayN")
                 tun_tag = "TUN · " if d.get("tun") else ""
-                self.speed.setText(f"{tun_tag}127.0.0.1:{port}")
-                self.node.setMaximumWidth(280)
+                self.speed.setText(f"{tun_tag}:{port}")
+                self.open_proxy.setToolTip("打开 v2rayN")
+                self.node.setMaximumWidth(175)
                 self.node.setToolTip("点击测试当前代理延迟")
             else:
                 self.clash_state.setText("Clash Verge")
                 self.speed.setText(f"↑ {fmt_bytes(d.get('up', 0), True)}   ↓ {fmt_bytes(d.get('down', 0), True)}")
+                self.open_proxy.setToolTip("打开 Clash Verge")
                 self.node.setMaximumWidth(175)
                 self.node.setToolTip("切换节点 / 测速")
                 keys = [k for k, _ in MODES]
@@ -713,6 +751,7 @@ class _ProcessList(QtWidgets.QWidget, Themed):
 
 class PerfPage(Page):
     key, glyph, title, height = "perf", G.PULSE, "性能", 304
+    HIDE_STOP_MS = 12000
 
     def __init__(self, ctx):
         super().__init__(ctx)
@@ -761,7 +800,12 @@ class PerfPage(Page):
             hbox((self.net, 3), (topcard, 2), spacing=8),
             spacing=8,
         ))
-        self.ttimer = QtCore.QTimer(self, interval=3000, timeout=self._top)
+        self.ttimer = QtCore.QTimer(self, interval=4000, timeout=self._top)
+        # 切页动画约 260ms：错开动画窗口再启冷采样与进程遍历，避免 GIL 争抢造成切页掉帧
+        self._start_timer = QtCore.QTimer(self, singleShot=True, interval=160, timeout=self._start_perf)
+        self._top_delay = QtCore.QTimer(self, singleShot=True, interval=320, timeout=self._kick_top)
+        # 离页后保活 12 秒再停线程与 PDH：短时间内来回切页零冷启动、零卡顿
+        self._stop_timer = QtCore.QTimer(self, singleShot=True, interval=self.HIDE_STOP_MS, timeout=self._stop_perf)
 
     def _on_sort_changed(self, idx: int):
         self._top_sort = "mem" if idx == 1 else "cpu"
@@ -802,33 +846,57 @@ class PerfPage(Page):
                 return
             if rows:
                 self.top_list.set_rows(rows, sort_by)
-                # 冷启动首拍还没 CPU 增量：先展示内存排行，500ms 后补采一次真实 CPU%
+                # 冷启动首拍还没 CPU 增量：先展示内存排行，700ms 后补采一次真实 CPU%
                 if sort_by == "cpu" and any(not r.get("primed", True) for r in rows):
-                    QtCore.QTimer.singleShot(500, self._top)
+                    QtCore.QTimer.singleShot(700, self._top)
 
         def fail(_ex):
             self._top_busy = False
 
         run_bg(self.ctx.perf.top_processes, 4, sort_by, on_done=done, on_error=fail)
 
-    def on_show(self):
-        super().on_show()
-        # 采样线程只在页面露脸时跑：1 Hz 常驻采样对「从不打开性能页」的人是白烧 CPU
+    def _start_perf(self):
+        if not self.active:
+            return
         try:
             self.ctx.perf.start()
         except Exception:      # noqa: BLE001
             pass
-        st = getattr(self.ctx.perf, "state", None)
-        if st:
-            self.set_data(st)
-        self._top()
-        self.ttimer.start()
 
-    def on_hide(self):
-        super().on_hide()
-        self.ttimer.stop()
-        self._top_busy = False
+    def _stop_perf(self):
+        if self.active:
+            return
         try:
             self.ctx.perf.stop()
         except Exception:      # noqa: BLE001
             pass
+
+    def _kick_top(self):
+        if not self.active:
+            return
+        self._top()
+        self.ttimer.start()
+
+    def on_show(self):
+        super().on_show()
+        self._stop_timer.stop()
+        st = getattr(self.ctx.perf, "state", None)
+        if st:
+            self.set_data(st)
+            self._start_perf()
+        else:
+            # 首次冷启动错开 160ms，让岛的弹簧展开动画先丝滑跑完
+            self._start_timer.start()
+        # 进程扫描延迟 320ms，彻底避开切页过渡帧
+        self._top_delay.start()
+
+    def on_hide(self):
+        super().on_hide()
+        self._start_timer.stop()
+        self._top_delay.stop()
+        self.ttimer.stop()
+        self._top_busy = False
+        if self.HIDE_STOP_MS > 0:
+            self._stop_timer.start(self.HIDE_STOP_MS)
+        else:
+            self._stop_perf()

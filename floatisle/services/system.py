@@ -1286,7 +1286,10 @@ class PerfService(QtCore.QObject):
         with self._proc_lock:
             cold = not self._procs
             seen = set()
-            for p in psutil.process_iter():
+            for idx, p in enumerate(psutil.process_iter()):
+                if (idx & 31) == 31:
+                    # 每遍历 32 个进程主动让出 GIL，避免 Windows 上数百次 OpenProcess 拖卡主线程 60fps 动画
+                    time.sleep(0.001)
                 pid = p.pid
                 if pid == 0:
                     continue

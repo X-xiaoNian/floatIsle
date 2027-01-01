@@ -96,6 +96,7 @@ class G:
     SEND = "\uE724"
     LOCK = "\uE72E"
     MOON = "\uE708"
+    TERMINAL = "\uE756"
 
 
 def ui_font(px: float, weight: QtGui.QFont.Weight = QtGui.QFont.Weight.Normal, num: bool = False) -> QtGui.QFont:
