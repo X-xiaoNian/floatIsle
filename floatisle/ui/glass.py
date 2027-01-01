@@ -120,6 +120,8 @@ class Backdrop(QtCore.QObject):
         self.hwnd = 0
         self.self_exclude = False
         self._started = False
+        # 后台线程私有的 GDI 复用缓冲：(mdc, hbmp, old_obj, bits_ptr, tw, th)
+        self._gdi_buf: tuple | None = None
 
     def start(self):
         if not self._started:
@@ -161,29 +163,81 @@ class Backdrop(QtCore.QObject):
         if urgent or moved:
             self._wake.set()
 
+    def _release_gdi(self):
+        buf = self._gdi_buf
+        self._gdi_buf = None
+        if buf is None:
+            return
+        mdc, hbmp, old, _, _, _ = buf
+        try:
+            if mdc and old:
+                _gdi.SelectObject(mdc, old)
+        finally:
+            if hbmp:
+                _gdi.DeleteObject(hbmp)
+            if mdc:
+                _gdi.DeleteDC(mdc)
+
+    def _grab_reused(self, px: int, py: int, pw: int, ph: int, tw: int, th: int) -> QtGui.QImage | None:
+        """在后台线程内复用 CompatibleDC 与 DIBSection，避免每帧反复分配销毁 GDI 对象。"""
+        sdc = _u32.GetDC(None)
+        if not sdc:
+            return None
+        img = None
+        try:
+            buf = self._gdi_buf
+            if buf is None or buf[4] != tw or buf[5] != th:
+                self._release_gdi()
+                mdc = _gdi.CreateCompatibleDC(sdc)
+                if not mdc:
+                    return None
+                bmi = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), tw, -th, 1, 32, 0, 0, 0, 0, 0, 0)
+                bits = ctypes.c_void_p()
+                hbmp = _gdi.CreateDIBSection(mdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+                if not (hbmp and bits.value):
+                    if hbmp:
+                        _gdi.DeleteObject(hbmp)
+                    _gdi.DeleteDC(mdc)
+                    return None
+                old = _gdi.SelectObject(mdc, hbmp)
+                _gdi.SetStretchBltMode(mdc, HALFTONE)
+                _gdi.SetBrushOrgEx(mdc, 0, 0, None)
+                buf = (mdc, hbmp, old, bits, tw, th)
+                self._gdi_buf = buf
+            mdc, _, _, bits, _, _ = buf
+            if _gdi.StretchBlt(mdc, 0, 0, tw, th, sdc, px, py, pw, ph, SRCCOPY):
+                raw = ctypes.string_at(bits.value, tw * th * 4)
+                img = QtGui.QImage(raw, tw, th, tw * 4, QtGui.QImage.Format.Format_RGB32).copy()
+        finally:
+            _u32.ReleaseDC(None, sdc)
+        return img
+
     def _run(self):
         last = 0.0
-        while not self._stop:
-            with self._lock:
-                interval = self._interval
-            self._wake.wait(max(0.0, interval - (time.perf_counter() - last)))
-            self._wake.clear()
-            if self._stop:
-                break
-            # 两次截图之间至少隔 1/45s，避免被连续唤醒时占满 CPU
-            gap = time.perf_counter() - last
-            if gap < 1 / 45:
-                time.sleep(1 / 45 - gap)
-            with self._lock:
-                want = self._want
-            if want is None:
-                continue
-            last = time.perf_counter()
-            try:
-                self._capture(*want)
-            except Exception:  # noqa: BLE001
-                import traceback
-                traceback.print_exc()
+        try:
+            while not self._stop:
+                with self._lock:
+                    interval = self._interval
+                self._wake.wait(max(0.0, interval - (time.perf_counter() - last)))
+                self._wake.clear()
+                if self._stop:
+                    break
+                # 两次截图之间至少隔 1/45s，避免被连续唤醒时占满 CPU
+                gap = time.perf_counter() - last
+                if gap < 1 / 45:
+                    time.sleep(1 / 45 - gap)
+                with self._lock:
+                    want = self._want
+                if want is None:
+                    continue
+                last = time.perf_counter()
+                try:
+                    self._capture(*want)
+                except Exception:  # noqa: BLE001
+                    import traceback
+                    traceback.print_exc()
+        finally:
+            self._release_gdi()
 
     def _capture(self, r: QtCore.QRect, phys):
         tw, th = max(2, r.width() // DOWN), max(2, r.height() // DOWN)
@@ -191,7 +245,7 @@ class Backdrop(QtCore.QObject):
         if toggle:
             _u32.SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE)
         try:
-            img = grab_tiny(phys[0], phys[1], phys[2], phys[3], tw, th)
+            img = self._grab_reused(phys[0], phys[1], phys[2], phys[3], tw, th)
         finally:
             if toggle:
                 _u32.SetWindowDisplayAffinity(self.hwnd, 0)

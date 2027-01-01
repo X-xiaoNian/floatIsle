@@ -631,7 +631,7 @@ class Row(QtWidgets.QWidget, Themed):
 
 def _autostart_api():
     try:
-        from ...app import autostart_enabled, set_autostart
+        from ...core.autostart import autostart_enabled, set_autostart
         return autostart_enabled, set_autostart
     except Exception:  # noqa: BLE001
         return None, None

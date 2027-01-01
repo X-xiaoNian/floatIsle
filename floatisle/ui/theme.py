@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import functools
+
 from PySide6 import QtCore, QtGui
 
 UI_FAMILIES = ["HarmonyOS Sans", "MiSans", "Segoe UI Variable Text", "Microsoft YaHei UI", "Segoe UI"]
@@ -99,20 +101,31 @@ class G:
     TERMINAL = "\uE756"
 
 
-def ui_font(px: float, weight: QtGui.QFont.Weight = QtGui.QFont.Weight.Normal, num: bool = False) -> QtGui.QFont:
+@functools.lru_cache(maxsize=128)
+def _ui_font_cached(px: int, weight: int, num: bool) -> QtGui.QFont:
     f = QtGui.QFont()
     f.setFamilies(NUM_FAMILIES + UI_FAMILIES if num else UI_FAMILIES)
-    f.setPixelSize(max(1, round(px)))
-    f.setWeight(weight)
+    f.setPixelSize(px)
+    f.setWeight(QtGui.QFont.Weight(weight))
     f.setHintingPreference(QtGui.QFont.HintingPreference.PreferNoHinting)
     return f
 
 
-def icon_font(px: float) -> QtGui.QFont:
+def ui_font(px: float, weight: QtGui.QFont.Weight = QtGui.QFont.Weight.Normal, num: bool = False) -> QtGui.QFont:
+    # 返回隐式共享副本（CoW 原子引用计数），既避免每帧重解析字体族，又防调用方原地修改污染缓存
+    return QtGui.QFont(_ui_font_cached(max(1, round(px)), int(weight), bool(num)))
+
+
+@functools.lru_cache(maxsize=64)
+def _icon_font_cached(px: int) -> QtGui.QFont:
     f = QtGui.QFont()
     f.setFamilies(ICON_FAMILIES)
-    f.setPixelSize(max(1, round(px)))
+    f.setPixelSize(px)
     return f
+
+
+def icon_font(px: float) -> QtGui.QFont:
+    return QtGui.QFont(_icon_font_cached(max(1, round(px))))
 
 
 W = QtGui.QFont.Weight

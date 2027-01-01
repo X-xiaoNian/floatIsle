@@ -23,6 +23,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core.config import cfg
 from ..core.crash import note, warn
+from . import dragghost
 from .anim import Spring, clamp, lerp, smooth
 from .compact import CompactView
 from .glass import Backdrop, exclude_from_capture
@@ -198,63 +199,60 @@ class _BlankDoubleClick(QtCore.QObject):
         return False
 
 
-class _PageGhost(QtWidgets.QWidget):
-    """M1 页面切换过渡层（v7 透明双帧版，island.page_transition）：
+class _PageGhost:
+    """M1 页面切换过渡状态（v8 单画布原子合成版，island.page_transition）：
     dissolve 溶解 / push 推移 / glass 玻璃沉浮。
 
-    核心防闪屏设计：
-    - 旧帧 `pm` 与新帧 `pm_new` 均只抓取「纯页面透明像素」（不包含岛的毛玻璃底），
-      过渡期间临时隐藏 `stack`（保留占位尺寸 `setRetainSizeWhenHidden(True)`），
-      由岛自身 `paintEvent` 单次绘制真玻璃——彻底消除旧版 `self.grab()` 把半透玻璃
-      叠画两遍导致的亮度跳变/闪屏，以及新旧页直接重叠的糊影；
-    - 新帧按目标页最终高度预排版抓取，过渡结束显示实况 `stack` 时零跳动、零错位；
-    - 快速连切时直接截取当前幽灵中途帧作为下一次过渡起点，衔接连续；
-    - dismiss 的 `_dead` 早退先于一切 C++ 调用，并确保恢复 `stack.show()`。
+    核心防闪屏设计（彻底解决旧版子 QWidget 显隐/重排导致的闪屏）：
+    - 不再创建独立的可见子 QWidget，不再触发分层窗口的子控件 show/hide/setGeometry 抖动；
+    - 过渡帧由 Island.paintEvent 在绘制完毛玻璃后、同一 QPainter 事务内直接按液态路径
+      self.path 裁剪并原子合成，从根源上消除毛玻璃与页面内容不同步、圆角裁切越界与双倍叠画；
+    - 修正三套曲线为等亮度互补交叉融合（无中段全透空窗），连切时直接离屏合成当前过渡帧
+      作为下一次的旧帧起点，衔接丝滑无跳变；
+    - 仅在过渡动画结束且岛体高度弹簧基本落位后才恢复实况 stack.show()，杜绝收尾露边闪跳。
     """
 
-    DRIFT_PX = 12.0                  # dissolve 水平微漂幅度
-    LIFE_BY_MODE = {"dissolve": 0.22, "push": 0.28, "glass": 0.28}
+    DRIFT_PX = 8.0
+    LIFE_BY_MODE = {"dissolve": 0.18, "push": 0.22, "glass": 0.22}
+    MAX_WAIT_S = 0.42                # 高度弹簧兜底上限，绝不无限卡住 stack 显示
 
-    def __init__(self, parent, pm_old: QtGui.QPixmap, pm_new: QtGui.QPixmap | None,
-                 direction: int, geo: QtCore.QRect, island, mode: str):
-        super().__init__(parent)
+    def __init__(self, pm_old: QtGui.QPixmap, pm_new: QtGui.QPixmap | None,
+                 direction: int, island, mode: str):
         self.mode = mode
         self.pm = pm_old
         self.pm_new = pm_new
         self.dir = direction
-        self._island = island        # 几何跟随：每帧重读实况 stack rect
-        self.life = self.LIFE_BY_MODE.get(mode, 0.22)
+        self._island = island
+        self.life = self.LIFE_BY_MODE.get(mode, 0.18)
         self.t0 = time.perf_counter()
         self._dead = False
-        self.setGeometry(geo)
-        # 保留 timer 供外部/测试兼容，正常帧率由 Island._tick() 单时钟同频驱动，避免双定时器撕裂闪屏
-        self.timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
 
     def dismiss(self, restore_stack: bool = True):
         """立即退场（到点或快速连切时调用），不留残相并恢复实况 stack。"""
         if self._dead:
             return
         self._dead = True
-        self.timer.stop()
         if restore_stack:
             try:
                 self._island.stack.show()
+                self._island.update()
             except RuntimeError:
                 pass
-        self.hide()
-        self.setParent(None)
-        self.deleteLater()
+        if self._island._page_ghost is self:
+            self._island._page_ghost = None
+
+    def progress(self) -> float:
+        return clamp((time.perf_counter() - self.t0) / self.life, 0.0, 1.0)
 
     def _tick(self):
         if self._dead:
             return
-        geo = self._island.stack.geometry()
-        if geo != self.geometry():
-            self.setGeometry(geo)
-        if (time.perf_counter() - self.t0) / self.life >= 1.0:
-            self.dismiss()
-            return
-        self.update()
+        elapsed = time.perf_counter() - self.t0
+        if elapsed >= self.life:
+            # 高度弹簧还没到位时多撑几帧再切回实况 stack，避免子控件超出正在变形的毛玻璃造成闪跳
+            sh_close = abs(self._island.sh.x - self._island.sh.target) <= 3.0
+            if sh_close or elapsed >= self.MAX_WAIT_S:
+                self.dismiss()
 
     @staticmethod
     def _ease_out(x: float) -> float:
@@ -262,47 +260,72 @@ class _PageGhost(QtWidgets.QWidget):
         inv = 1.0 - x
         return 1.0 - inv * inv * inv
 
-    def paintEvent(self, e):
+    @staticmethod
+    def _smooth(x: float) -> float:
+        x = clamp(x, 0.0, 1.0)
+        return x * x * (3.0 - 2.0 * x)
+
+    def paint(self, pt: QtGui.QPainter, ox: float, oy: float, w: float, h: float):
+        """在指定原点 (ox, oy) 处绘制当前过渡帧（由 Island.paintEvent 统一裁剪与调用）。"""
         if self._dead:
             return
-        t = min(1.0, (time.perf_counter() - self.t0) / self.life)
-        pt = QtGui.QPainter(self)
-        pt.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
-        # 直接按岛当前弹簧形变矩形裁剪绘制区域，彻底替代会触发分层窗闪屏的 content.setMask()
-        off = self.mapTo(self._island, QtCore.QPoint(0, 0))
-        body_local = self._island.body.translated(-off.x(), -off.y())
-        if not body_local.isEmpty():
-            pt.setClipRect(body_local.intersected(QtCore.QRectF(self.rect())))
+        t = self.progress()
+        base_op = pt.opacity()
+        pt.save()
+        pt.translate(ox, oy)
         if self.mode == "glass":
-            # 玻璃沉浮：纯页面内容下沉淡出、新页自下方轻浮淡入，真玻璃全程只画一次不闪屏
-            p_out = self._ease_out(t / 0.45)
-            if p_out < 1.0:
-                pt.setOpacity(1.0 - p_out)
-                pt.drawPixmap(0, round(8.0 * p_out), self.pm)
-            if self.pm_new is not None and t >= 0.28:
-                p_in = self._ease_out((t - 0.28) / 0.72)
-                pt.setOpacity(p_in)
-                pt.drawPixmap(0, round(-8.0 * (1.0 - p_in)), self.pm_new)
-            return
-        if self.mode == "push":
-            # 柔和视差推移：旧页沿导航方向滑出淡出，新页同步滑入淡入
+            # 玻璃沉浮：旧页微缩下沉淡出、新页微缩上浮淡入，全程互补叠加无空窗暗闪
+            p = self._smooth(t)
+            cx, cy = w * 0.5, h * 0.5
+            if p < 0.999:
+                s_out = 1.0 - 0.018 * p
+                pt.save()
+                pt.setOpacity(base_op * (1.0 - p))
+                pt.translate(cx, cy + 6.0 * p)
+                pt.scale(s_out, s_out)
+                pt.translate(-cx, -cy)
+                pt.drawPixmap(0, 0, self.pm)
+                pt.restore()
+            if self.pm_new is not None and p > 0.001:
+                s_in = 0.982 + 0.018 * p
+                pt.save()
+                pt.setOpacity(base_op * p)
+                pt.translate(cx, cy - 6.0 * (1.0 - p))
+                pt.scale(s_in, s_in)
+                pt.translate(-cx, -cy)
+                pt.drawPixmap(0, 0, self.pm_new)
+                pt.restore()
+        elif self.mode == "push":
+            # 柔和视差推移：克制位移 + 互补淡入淡出，顺滑不眩晕
             p = self._ease_out(t)
-            dist = min(140.0, self.width() * 0.28)
-            pt.setOpacity(max(0.0, 1.0 - p * 1.15))
-            pt.drawPixmap(round(-self.dir * dist * p), 0, self.pm)
-            if self.pm_new is not None:
-                pt.setOpacity(clamp(p * 1.1, 0.0, 1.0))
+            dist = min(56.0, w * 0.12)
+            if p < 0.999:
+                pt.setOpacity(base_op * (1.0 - p))
+                pt.drawPixmap(round(-self.dir * dist * p), 0, self.pm)
+            if self.pm_new is not None and p > 0.001:
+                pt.setOpacity(base_op * p)
                 pt.drawPixmap(round(self.dir * dist * (1.0 - p)), 0, self.pm_new)
-            return
-        # dissolve（默认）：干净的交叉淡入淡出 + 轻微方向微漂，零重影零闪屏
-        p_out = self._ease_out(t / 0.48)
-        if p_out < 1.0:
-            pt.setOpacity(1.0 - p_out)
-            pt.drawPixmap(round(-self.dir * self.DRIFT_PX * p_out), 0, self.pm)
-        if self.pm_new is not None and t >= 0.16:
-            p_in = self._ease_out((t - 0.16) / 0.84)
-            pt.setOpacity(p_in)
-            pt.drawPixmap(round(self.dir * self.DRIFT_PX * (1.0 - p_in)), 0, self.pm_new)
+        else:
+            # dissolve（默认）：等亮度互补交叉溶解 + 轻微方向微漂，零空窗零闪屏
+            p = self._smooth(t)
+            if p < 0.999:
+                pt.setOpacity(base_op * (1.0 - p))
+                pt.drawPixmap(round(-self.dir * self.DRIFT_PX * p), 0, self.pm)
+            if self.pm_new is not None and p > 0.001:
+                pt.setOpacity(base_op * p)
+                pt.drawPixmap(round(self.dir * self.DRIFT_PX * (1.0 - p)), 0, self.pm_new)
+        pt.restore()
+
+    def snapshot(self, w: int, h: int, dpr: float) -> QtGui.QPixmap:
+        """快速连切时把当前中途帧离屏合成为新起点。"""
+        pm = QtGui.QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        pt = QtGui.QPainter(pm)
+        pt.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        self.paint(pt, 0.0, 0.0, float(w), float(h))
+        pt.end()
+        return pm
 
 
 class Island(QtWidgets.QWidget):
@@ -343,6 +366,7 @@ class Island(QtWidgets.QWidget):
         self._drop_zone: QtCore.QRectF | None = None   # 本次拖拽的固定命中区（全局坐标）
         self._drop_band = False         # 是否正铺着拖放感应带（拖拽期间才有，见 _poll_hover）
         self._drop_band_pt = None       # 上一帧的光标位置：判「按住之后有没有动过」
+        self._poll_last: tuple | None = None  # 25ms 轮询静止早退快照
 
         self.backdrop = Backdrop()
         self.compact = CompactView()
@@ -679,19 +703,29 @@ class Island(QtWidgets.QWidget):
             pm_old = None
             if self.expanded:
                 self.pages[old].on_hide()
-                # 连切时抓当前幽灵中途帧，否则抓旧页纯透明控件像素（不含毛玻璃底）
+                # 连切时直接离屏合成当前过渡中途帧，否则抓旧页纯透明控件像素（不含毛玻璃底）
                 if self._page_ghost is not None and not self._page_ghost._dead:
-                    pm_old = self._grab_widget(self._page_ghost)
+                    sz = self.stack.size()
+                    if not sz.isEmpty():
+                        dpr = max(1.0, float(self.devicePixelRatioF()))
+                        pm_old = self._page_ghost.snapshot(sz.width(), sz.height(), dpr)
                 else:
                     pm_old = self._page_snapshot(self.pages[old])
-            self.stack.setCurrentIndex(i)
+            # 切换期间短暂暂停 stack 刷屏，防止切页与隐藏之间漏出半切换帧导致闪屏
+            self.stack.setUpdatesEnabled(False)
+            try:
+                self.stack.setCurrentIndex(i)
+                if self.expanded:
+                    self._page_handoff(pm_old, old, i)
+            finally:
+                self.stack.setUpdatesEnabled(True)
             if self.expanded:
                 self._defer_show(self.pages[i])
-                self._page_handoff(pm_old, old, i)  # M1：透明双帧过渡（减少动效/cut 时硬切）
         if self.expanded:
             w, h = self.target_size()
-            self.sw.to(w, 440, 0.6)
-            self.sh.to(h, 440, 0.6)
+            self.sw.to(w, 440, 0.68)
+            self.sh.to(h, 440, 0.68)
+            self.update()
         self._kick()
 
     def _defer_show(self, pg):
@@ -718,7 +752,9 @@ class Island(QtWidgets.QWidget):
         pm = QtGui.QPixmap(max(1, round(sz.width() * dpr)), max(1, round(sz.height() * dpr)))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.GlobalColor.transparent)
-        widget.render(pm, QtCore.QPoint(), QtGui.QRegion(0, 0, sz.width(), sz.height()))
+        # 只传 DrawChildren（不带 DrawWindowBackground），防止滚动区等子控件在透明底上刷出不透明块
+        widget.render(pm, QtCore.QPoint(), QtGui.QRegion(0, 0, sz.width(), sz.height()),
+                      QtWidgets.QWidget.RenderFlag.DrawChildren)
         if resized:
             widget.resize(prev_sz)
         return None if pm.isNull() else pm
@@ -732,7 +768,7 @@ class Island(QtWidgets.QWidget):
         return self._grab_widget(pg, sz)
 
     def _page_handoff(self, pm_old, old_i: int, new_i: int):
-        """M1 换页过渡（v7 透明双帧版，island.page_transition）：
+        """M1 换页过渡（v8 单画布原子合成版，island.page_transition）：
         dissolve 溶解（默认）/ push 推移 / glass 玻璃沉浮，cut 硬切不建幽灵。"""
         mode = cfg.get("island.page_transition")
         if mode not in ("dissolve", "push", "glass"):
@@ -753,11 +789,7 @@ class Island(QtWidgets.QWidget):
             self.stack.show()
             return
         self.stack.hide()
-        ghost = _PageGhost(self.content, pm_old, pm_new, 1 if new_i > old_i else -1,
-                           self.stack.geometry(), self, mode)
-        ghost.show()
-        ghost.raise_()
-        self._page_ghost = ghost
+        self._page_ghost = _PageGhost(pm_old, pm_new, 1 if new_i > old_i else -1, self, mode)
 
     def page_size_changed(self):
         """页面内容高度变化时由页面调用。"""
@@ -1115,9 +1147,9 @@ class Island(QtWidgets.QWidget):
             self.content.hide()
             self._set_content_opacity(0)
 
-        self._update_geometry()
         if self._ghost_active():
             self._page_ghost._tick()
+        self._update_geometry()
         if not self.expanded:
             # 按压形变参数：原来在 _paint_rest 里现算现写（绘制路径不该改状态），
             # 挪到 tick 算好写进 compact，paint 只读（规范 §4.1）。
@@ -1600,20 +1632,24 @@ class Island(QtWidgets.QWidget):
                 band = max(14.0, bb.height() * 0.45)
 
                 def band_fill(color, alpha, depth):
-                    g = QtGui.QLinearGradient(0.0, y_far, 0.0, y_far + sign * band * depth)
+                    y1 = y_far + sign * band * depth
+                    g = QtGui.QLinearGradient(0.0, y_far, 0.0, y1)
                     g.setColorAt(0.0, QtGui.QColor(*color, round(alpha)))
                     g.setColorAt(1.0, QtGui.QColor(*color, 0))
-                    p.fillRect(self.rect(), QtGui.QBrush(g))
+                    rect = QtCore.QRectF(bb.left(), min(y_far, y1), bb.width(), abs(y1 - y_far))
+                    p.fillRect(rect, QtGui.QBrush(g))
             else:
                 x_far = bb.right() if self.edge == "left" else bb.left()
                 sign = -1.0 if self.edge == "left" else 1.0
                 band = max(14.0, bb.width() * 0.45)
 
                 def band_fill(color, alpha, depth):
-                    g = QtGui.QLinearGradient(x_far, 0.0, x_far + sign * band * depth, 0.0)
+                    x1 = x_far + sign * band * depth
+                    g = QtGui.QLinearGradient(x_far, 0.0, x1, 0.0)
                     g.setColorAt(0.0, QtGui.QColor(*color, round(alpha)))
                     g.setColorAt(1.0, QtGui.QColor(*color, 0))
-                    p.fillRect(self.rect(), QtGui.QBrush(g))
+                    rect = QtCore.QRectF(min(x_far, x1), bb.top(), abs(x1 - x_far), bb.height())
+                    p.fillRect(rect, QtGui.QBrush(g))
 
             def toward_white(k: float) -> tuple:
                 return tuple(round(v + (255 - v) * k) for v in base)
@@ -1621,6 +1657,16 @@ class Island(QtWidgets.QWidget):
             band_fill(base, a0 * 0.42, 1.00)           # halo：外围弥散
             band_fill(toward_white(0.30), a0 * 0.62, 0.38)   # core：核心光
             band_fill(toward_white(0.55), a0 * 0.72, 0.10)   # rim：贴边亮线
+            p.restore()
+        if self.expanded and self._ghost_active():
+            # 切页过渡帧与毛玻璃同一帧原子合成，直接按液态路径裁剪，零子控件切换闪屏
+            p.save()
+            p.setClipPath(path)
+            ox = round(bb.center().x() - EXP_W / 2) + PAD
+            oy = round(bb.top()) + (PAD if self._nav_bottom else (PAD - 2 + NAV_H + 8))
+            sw = max(1.0, float(self.stack.width() or (EXP_W - PAD * 2)))
+            sh = max(1.0, float(bb.height() - (PAD * 2 - 2 + NAV_H + 8)))
+            self._page_ghost.paint(p, float(ox), float(oy), sw, sh)
             p.restore()
         # 6) 收起状态内容（按压形变参数由 _tick 算好写进 compact，这里只读）
         if self.compact_a.x > 0.01 and (not self._strip_wanted() or self.mode == "drag"):
@@ -1846,7 +1892,6 @@ class Island(QtWidgets.QWidget):
             self._drop_band_pt = None
             return False
         # 岛内拖动（拖岛、拖剪贴板条目）自己会画幽灵，别掺和
-        from . import dragghost
         if dragghost.busy() or self.mode == "drag":
             return False
         gp = QtGui.QCursor.pos()
@@ -1866,6 +1911,30 @@ class Island(QtWidgets.QWidget):
         return inside
 
     def _poll_hover(self):
+        # 输入框的键盘焦点：切到别的窗口后立即释放，否则会一直保持展开
+        if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
+            self._prev_fg = None
+            self.release_focus()
+        if self._fs_hidden and not self._drop_band:
+            self._hover_since = self._out_since = None
+            self._poll_last = None
+            return
+        gp_cur = QtGui.QCursor.pos()
+        lbtn = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+        # 静止早退：光标与左键均未变、无悬停/离开倒计时、无拖放感应带与按压回弹时跳过几何命中
+        if (not lbtn and not self._drop_band and not self._dropping
+                and self._hover_since is None and self._out_since is None
+                and abs(self.poke.target) < 0.001
+                and self.compact.play_hover <= 0.01 and not self.compact.res_hover
+                and self.mode == "anchored" and not dragghost.busy()):
+            snap = (gp_cur.x(), gp_cur.y(), self.expanded,
+                    self._win_origin.x(), self._win_origin.y(),
+                    round(self.body.width()), round(self.body.height()))
+            if snap == self._poll_last:
+                return
+            self._poll_last = snap
+        else:
+            self._poll_last = None
         # 拖放感应带：别的程序发起拖拽时，窗口是 alpha 分层的，透明区对 OLE 根本不存在，
         # 拖近胶囊也只会看到「禁止」光标。在落点区上铺一层 alpha=1 的底色就能让那一圈
         # 参与命中测试（肉眼看不出来），代价是只有拖拽期间才铺，平时依然是真透明。
@@ -1873,12 +1942,7 @@ class Island(QtWidgets.QWidget):
         if band != self._drop_band:
             self._drop_band = band
             self.update()
-        # 输入框的键盘焦点：切到别的窗口后立即释放，否则会一直保持展开
-        if "focus" in self.locks and user32.GetForegroundWindow() != int(self.winId()):
-            self._prev_fg = None
-            self.release_focus()
         # 正拖着剪贴板条目出岛：鼠标一定压在岛上，别让悬停展开把岛撑大（拖到一半岛变形很难受）
-        from . import dragghost
         if dragghost.busy():
             self._hover_since = self._out_since = None
             return
@@ -1890,7 +1954,7 @@ class Island(QtWidgets.QWidget):
         if self._fs_hidden or self.mode != "anchored":
             self._hover_since = self._out_since = None
             return
-        inside = self._inside(QtGui.QCursor.pos())
+        inside = self._inside(gp_cur)
         now = time.monotonic()
         if not self.expanded and not self.edge_strip:
             # 收起时（任何展开方式）：鼠标靠近就把水滴"挤"一下，离开后带回弹地恢复

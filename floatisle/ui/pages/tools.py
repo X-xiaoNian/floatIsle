@@ -36,6 +36,8 @@ class ClipRow(Hoverable):
         self.flash = 0.0
         th = item.get("thumb")
         self.pm = QtGui.QPixmap.fromImage(th) if isinstance(th, QtGui.QImage) and not th.isNull() else None
+        self._pm_cache: tuple[int, int, QtGui.QPixmap] | None = None
+        self._text_cache: tuple[int, int, str, list[str], int] | None = None
         self.setMinimumHeight(150)
         self._hot = None
         self._drag_from: QtCore.QPointF | None = None
@@ -203,9 +205,15 @@ class ClipRow(Hoverable):
             p.setClipPath(path)
             p.setBrush(theme.track())
             p.drawRoundedRect(body, 10, 10)
-            img = self.pm.scaled(body.size().toSize() * 2, Qt.AspectRatioMode.KeepAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation)
-            img.setDevicePixelRatio(2)
+            sz = body.size().toSize()
+            cw, ch = max(1, sz.width()), max(1, sz.height())
+            if self._pm_cache is not None and self._pm_cache[0] == cw and self._pm_cache[1] == ch:
+                img = self._pm_cache[2]
+            else:
+                img = self.pm.scaled(sz * 2, Qt.AspectRatioMode.KeepAspectRatio,
+                                     Qt.TransformationMode.SmoothTransformation)
+                img.setDevicePixelRatio(2)
+                self._pm_cache = (cw, ch, img)
             off = QtCore.QPointF((body.width() - img.width() / 2) / 2, (body.height() - img.height() / 2) / 2)
             p.drawPixmap(body.topLeft() + off, img)
             p.restore()
@@ -213,24 +221,32 @@ class ClipRow(Hoverable):
             txt = " ".join((self.item.get("text") or "").split())
             p.setFont(ui_font(12.5))
             p.setPen(theme.text())
-            fm = QtGui.QFontMetrics(p.font())
-            lines = max(1, int(body.height() // fm.lineSpacing()))
-            # 手动按宽度断行，最多 lines 行，末行省略
-            out, cur = [], ""
-            for ch in txt:
-                if fm.horizontalAdvance(cur + ch) > body.width():
+            bw, bh = int(body.width()), int(body.height())
+            if (self._text_cache is not None and self._text_cache[0] == bw
+                    and self._text_cache[1] == bh and self._text_cache[2] == txt):
+                out, line_h = self._text_cache[3], self._text_cache[4]
+            else:
+                fm = QtGui.QFontMetrics(p.font())
+                line_h = fm.lineSpacing()
+                lines = max(1, int(body.height() // line_h))
+                # 手动按宽度断行，最多 lines 行，末行省略
+                out, cur = [], ""
+                for ch in txt:
+                    if fm.horizontalAdvance(cur + ch) > body.width():
+                        out.append(cur)
+                        cur = ch
+                        if len(out) >= lines:
+                            break
+                    else:
+                        cur += ch
+                if len(out) < lines and cur:
                     out.append(cur)
-                    cur = ch
-                    if len(out) >= lines:
-                        break
-                else:
-                    cur += ch
-            if len(out) < lines and cur:
-                out.append(cur)
-            if len(out) == lines and (len("".join(out)) < len(txt)):
-                out[-1] = fm.elidedText(out[-1] + "…", Qt.TextElideMode.ElideRight, int(body.width()))
-            for i, line in enumerate(out[:lines]):
-                p.drawText(QtCore.QRectF(body.x(), body.y() + i * fm.lineSpacing(), body.width(), fm.lineSpacing()),
+                if len(out) == lines and (len("".join(out)) < len(txt)):
+                    out[-1] = fm.elidedText(out[-1] + "…", Qt.TextElideMode.ElideRight, bw)
+                out = out[:lines]
+                self._text_cache = (bw, bh, txt, out, line_h)
+            for i, line in enumerate(out):
+                p.drawText(QtCore.QRectF(body.x(), body.y() + i * line_h, body.width(), line_h),
                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, line)
         # 底栏：时间 · 置顶 · 钉到屏幕上 · 删除
         p.setFont(ui_font(10.5, num=True))

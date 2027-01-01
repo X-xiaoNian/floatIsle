@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import math
 import time
 
@@ -327,6 +328,37 @@ class Hourly(QtWidgets.QWidget, Themed):
                 p.drawText(QtCore.QRectF(x, 62, cw, 14), Qt.AlignmentFlag.AlignCenter, f"{round(pop * 100)}%")
 
 
+@functools.lru_cache(maxsize=16)
+def _weather_icon_font(fam: str, px: int) -> QtGui.QFont:
+    f = QtGui.QFont()
+    f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
+    f.setPixelSize(px)
+    return f
+
+
+@functools.lru_cache(maxsize=8)
+def _glow_sprite(r: int, g: int, b: int, mid_stop: float, mid_scale: float,
+                 edge_r: int, edge_g: int, edge_b: int) -> QtGui.QPixmap:
+    """预渲染柔边径向光晕贴图（64x64 DPR=2），替代每帧大量 QRadialGradient 构造。"""
+    sz = 64
+    pm = QtGui.QPixmap(sz, sz)
+    pm.fill(Qt.GlobalColor.transparent)
+    pt = QtGui.QPainter(pm)
+    pt.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    half = sz / 2.0
+    grad = QtGui.QRadialGradient(half, half, half)
+    grad.setColorAt(0.0, QtGui.QColor(r, g, b, 255))
+    if mid_stop > 0.0:
+        grad.setColorAt(mid_stop, QtGui.QColor(edge_r, edge_g, edge_b, round(255 * mid_scale)))
+    grad.setColorAt(1.0, QtGui.QColor(edge_r, edge_g, edge_b, 0))
+    pt.setPen(Qt.PenStyle.NoPen)
+    pt.setBrush(grad)
+    pt.drawEllipse(QtCore.QRectF(0.0, 0.0, sz, sz))
+    pt.end()
+    pm.setDevicePixelRatio(2.0)
+    return pm
+
+
 class Daily(QtWidgets.QWidget, Themed):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -362,10 +394,7 @@ class Daily(QtWidgets.QWidget, Themed):
             p.setPen(theme.text())
             p.drawText(QtCore.QRectF(0, y, 44, rh), Qt.AlignmentFlag.AlignVCenter, name)
             g, fam = weather_glyph(it.get("icon"))
-            f = QtGui.QFont()
-            f.setFamilies([fam, "Segoe Fluent Icons", "Segoe UI Symbol"])
-            f.setPixelSize(16)
-            p.setFont(f)
+            p.setFont(_weather_icon_font(fam, 16))
             p.drawText(QtCore.QRectF(44, y, 26, rh), Qt.AlignmentFlag.AlignCenter, g)
             p.setFont(ui_font(12, num=True))
             p.setPen(theme.text2())
@@ -608,19 +637,18 @@ def paint_weather_atmosphere(p: QtGui.QPainter, path: QtGui.QPainterPath, r: QtC
         g2.setColorAt(0.0, QtGui.QColor(255, 214, 130, 34 if dark else 44))
         g2.setColorAt(1.0, QtGui.QColor(255, 214, 130, 0))
         p.fillRect(r, g2)
-        # 3) 极淡漂浮柔焦光斑（径向渐变柔边，模拟空气中的阳光散景）
-        p.setPen(Qt.PenStyle.NoPen)
+        # 3) 极淡漂浮柔焦光斑（复用预渲染径向贴图，模拟空气中的阳光散景）
+        bokeh = _glow_sprite(255, 238, 190, 0.55, 0.35, 255, 215, 135)
+        bokeh_src = QtCore.QRectF(bokeh.rect())
+        base_op = p.opacity()
         for i in range(7):
             bx = x0 + ((i * 89 + 23) % 95) / 95.0 * w + math.sin(t * (0.35 + i * 0.07) + i) * 14.0
             by = y0 + ((i * 53 + 17) % 80) / 80.0 * h + math.cos(t * (0.28 + i * 0.06) + i * 1.4) * 10.0
             rad = 18.0 + (i % 3) * 12.0
-            a = round((20 if dark else 28) * (0.55 + 0.45 * math.sin(t * 0.7 + i * 1.9)))
-            bg = QtGui.QRadialGradient(bx, by, rad)
-            bg.setColorAt(0.0, QtGui.QColor(255, 238, 190, a))
-            bg.setColorAt(0.55, QtGui.QColor(255, 215, 135, round(a * 0.35)))
-            bg.setColorAt(1.0, QtGui.QColor(255, 215, 135, 0))
-            p.setBrush(bg)
-            p.drawEllipse(QtCore.QPointF(bx, by), rad, rad)
+            a = ((20 if dark else 28) * (0.55 + 0.45 * math.sin(t * 0.7 + i * 1.9))) / 255.0
+            p.setOpacity(base_op * a)
+            p.drawPixmap(QtCore.QRectF(bx - rad, by - rad, rad * 2.0, rad * 2.0), bokeh, bokeh_src)
+        p.setOpacity(base_op)
     elif kind == "night":
         # 静谧深靛夜空渐变 + 呼吸星光 + 偶发细流星
         g = QtGui.QLinearGradient(x0, y0, x0, y0 + h)
@@ -629,20 +657,22 @@ def paint_weather_atmosphere(p: QtGui.QPainter, path: QtGui.QPainterPath, r: QtC
         g.setColorAt(1.0, QtGui.QColor(20, 30, 74, 0))
         p.fillRect(r, g)
         p.setPen(Qt.PenStyle.NoPen)
+        sr, sg, sb = (232, 242, 255) if dark else (70, 96, 200)
+        star_halo = _glow_sprite(sr, sg, sb, 0.0, 0.0, sr, sg, sb)
+        star_src = QtCore.QRectF(star_halo.rect())
+        base_op = p.opacity()
+        col = QtGui.QColor(sr, sg, sb)
         for i in range(22):
             sx = x0 + ((i * 73 + 19) % 97) / 97.0 * w
             sy = y0 + ((i * 41 + 11) % 62) / 62.0 * (h * 0.58)
             tw = 0.25 + 0.75 * (0.5 + 0.5 * math.sin(t * (1.2 + (i % 5) * 0.32) + i * 1.7))
-            col = QtGui.QColor(232, 242, 255) if dark else QtGui.QColor(70, 96, 200)
-            col.setAlpha(round((155 if dark else 110) * tw))
+            alpha_f = ((155 if dark else 110) * tw) / 255.0
             rad = 1.0 + (i % 3) * 0.45
-            halo = QtGui.QRadialGradient(sx, sy, rad * 3.2)
-            hc = QtGui.QColor(col)
-            hc.setAlpha(round(col.alpha() * 0.42))
-            halo.setColorAt(0.0, hc)
-            halo.setColorAt(1.0, QtGui.QColor(col.red(), col.green(), col.blue(), 0))
-            p.setBrush(halo)
-            p.drawEllipse(QtCore.QPointF(sx, sy), rad * 3.2, rad * 3.2)
+            hr = rad * 3.2
+            p.setOpacity(base_op * alpha_f * 0.42)
+            p.drawPixmap(QtCore.QRectF(sx - hr, sy - hr, hr * 2.0, hr * 2.0), star_halo, star_src)
+            p.setOpacity(base_op)
+            col.setAlpha(round(255 * alpha_f))
             p.setBrush(col)
             p.drawEllipse(QtCore.QPointF(sx, sy), rad, rad)
         # 每 7.5s 划过一道极淡流星
