@@ -199,39 +199,21 @@ class _BlankDoubleClick(QtCore.QObject):
 
 
 class _PageGhost(QtWidgets.QWidget):
-    """M1 页面切换过渡层（v5 起三档可选，island.page_transition）：
-    dissolve 溶解 / push 推移 / glass 玻璃沉浮。帧均为「真像素」（玻璃底+页面，
-    抓 island 自身而非页面控件——页面不画玻璃底）。
+    """M1 页面切换过渡层（v7 透明双帧版，island.page_transition）：
+    dissolve 溶解 / push 推移 / glass 玻璃沉浮。
 
-    - **dissolve（默认）**：抓一张旧帧，240ms smoothstep 原位淡出 + 10px 导航
-      方向微漂，露出下层实况新页。衔接由构造保证——setCurrentIndex 后实况新页
-      一直在幽灵下层，alpha→0 露出的就是实况页，「收尾帧与实况错位」不存在。
-    - **push（v4）**：旧帧沿导航方向整幅滑出、新帧同步滑入（320ms smoothstep），
-      收尾 20% 整体溶解掩盖新帧按旧高度抓取、弹簧后重排的错位。
-    - **glass（玻璃沉浮）**：雾沉式（v2，2026-12-12）——不自己铺玻璃：真玻璃（岛
-      paintEvent 画的）就在幽灵底下透着，幽灵只画旧帧边淡边下沉 7px 与一层 tint 雾
-      先起后落（起雾与旧帧淡出同步 0→0.45，沉底一拍 0.45–0.55，澄清 0.55–0.95），
-      雾落下去露出的就是实况新页，衔接由构造保证，无需新帧快照。v1 自己铺
-      Backdrop 刷，比岛真实玻璃少 tint / 活岛染色 / 光泽三层材质且中段完全没内容，
-      亮度两跳读成闪屏（用户实测否决）。
-    - cut 硬切不建幽灵（_page_handoff 拦）。
-    共用：几何跟随（_tick 每帧重设为实况 stack 几何，骑着高度弹簧走；dissolve /
-    glass 生长出的底部条带露实况新页）；快速连切先 dismiss 旧影，新一场带旧影
-    抓旧帧（半透中途帧进新过渡起点，衔接连续）；不用 QGraphicsOpacityEffect
-    （分层窗口坏帧备案）；cut 之外全程 alpha 参与，成本实测可行（每帧 ~4-7ms，
-    掉帧时 alpha 优雅退化）。
-    方向语义：目标页在右 → 内容左移（v1/v2 曾在 setCurrentIndex 前读
-    currentIndex() 判方向，新旧恒等、永远往左的隐性 bug）。
-    迭代备案（2026-12-11，均用户实测）：v1 抓页面控件 + tint 固色——浅色板下
-    白屏一闪，12px 微滑读不出换页；v2 单帧整宽擦除——「一闪而过、像硬切」；
-    v3 双帧推移——矩形钉死 + 硬 hide「像在硬切」；v4 协调三原则（几何跟随 /
-    收尾溶解 / 时长对齐）可接受；v5 改单帧溶解（用户点名渐入渐出），v6 起做成
-    设置页可选档。
-    dismiss 的 _dead 早退必须先于一切 C++ 调用（2026-12-11 切页失效事故备案，
-    回归测试见 test_desktop）。"""
+    核心防闪屏设计：
+    - 旧帧 `pm` 与新帧 `pm_new` 均只抓取「纯页面透明像素」（不包含岛的毛玻璃底），
+      过渡期间临时隐藏 `stack`（保留占位尺寸 `setRetainSizeWhenHidden(True)`），
+      由岛自身 `paintEvent` 单次绘制真玻璃——彻底消除旧版 `self.grab()` 把半透玻璃
+      叠画两遍导致的亮度跳变/闪屏，以及新旧页直接重叠的糊影；
+    - 新帧按目标页最终高度预排版抓取，过渡结束显示实况 `stack` 时零跳动、零错位；
+    - 快速连切时直接截取当前幽灵中途帧作为下一次过渡起点，衔接连续；
+    - dismiss 的 `_dead` 早退先于一切 C++ 调用，并确保恢复 `stack.show()`。
+    """
 
-    DRIFT_PX = 10.0                  # dissolve 微漂幅度：朝导航方向，保留指向性又不抢戏
-    LIFE_BY_MODE = {"dissolve": 0.24, "push": 0.32, "glass": 0.30}
+    DRIFT_PX = 12.0                  # dissolve 水平微漂幅度
+    LIFE_BY_MODE = {"dissolve": 0.22, "push": 0.28, "glass": 0.28}
 
     def __init__(self, parent, pm_old: QtGui.QPixmap, pm_new: QtGui.QPixmap | None,
                  direction: int, geo: QtCore.QRect, island, mode: str):
@@ -240,26 +222,25 @@ class _PageGhost(QtWidgets.QWidget):
         self.pm = pm_old
         self.pm_new = pm_new
         self.dir = direction
-        self._island = island        # 几何跟随 / 玻璃刷用：每帧重读实况 stack rect
-        self.life = self.LIFE_BY_MODE.get(mode, 0.24)
+        self._island = island        # 几何跟随：每帧重读实况 stack rect
+        self.life = self.LIFE_BY_MODE.get(mode, 0.22)
         self.t0 = time.perf_counter()
         self._dead = False
         self.setGeometry(geo)
         self.timer = QtCore.QTimer(self, interval=16, timeout=self._tick)
         self.timer.start()
 
-    def dismiss(self):
-        """立即退场（快速连切时由 island 调用），不留残相。
-
-        _dead 必须早退在一切 C++ 调用之前：_tick 到点自毁也走这里，deleteLater
-        之后 C++ 控件连同 timer 一起销毁，而 Python 包装还被 island._page_ghost
-        持着——二次 dismiss 若不早退，timer.stop() 打在已删除的 C++ 对象上抛
-        RuntimeError，show_page 整个中断（setCurrentIndex 永远走不到），切页
-        从此失效（2026-12-11 事故备案，回归测试见 test_desktop）。"""
+    def dismiss(self, restore_stack: bool = True):
+        """立即退场（到点或快速连切时调用），不留残相并恢复实况 stack。"""
         if self._dead:
             return
         self._dead = True
         self.timer.stop()
+        if restore_stack:
+            try:
+                self._island.stack.show()
+            except RuntimeError:
+                pass
         self.hide()
         self.setParent(None)
         self.deleteLater()
@@ -273,47 +254,48 @@ class _PageGhost(QtWidgets.QWidget):
             return
         self.update()
 
+    @staticmethod
+    def _ease_out(x: float) -> float:
+        x = clamp(x, 0.0, 1.0)
+        inv = 1.0 - x
+        return 1.0 - inv * inv * inv
+
     def paintEvent(self, e):
         if self._dead:
             return
         t = min(1.0, (time.perf_counter() - self.t0) / self.life)
         pt = QtGui.QPainter(self)
+        pt.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
         if self.mode == "glass":
-            # 玻璃沉浮 v2（2026-12-12，用户实测 v1 中段闪屏）：v1 自己铺 Backdrop 刷，
-            # 比岛真实玻璃少 tint / 活岛染色 / 光泽三层材质，中段露出的「玻璃」与四周
-            # 不一致，加上 0.38–0.55 完全没内容，亮度两跳读成闪屏。v2 改「雾沉」：
-            # 真玻璃（岛画的）就在幽灵底下透着，幽灵只画两样——旧帧边淡边下沉（沉入）、
-            # 一层 tint 雾先起后落（起雾与旧帧淡出同步走完，峰时把实况新页压进玻璃里，
-            # 0.45–0.55 沉底一拍，0.55–0.95 澄清）；雾落下去露出的就是实况页，衔接由
-            # 构造保证，也省一次新帧快照。雾用 tint_brush（body 梯度轴平移对齐岛坐标），
-            # 色相与四周玻璃同源，不再有材质差。
-            p_in = min(1.0, t / 0.45)
-            p_in = p_in * p_in * (3.0 - 2.0 * p_in)
-            if p_in < 1.0:
-                pt.setOpacity(1.0 - p_in)
-                pt.drawPixmap(0, int(7.0 * p_in), self.pm)    # 沉：边淡边往下没入
-            if t <= 0.55:
-                fog = p_in
-            else:
-                q = min(1.0, (t - 0.55) / 0.40)
-                fog = 1.0 - q * q * (3.0 - 2.0 * q)          # 澄清：新页自雾里浮出
-            if fog > 0.004:
-                off = self.mapTo(self._island, QtCore.QPoint(0, 0))
-                bb = self._island.body.translated(-off.x(), -off.y())
-                pt.setOpacity(fog)
-                pt.fillRect(self.rect(), theme.tint_brush(bb))
+            # 玻璃沉浮：纯页面内容下沉淡出、新页自下方轻浮淡入，真玻璃全程只画一次不闪屏
+            p_out = self._ease_out(t / 0.45)
+            if p_out < 1.0:
+                pt.setOpacity(1.0 - p_out)
+                pt.drawPixmap(0, round(8.0 * p_out), self.pm)
+            if self.pm_new is not None and t >= 0.28:
+                p_in = self._ease_out((t - 0.28) / 0.72)
+                pt.setOpacity(p_in)
+                pt.drawPixmap(0, round(-8.0 * (1.0 - p_in)), self.pm_new)
             return
-        p = t * t * (3.0 - 2.0 * t)                  # smoothstep：先加速后减速，运动全程可见
         if self.mode == "push":
-            w = self.width()
-            off_old = int(-self.dir * w * p)         # 旧帧：0 → ∓w（目标页在右则向左滑出）
-            off_new = off_old + self.dir * w         # 新帧：±w → 0；先取整再推新帧，保证两帧无缝铺满
-            pt.setOpacity(1.0 if t <= 0.8 else max(0.0, 1.0 - (t - 0.8) / 0.2))
-            pt.drawPixmap(off_new, 0, self.pm_new)
-            pt.drawPixmap(off_old, 0, self.pm)
+            # 柔和视差推移：旧页沿导航方向滑出淡出，新页同步滑入淡入
+            p = self._ease_out(t)
+            dist = min(140.0, self.width() * 0.28)
+            pt.setOpacity(max(0.0, 1.0 - p * 1.15))
+            pt.drawPixmap(round(-self.dir * dist * p), 0, self.pm)
+            if self.pm_new is not None:
+                pt.setOpacity(clamp(p * 1.1, 0.0, 1.0))
+                pt.drawPixmap(round(self.dir * dist * (1.0 - p)), 0, self.pm_new)
             return
-        pt.setOpacity(1.0 - p)                       # dissolve（默认）
-        pt.drawPixmap(int(-self.dir * self.DRIFT_PX * p), 0, self.pm)
+        # dissolve（默认）：干净的交叉淡入淡出 + 轻微方向微漂，零重影零闪屏
+        p_out = self._ease_out(t / 0.48)
+        if p_out < 1.0:
+            pt.setOpacity(1.0 - p_out)
+            pt.drawPixmap(round(-self.dir * self.DRIFT_PX * p_out), 0, self.pm)
+        if self.pm_new is not None and t >= 0.16:
+            p_in = self._ease_out((t - 0.16) / 0.84)
+            pt.setOpacity(p_in)
+            pt.drawPixmap(round(self.dir * self.DRIFT_PX * (1.0 - p_in)), 0, self.pm_new)
 
 
 class Island(QtWidgets.QWidget):
@@ -421,6 +403,9 @@ class Island(QtWidgets.QWidget):
         self.content = QtWidgets.QWidget(self)
         self.nav = NavBar([(pg.key, pg.glyph, pg.title) for pg in pages], self.content, NAV_H)
         self.stack = QtWidgets.QStackedWidget(self.content)
+        sp = self.stack.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        self.stack.setSizePolicy(sp)
         for pg in pages:
             self.stack.addWidget(pg)
             pg.island = self
@@ -629,6 +614,9 @@ class Island(QtWidgets.QWidget):
     def collapse(self):
         if not self.expanded or self.pinned():     # 图钉：保持展开
             return
+        if self._page_ghost is not None:
+            self._page_ghost.dismiss()
+            self._page_ghost = None
         self.expanded = False
         self.content_a.snap(0)
         self.content.hide()                   # 立即隐藏内容，玻璃形状再收回胶囊
@@ -684,11 +672,15 @@ class Island(QtWidgets.QWidget):
             pm_old = None
             if self.expanded:
                 self.pages[old].on_hide()
-                pm_old = self._page_snapshot()     # 旧帧；带旧影抓帧，连切时中途帧进新过渡起点
+                # 连切时抓当前幽灵中途帧，否则抓旧页纯透明控件像素（不含毛玻璃底）
+                if self._page_ghost is not None and not self._page_ghost._dead:
+                    pm_old = self._grab_widget(self._page_ghost)
+                else:
+                    pm_old = self._page_snapshot(self.pages[old])
             self.stack.setCurrentIndex(i)
             if self.expanded:
                 self._defer_show(self.pages[i])
-                self._page_handoff(pm_old, old, i)  # M1：双帧推移（减少动效时 pm_old 为 None，硬切）
+                self._page_handoff(pm_old, old, i)  # M1：透明双帧过渡（减少动效/cut 时硬切）
         if self.expanded:
             w, h = self.target_size()
             self.sw.to(w, 440, 0.6)
@@ -699,35 +691,61 @@ class Island(QtWidgets.QWidget):
         """页面的数据刷新稍后执行，让形变动画先跑起来。"""
         QtCore.QTimer.singleShot(40, lambda: pg.on_show() if self.expanded and self.pages[self.stack.currentIndex()] is pg else None)
 
-    def _page_snapshot(self):
-        """抓 stack 区域真像素（玻璃底 + 当前页，setCurrentIndex 时机由调用方定）；
-        减少动效 / 区域无效 / 抓取失败时返回 None（调用方退化为硬切）。"""
+    def _grab_widget(self, widget: QtWidgets.QWidget, size: QtCore.QSize | None = None) -> QtGui.QPixmap | None:
+        """把单个页面或幽灵控件渲染到纯透明 QPixmap（不含岛本体毛玻璃，彻底防重影闪屏）。"""
         if bool(cfg.get("island.living.life.reduce_motion")):
             return None
-        rect = QtCore.QRect(self.stack.mapTo(self, QtCore.QPoint(0, 0)), self.stack.size())
-        if rect.isEmpty() or not self.content.isVisible():
+        if not self.content.isVisible():
             return None
-        pm = self.grab(rect)
+        sz = size if (size is not None and not size.isEmpty()) else widget.size()
+        if sz.isEmpty():
+            return None
+        prev_sz = widget.size()
+        resized = sz != prev_sz
+        if resized:
+            widget.resize(sz)
+            lay = widget.layout()
+            if lay is not None:
+                lay.activate()
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pm = QtGui.QPixmap(max(1, round(sz.width() * dpr)), max(1, round(sz.height() * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        widget.render(pm, QtCore.QPoint(), QtGui.QRegion(0, 0, sz.width(), sz.height()))
+        if resized:
+            widget.resize(prev_sz)
         return None if pm.isNull() else pm
 
+    def _page_snapshot(self, page: QtWidgets.QWidget | None = None):
+        """抓页面纯透明像素；减少动效 / 区域无效时返回 None（调用方退化为硬切）。"""
+        pg = page if page is not None else self.pages[self.stack.currentIndex()]
+        sz = self.stack.size()
+        if sz.isEmpty():
+            return None
+        return self._grab_widget(pg, sz)
+
     def _page_handoff(self, pm_old, old_i: int, new_i: int):
-        """M1 换页过渡（2026-12-11 v6 起三档可选，island.page_transition）：
-        dissolve 溶解（默认）/ push 推移 / glass 玻璃沉浮，cut 硬切不建幽灵；
-        动效形态与五版迭代备案见 _PageGhost docstring。减少动效或抓帧失败时
-        一律直接硬切。"""
+        """M1 换页过渡（v7 透明双帧版，island.page_transition）：
+        dissolve 溶解（默认）/ push 推移 / glass 玻璃沉浮，cut 硬切不建幽灵。"""
         mode = cfg.get("island.page_transition")
         if mode not in ("dissolve", "push", "glass"):
+            if self._page_ghost is not None:
+                self._page_ghost.dismiss()
+                self._page_ghost = None
             return                                  # cut / 未知值：硬切
         if pm_old is None:
             return
         if self._page_ghost is not None:
-            self._page_ghost.dismiss()          # 快速连切：上一场立即退场（半透旧影已进 pm_old 续上）
+            self._page_ghost.dismiss(restore_stack=False)
             self._page_ghost = None
-        pm_new = None
-        if mode == "push":
-            pm_new = self._page_snapshot()      # dismiss 之后抓，避免旧影混进新帧
-            if pm_new is None:
-                return
+        # 按目标页最终高度预排版抓取新帧，过渡收尾显示实况 stack 时零错位、零闪屏
+        new_pg = self.pages[new_i]
+        target_sz = QtCore.QSize(max(1, self.stack.width()), max(1, new_pg.preferred_height()))
+        pm_new = self._grab_widget(new_pg, target_sz)
+        if pm_new is None:
+            self.stack.show()
+            return
+        self.stack.hide()
         ghost = _PageGhost(self.content, pm_old, pm_new, 1 if new_i > old_i else -1,
                            self.stack.geometry(), self, mode)
         ghost.show()
