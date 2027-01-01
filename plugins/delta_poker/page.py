@@ -863,18 +863,51 @@ class _MapPill(Hoverable):
             p.setPen(QtGui.QPen(bd, 1.2))
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
             fg = theme.text(0.96)
+        elif self._missing == 0:
+            ok_c = QtGui.QColor("#4ade80" if theme.dark else "#15803d")
+            bg = QtGui.QColor(ok_c)
+            bg.setAlphaF((0.14 if theme.dark else 0.10) + 0.08 * hov)
+            p.setBrush(bg)
+            bd = QtGui.QColor(ok_c)
+            bd.setAlphaF(0.45 + 0.25 * hov)
+            p.setPen(QtGui.QPen(bd, 0.95))
+            p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            fg = ok_c
         else:
             bg = QtGui.QColor(theme.card())
             bg.setAlphaF(min(1.0, bg.alphaF() * (0.65 + 0.35 * hov)))
             p.setBrush(bg)
             p.setPen(QtGui.QPen(theme.text(0.14 + 0.16 * hov), 0.9))
             p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-            fg = theme.text(0.88) if self._missing > 0 else theme.text3(0.75)
+            fg = theme.text(0.88)
 
         suffix = "✓" if self._missing == 0 else f"缺{self._missing}"
         p.setFont(ui_font(11, W.DemiBold if (self._selected or self._linked) else W.Medium))
         p.setPen(fg)
         p.drawText(r, Qt.AlignmentFlag.AlignCenter, f"{self.map_name} {suffix}")
+
+
+class _Hairline(QtWidgets.QWidget, Themed):
+    """顶栏与内容区之间的 1px 渐隐分隔光丝。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(1)
+        self._hook_theme()
+
+    def paintEvent(self, e) -> None:
+        p = painter(self)
+        r = QtCore.QRectF(self.rect())
+        g = QtGui.QLinearGradient(r.topLeft(), r.topRight())
+        edge = theme.text(0.0)
+        mid = theme.text(0.14 if theme.dark else 0.12)
+        g.setColorAt(0.0, edge)
+        g.setColorAt(0.12, mid)
+        g.setColorAt(0.88, mid)
+        g.setColorAt(1.0, edge)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(g)
+        p.drawRect(r)
 
 
 class DeltaPokerPage(Page):
@@ -883,7 +916,7 @@ class DeltaPokerPage(Page):
     key = "delta_poker"
     glyph = _GLYPH_GAME
     title = "三角洲"
-    height = 418
+    height = 420
 
     def __init__(self, ctx=None, store: CollectionStore | None = None):
         super().__init__(ctx)
@@ -915,6 +948,7 @@ class DeltaPokerPage(Page):
         self._fancy_btn.clicked.connect(self._on_toggle_fancy)
         nav.addWidget(self._fancy_btn)
         root.addLayout(nav)
+        root.addWidget(_Hairline())
 
         # 三视图堆栈
         self._stack = QtWidgets.QStackedWidget()
@@ -1154,6 +1188,7 @@ class DeltaPokerPage(Page):
         self._progress.set_data(stats, prism=prism)
 
         self._fancy_btn.set_glyph(_GLYPH_STAR_ON if fancy else _GLYPH_STAR_OFF)
+        self._fancy_btn.color = QtGui.QColor("#f59e0b" if theme.dark else "#d97706") if fancy else None
         self._fancy_btn.set_active(fancy)
         self._fancy_btn.setToolTip(
             "精装闪卡：开（点击切回标准版）" if fancy else "精装闪卡：关（点击开启视觉增强）"
