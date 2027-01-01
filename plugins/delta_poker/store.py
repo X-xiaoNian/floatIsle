@@ -14,6 +14,9 @@ from __future__ import annotations
 from .catalog import ALL_IDS, DECK_NORMAL, DECK_PRISM, sanitize_owned
 
 _VALID_DECKS = frozenset((DECK_NORMAL, DECK_PRISM))
+STYLE_STANDARD = "standard"
+STYLE_FANCY = "fancy"
+_VALID_STYLES = frozenset((STYLE_STANDARD, STYLE_FANCY))
 
 
 def _cfg_key(deck: str) -> str:
@@ -31,6 +34,7 @@ class CollectionStore:
             DECK_PRISM: set(),
         }
         self._deck: str = DECK_NORMAL
+        self._style: str = STYLE_STANDARD
         self._load()
 
     def _warn(self, msg: str) -> None:
@@ -47,6 +51,9 @@ class CollectionStore:
             saved_deck = self._cfg.get("last_deck", DECK_NORMAL)
             if saved_deck in _VALID_DECKS:
                 self._deck = saved_deck
+            saved_style = self._cfg.get("visual_style", STYLE_STANDARD)
+            if saved_style in _VALID_STYLES:
+                self._style = saved_style
             for deck in _VALID_DECKS:
                 raw = self._cfg.get(_cfg_key(deck), [])
                 self._decks[deck] = sanitize_owned(raw)
@@ -60,6 +67,24 @@ class CollectionStore:
             self._cfg.set(_cfg_key(deck), sorted(self._decks[deck]))
         except Exception as e:  # noqa: BLE001
             self._warn(f"保存扑克牌收集进度失败：{e!r}")
+
+    @property
+    def fancy(self) -> bool:
+        return self._style == STYLE_FANCY
+
+    def set_fancy(self, on: bool) -> bool:
+        style = STYLE_FANCY if on else STYLE_STANDARD
+        if style != self._style:
+            self._style = style
+            if self._cfg is not None:
+                try:
+                    self._cfg.set("visual_style", style)
+                except Exception as e:  # noqa: BLE001
+                    self._warn(f"保存视觉模式失败：{e!r}")
+        return self.fancy
+
+    def toggle_fancy(self) -> bool:
+        return self.set_fancy(not self.fancy)
 
     @property
     def deck(self) -> str:

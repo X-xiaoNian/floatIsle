@@ -173,6 +173,18 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(store.toggle("spade_A"))
         self.assertTrue(ctx.log.warns)
 
+    def test_visual_style_default_and_persistence(self):
+        mem = _MemConfig()
+        ctx = _FakeCtx(cfg=mem)
+        store = CollectionStore(ctx)
+        self.assertFalse(store.fancy)
+        self.assertTrue(store.toggle_fancy())
+        self.assertEqual(mem.data["visual_style"], "fancy")
+        reloaded = CollectionStore(ctx)
+        self.assertTrue(reloaded.fancy)
+        self.assertFalse(reloaded.set_fancy(False))
+        self.assertEqual(mem.data["visual_style"], "standard")
+
 
 @unittest.skipUnless(HAVE_PLUGIN and HAVE_QT, "需要 plugins/delta_poker 与 PySide6")
 class PageTests(unittest.TestCase):
@@ -259,14 +271,31 @@ class PageTests(unittest.TestCase):
                 self.assertFalse(pix.isNull())
                 self.assertEqual(pix.width(), 616)
                 self.assertEqual(pix.height(), page.height)
-            # 炫彩模式渲染冒烟
+            # 炫彩模式 + 精装闪卡渲染冒烟（深浅两套）
             page._on_deck_changed(1)
             page.store.toggle("joker_small")
-            page._sync_ui()
-            pix_prism = page.grab()
-            self.assertFalse(pix_prism.isNull())
+            page.store.toggle("spade_A")
+            page._on_toggle_fancy()
+            self.assertTrue(page.store.fancy)
+            for mode in ("dark", "light"):
+                theme.set_mode(mode)
+                pix_fancy = page.grab()
+                self.assertFalse(pix_fancy.isNull())
         finally:
             theme.set_mode(old_mode)
+
+    def test_fancy_hover_links_map_pill(self):
+        page, _, _ = self._make_page({"owned_normal": ["spade_A"]})
+        # 标准模式不联动
+        page._on_card_hovered("layali")
+        self.assertFalse(page._map_pills["layali"]._linked)
+        # 切到精装闪卡模式后悬停联动地图胶囊
+        page._on_toggle_fancy()
+        page._on_card_hovered("layali")
+        self.assertTrue(page._map_pills["layali"]._linked)
+        self.assertFalse(page._map_pills["dam"]._linked)
+        page._on_card_hovered("")
+        self.assertFalse(page._map_pills["layali"]._linked)
 
 
 if __name__ == "__main__":
