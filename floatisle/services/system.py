@@ -1028,13 +1028,13 @@ class _PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
 
 
 class _Pdh:
-    """GPU 计数器（PDH 通配实例）。只在性能线程里使用。"""
+    """GPU 计数器（PDH 通配实例）。只在独立的 GPU 采样线程里使用。"""
 
     PATHS = {
         "gpu": r"\GPU Engine(*engtype_3D)\Utilization Percentage",
         "gpu_mem": r"\GPU Adapter Memory(*)\Dedicated Usage",
     }
-    READD_S = 30.0
+    READD_S = 60.0
 
     def __init__(self):
         try:
@@ -1121,59 +1121,123 @@ class _Pdh:
 
 
 class PerfService(QtCore.QObject):
-    """updated(dict): {cpu, cpu_per_core:[...], mem_pct, mem_used, mem_total, gpu(None 可),
-    gpu_mem(bytes|None), net_up, net_down, disk_r, disk_w (bytes/s),
-    history: {cpu, mem, gpu, net_up, net_down}（各最近 60 个）}"""
+    """updated(dict): {cpu, cpu_count, cpu_per_core:[...], mem_pct, mem_used, mem_total,
+    gpu(None 可), gpu_mem(bytes|None), net_up, net_down, disk_r, disk_w (bytes/s),
+    history: {cpu, mem, gpu, net_up, net_down}（各最近 60 个）}
+
+    设计要点（消除切页卡顿与首帧慢加载）：
+    - stop() 不在主线程 join，改由每次 start() 独立 stop_ev 控制旧线程自然退出；
+    - 首拍先立刻推一次内存/核心数快照，250ms 后推首次真实 CPU/网络/磁盘增量；
+    - 慢速 GPU PDH 通配查询拆到独立低频线程（2s），绝不拖慢主采样与切页。
+    """
 
     updated = QtCore.Signal(dict)
     INTERVAL = 1.0
+    FIRST_INTERVAL = 0.25
+    GPU_INTERVAL = 2.0
+    GPU_FIRST_INTERVAL = 0.35
     HISTORY = 60
 
-    def __init__(self, parent=None, per_core: bool = True):
+    def __init__(self, parent=None, per_core: bool = False):
         super().__init__(parent)
         ui(lambda: None)   # 确保 bg 的 _Invoker 在主线程创建（run_bg 回调依赖它）
         self.per_core = per_core
         self.state: dict = {}
         self.history = {k: deque(maxlen=self.HISTORY) for k in ("cpu", "mem", "gpu", "net_up", "net_down")}
         self._thread: threading.Thread | None = None
+        self._gpu_thread: threading.Thread | None = None
         self._stop = threading.Event()
-        self._procs: dict[int, object] = {}
+        self._procs: dict[int, tuple[object, str]] = {}
         self._proc_lock = threading.Lock()
-        self._last_gpu = None
+        self._last_gpu: float | None = None
+        self._last_gpu_mem: float | None = None
+        self._gpu_val: tuple[float | None, float | None] = (None, None)
 
     def start(self):
-        if self._thread and self._thread.is_alive():
+        if self._thread and self._thread.is_alive() and not self._stop.is_set():
             return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="floatisle-perf", daemon=True)
+        # 每次 start 用新的 Event，避免旧线程退出与新线程启动互相踩状态
+        stop_ev = threading.Event()
+        self._stop = stop_ev
+        self._thread = threading.Thread(target=self._run, args=(stop_ev,), name="floatisle-perf", daemon=True)
         self._thread.start()
+        self._gpu_thread = threading.Thread(target=self._run_gpu, args=(stop_ev,), name="floatisle-perf-gpu", daemon=True)
+        self._gpu_thread.start()
 
     def stop(self):
+        # 绝不在主线程 join：PDH/psutil 调用可能耗时数百毫秒，join 会直接卡死切页动画
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=2)
         self._thread = None
+        self._gpu_thread = None
 
-    def _run(self):
-        import psutil
+    def _run_gpu(self, stop_ev: threading.Event):
         pdh = _Pdh()
-        psutil.cpu_percent(None)
+        if pdh.pdh is None:
+            return
+        try:
+            pdh.sample()   # 首次打开查询并建立基准
+            wait_s = self.GPU_FIRST_INTERVAL
+            while not stop_ev.wait(wait_s):
+                wait_s = self.GPU_INTERVAL
+                gpu, gpu_mem = pdh.sample()
+                if gpu is None:
+                    gpu = self._last_gpu
+                else:
+                    self._last_gpu = gpu
+                if gpu_mem is None:
+                    gpu_mem = self._last_gpu_mem
+                else:
+                    self._last_gpu_mem = gpu_mem
+                if stop_ev is self._stop and not stop_ev.is_set():
+                    self._gpu_val = (gpu, gpu_mem)
+        finally:
+            pdh.close()
+
+    def _run(self, stop_ev: threading.Event):
+        import psutil
+        ncpu = psutil.cpu_count(logical=True) or 1
         if self.per_core:
             psutil.cpu_percent(None, percpu=True)
+        else:
+            psutil.cpu_percent(None)
         last_t = time.monotonic()
         net0 = psutil.net_io_counters()
         try:
             disk0 = psutil.disk_io_counters()
         except Exception:  # noqa: BLE001
             disk0 = None
-        pdh.sample()
-        while not self._stop.wait(self.INTERVAL):
+
+        # 首次打开性能页时立刻推一帧内存与线程数，避免页面长时间空白
+        if not self.state and not stop_ev.is_set():
+            try:
+                vm0 = psutil.virtual_memory()
+                gpu0, gpu_mem0 = self._gpu_val
+                init_st = {
+                    "cpu": None, "cpu_count": ncpu, "cpu_per_core": [],
+                    "mem_pct": vm0.percent, "mem_used": vm0.total - vm0.available, "mem_total": vm0.total,
+                    "gpu": gpu0, "gpu_mem": gpu_mem0,
+                    "net_up": 0.0, "net_down": 0.0, "disk_r": 0.0, "disk_w": 0.0,
+                    "history": {k: list(v) for k, v in self.history.items()},
+                }
+                if stop_ev is self._stop and not stop_ev.is_set():
+                    self.state = init_st
+                    self.updated.emit(init_st)
+            except Exception:  # noqa: BLE001
+                pass
+
+        wait_s = self.FIRST_INTERVAL
+        while not stop_ev.wait(wait_s):
+            wait_s = self.INTERVAL
             try:
                 now = time.monotonic()
                 dt = max(1e-3, now - last_t)
                 last_t = now
-                cpu = psutil.cpu_percent(None)
-                cores = psutil.cpu_percent(None, percpu=True) if self.per_core else []
+                if self.per_core:
+                    cores = psutil.cpu_percent(None, percpu=True)
+                    cpu = sum(cores) / len(cores) if cores else 0.0
+                else:
+                    cores = []
+                    cpu = psutil.cpu_percent(None)
                 vm = psutil.virtual_memory()
                 net = psutil.net_io_counters()
                 up = max(0.0, (net.bytes_sent - net0.bytes_sent) / dt)
@@ -1188,19 +1252,20 @@ class PerfService(QtCore.QObject):
                     disk0 = disk
                 except Exception:  # noqa: BLE001
                     pass
-                gpu, gpu_mem = pdh.sample()
-                if gpu is None:
-                    gpu = self._last_gpu   # 重新添加计数器的那一拍沿用上次
-                else:
-                    self._last_gpu = gpu
+                gpu, gpu_mem = self._gpu_val
+                if stop_ev is not self._stop or stop_ev.is_set():
+                    break
                 h = self.history
                 h["cpu"].append(cpu)
                 h["mem"].append(vm.percent)
-                h["gpu"].append(gpu if gpu is not None else 0.0)
+                if gpu is not None:
+                    h["gpu"].append(gpu)
+                elif h["gpu"]:
+                    h["gpu"].append(h["gpu"][-1])
                 h["net_up"].append(up)
                 h["net_down"].append(down)
-                st = {"cpu": cpu, "cpu_per_core": cores, "mem_pct": vm.percent,
-                      "mem_used": vm.total - vm.available, "mem_total": vm.total,
+                st = {"cpu": cpu, "cpu_count": ncpu, "cpu_per_core": cores,
+                      "mem_pct": vm.percent, "mem_used": vm.total - vm.available, "mem_total": vm.total,
                       "gpu": gpu, "gpu_mem": gpu_mem, "net_up": up, "net_down": down,
                       "disk_r": dr, "disk_w": dw,
                       "history": {k: list(v) for k, v in h.items()}}
@@ -1208,41 +1273,49 @@ class PerfService(QtCore.QObject):
                 self.updated.emit(st)
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
-        pdh.close()
 
     def top_processes(self, n: int = 5, by: str = "cpu") -> list[dict]:
-        """[{name, pid, cpu(占总 CPU 的 %), mem(bytes)}]；后台线程调用。
-        首次调用时 CPU 值为 0（需要两次采样），之后为两次调用间的平均值。"""
+        """[{name, pid, cpu(占总 CPU 的 %), mem(bytes), primed}]；后台线程调用。
+
+        首次冷启动时顺带采集内存并给 CPU 打基准，立即返回按内存排序的结果（避免空白等 3 秒），
+        后续调用返回两次采样间的真实 CPU 占比；进程名按 pid 缓存，减少重复系统调用。
+        """
         import psutil
         ncpu = psutil.cpu_count() or 1
         rows = []
         with self._proc_lock:
+            cold = not self._procs
             seen = set()
             for p in psutil.process_iter():
                 pid = p.pid
                 if pid == 0:
                     continue
                 seen.add(pid)
-                proc = self._procs.get(pid)
-                if proc is None:
-                    proc = p
-                    self._procs[pid] = proc
+                cached = self._procs.get(pid)
+                if cached is None:
                     try:
-                        proc.cpu_percent(None)
+                        with p.oneshot():
+                            p.cpu_percent(None)
+                            name = p.name()
+                            mem = p.memory_info().rss if (cold or by == "mem") else 0
+                        self._procs[pid] = (p, name)
+                        if cold or by == "mem":
+                            rows.append({"name": name, "pid": pid, "cpu": 0.0, "mem": mem, "primed": False})
                     except Exception:  # noqa: BLE001
                         pass
                     continue
+                proc, name = cached
                 try:
                     with proc.oneshot():
                         c = proc.cpu_percent(None) / ncpu
                         mem = proc.memory_info().rss
-                        name = proc.name()
-                    rows.append({"name": name, "pid": pid, "cpu": c, "mem": mem})
+                    rows.append({"name": name, "pid": pid, "cpu": c, "mem": mem, "primed": True})
                 except Exception:  # noqa: BLE001
+                    self._procs.pop(pid, None)
                     continue
             for pid in list(self._procs):
                 if pid not in seen:
                     del self._procs[pid]
-        key = "mem" if by == "mem" else "cpu"
+        key = "mem" if (by == "mem" or cold) else "cpu"
         rows.sort(key=lambda r: r[key], reverse=True)
         return rows[:n]

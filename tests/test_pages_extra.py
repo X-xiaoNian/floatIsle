@@ -279,9 +279,73 @@ class PageTests(unittest.TestCase):
         self.addCleanup(page.deleteLater)
         page.on_show()
         self.assertIn("start", calls)
+        page.set_data({
+            "cpu": 82.0, "cpu_count": 16, "mem_pct": 64.0,
+            "mem_used": 16 * 1024**3, "mem_total": 32 * 1024**3,
+            "gpu": 12.0, "gpu_mem": 2 * 1024**3,
+            "net_up": 1024.0, "net_down": 2048.0,
+            "disk_r": 4096.0, "disk_w": 512.0,
+            "history": {"cpu": [20, 82], "mem": [60, 64], "gpu": [10, 12],
+                        "net_up": [0, 1024], "net_down": [0, 2048]},
+        })
+        self.assertEqual(page.cpu.v.text(), "82%")
+        self.assertEqual(page.cpu.sub.text(), "16 线程")
+        self.assertEqual(page.gpu.v.text(), "12%")
+        self.assertEqual(page.mem.v.text(), "64%")
+        page.top_mode.set_index(1, emit=True)
+        self.assertEqual(page._top_sort, "mem")
         page.on_hide()
         self.assertIn("stop", calls)
         page.ttimer.stop()
+
+    # ---------------- 控制页 ----------------
+    def test_controls_page_layout_and_clash_height(self):
+        from floatisle.ui.pages.system import ControlsPage
+
+        ctx = SimpleNamespace(
+            audio=SimpleNamespace(toggle_mute=lambda: None, set_volume=lambda v: None,
+                                  muted=lambda: False, set_muted=lambda b: None),
+            brightness=SimpleNamespace(set=lambda m, v: None, refresh=lambda: None),
+            radio=SimpleNamespace(refresh=lambda: None, set_wifi=lambda b: None, set_bluetooth=lambda b: None),
+            clash=SimpleNamespace(set_mode=lambda m: None, set_sysproxy=lambda: None,
+                                  set_tun=lambda b: None, open_app=lambda: None),
+            actions=SimpleNamespace(snip=lambda: None),
+        )
+        page = ControlsPage(ctx)
+        self.addCleanup(page.deleteLater)
+
+        # 未运行 Clash 时保持紧凑高度且隐藏 Clash 卡片
+        self.assertEqual(page.height, ControlsPage.HEIGHT_BASE)
+        self.assertFalse(page.card.isVisibleTo(page))
+
+        # 检测到 Clash 运行时展开卡片并调高页面
+        page.set_clash({"ok": True, "mode": "rule", "sysproxy": True, "tun": False,
+                        "up": 1024, "down": 2048, "node": "a@hk01.test", "delay": 42})
+        self.assertTrue(page.card.isVisibleTo(page))
+        self.assertEqual(page.height, ControlsPage.HEIGHT_CLASH)
+
+        # 检测到 v2rayN 运行时展开卡片，隐藏 Clash 专属的模式/TUN 控件
+        page.set_clash({"ok": True, "backend": "v2rayn", "sysproxy": True, "tun": False,
+                        "port": 10808, "node": "日本东京 01", "delay": 68})
+        self.assertTrue(page.card.isVisibleTo(page))
+        self.assertEqual(page.height, ControlsPage.HEIGHT_CLASH)
+        self.assertEqual(page.clash_state.text(), "v2rayN")
+        self.assertFalse(page.mode.isVisibleTo(page))
+        self.assertFalse(page.tun.isVisibleTo(page))
+
+        # 代理退出后自动收回，避免空旷
+        page.set_clash({"ok": False})
+        self.assertFalse(page.card.isVisibleTo(page))
+        self.assertEqual(page.height, ControlsPage.HEIGHT_BASE)
+
+        # 保持唤醒开关状态切换
+        with patch("floatisle.ui.pages.system._set_keep_awake", return_value=True):
+            page._toggle_awake()
+            self.assertTrue(page._awake_on)
+            self.assertTrue(page.awake.on)
+            page._toggle_awake()
+            self.assertFalse(page._awake_on)
+            self.assertFalse(page.awake.on)
 
 
 if __name__ == "__main__":

@@ -560,12 +560,15 @@ class Combo(QtWidgets.QWidget, Themed):
 
 
 class Sparkline(QtWidgets.QWidget, Themed):
-    def __init__(self, parent=None, color: QtGui.QColor | None = None, fixed_max: float | None = None):
+    def __init__(self, parent=None, color: QtGui.QColor | None = None, fixed_max: float | None = None,
+                 smooth: bool = True, dot: bool = True):
         super().__init__(parent)
         self.values: list[float] = []
         self.color = color
         self.fixed_max = fixed_max
         self.baseline: float | None = None
+        self.smooth = smooth
+        self.dot = dot
         self._hook_theme()
 
     def set_values(self, vals, baseline: float | None = None):
@@ -573,42 +576,81 @@ class Sparkline(QtWidgets.QWidget, Themed):
         self.baseline = baseline
         self.update()
 
+    def set_color(self, color: QtGui.QColor | None):
+        if color != self.color:
+            self.color = color
+            self.update()
+
+    @staticmethod
+    def _build_path(pts: list[QtCore.QPointF], smooth: bool) -> QtGui.QPainterPath:
+        path = QtGui.QPainterPath(pts[0])
+        if not smooth or len(pts) < 3:
+            for pt in pts[1:]:
+                path.lineTo(pt)
+            return path
+        # 中点二次贝塞尔：平滑无尖角，且不会像 Catmull-Rom 那样在 0%/100% 边界处过冲
+        for i in range(1, len(pts) - 1):
+            mid = QtCore.QPointF((pts[i].x() + pts[i + 1].x()) * 0.5,
+                                 (pts[i].y() + pts[i + 1].y()) * 0.5)
+            path.quadTo(pts[i], mid)
+        path.lineTo(pts[-1])
+        return path
+
     def paintEvent(self, e):
-        if len(self.values) < 2:
-            return
         p = painter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(1, 2, -1, -2)
+        r = QtCore.QRectF(self.rect()).adjusted(2, 4, -4, -3)
+        if r.width() <= 2 or r.height() <= 2:
+            return
+        col = QtGui.QColor(self.color or theme.text(0.8))
+        if self.fixed_max:
+            mid_y = r.bottom() - 0.5 * r.height()
+            p.setPen(QtGui.QPen(theme.text3(0.22), 1, Qt.PenStyle.DashLine))
+            p.drawLine(QtCore.QPointF(r.x(), mid_y), QtCore.QPointF(r.right(), mid_y))
+        if len(self.values) < 2:
+            # 采样点不足时画一条极淡底线，避免卡片下半部分像空白断层
+            base = QtGui.QColor(col)
+            base.setAlpha(42)
+            p.setPen(QtGui.QPen(base, 1.2, Qt.PenStyle.DashLine))
+            p.drawLine(QtCore.QPointF(r.x(), r.bottom() - 1), QtCore.QPointF(r.right(), r.bottom() - 1))
+            return
         vs = self.values
         lo = 0.0 if self.fixed_max else min(vs + ([self.baseline] if self.baseline is not None else []))
         hi = self.fixed_max or max(vs + ([self.baseline] if self.baseline is not None else []))
         if hi - lo < 1e-9:
             hi = lo + 1
         n = len(vs)
-        pts = [QtCore.QPointF(r.x() + r.width() * i / (n - 1), r.bottom() - (v - lo) / (hi - lo) * r.height())
+        pts = [QtCore.QPointF(r.x() + r.width() * i / (n - 1),
+                              r.bottom() - max(0.0, min(1.0, (v - lo) / (hi - lo))) * r.height())
                for i, v in enumerate(vs)]
-        col = QtGui.QColor(self.color or theme.text(0.8))
-        path = QtGui.QPainterPath(pts[0])
-        for pt in pts[1:]:
-            path.lineTo(pt)
+        path = self._build_path(pts, self.smooth)
         fill = QtGui.QPainterPath(path)
-        fill.lineTo(r.right(), r.bottom())
-        fill.lineTo(r.x(), r.bottom())
+        fill.lineTo(pts[-1].x(), r.bottom())
+        fill.lineTo(pts[0].x(), r.bottom())
         fill.closeSubpath()
         g = QtGui.QLinearGradient(0, r.top(), 0, r.bottom())
-        c1 = QtGui.QColor(col)
-        c1.setAlpha(70)
-        c2 = QtGui.QColor(col)
-        c2.setAlpha(0)
-        g.setColorAt(0, c1)
-        g.setColorAt(1, c2)
+        c1, c2, c3 = QtGui.QColor(col), QtGui.QColor(col), QtGui.QColor(col)
+        c1.setAlpha(82)
+        c2.setAlpha(24)
+        c3.setAlpha(0)
+        g.setColorAt(0.0, c1)
+        g.setColorAt(0.65, c2)
+        g.setColorAt(1.0, c3)
         p.fillPath(fill, g)
         if self.baseline is not None:
             y = r.bottom() - (self.baseline - lo) / (hi - lo) * r.height()
-            pen = QtGui.QPen(theme.text3(), 1, Qt.PenStyle.DashLine)
-            p.setPen(pen)
+            p.setPen(QtGui.QPen(theme.text3(), 1, Qt.PenStyle.DashLine))
             p.drawLine(QtCore.QPointF(r.x(), y), QtCore.QPointF(r.right(), y))
-        p.setPen(QtGui.QPen(col, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setPen(QtGui.QPen(col, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         p.drawPath(path)
+        if self.dot:
+            last = pts[-1]
+            halo = QtGui.QColor(col)
+            halo.setAlpha(68)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(halo)
+            p.drawEllipse(last, 4.5, 4.5)
+            p.setBrush(col)
+            p.drawEllipse(last, 2.3, 2.3)
 
 
 class Card(QtWidgets.QFrame, Themed):

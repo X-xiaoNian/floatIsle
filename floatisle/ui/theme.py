@@ -94,6 +94,8 @@ class G:
     SEARCH = "\uE721"
     LIVE = "\uE720"
     SEND = "\uE724"
+    LOCK = "\uE72E"
+    MOON = "\uE708"
 
 
 def ui_font(px: float, weight: QtGui.QFont.Weight = QtGui.QFont.Weight.Normal, num: bool = False) -> QtGui.QFont:

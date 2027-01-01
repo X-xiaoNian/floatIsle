@@ -13,6 +13,9 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
+import socket
+import sqlite3
 import threading
 import time
 import winreg
@@ -30,6 +33,118 @@ INET_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
 SKIP_GROUPS = {"GLOBAL", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
 GROUP_TYPES = {"Selector", "URLTest", "Fallback", "LoadBalance", "Relay"}
 DELAY_URL = "http://www.gstatic.com/generate_204"
+V2RAYN_DEFAULT_PORTS = (10808, 10809)
+
+
+def _port_open(port: int, timeout: float = 0.08) -> bool:
+    if port <= 0 or port > 65535:
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _parse_proxy_port(server: str) -> int | None:
+    """从 WinINET ProxyServer（如 '127.0.0.1:10809' 或 'http=127.0.0.1:10809;...'）提取本地端口。"""
+    m = re.search(r"(?:127\.0\.0\.1|localhost):(\d{2,5})", server or "", re.IGNORECASE)
+    if not m:
+        return None
+    p = int(m.group(1))
+    return p if 1 <= p <= 65535 else None
+
+
+def _find_v2rayn_exe() -> str:
+    """检测运行中的 v2rayN.exe 并返回其可执行路径（未运行返回空串）。"""
+    try:
+        import psutil
+        for p in psutil.process_iter(["name", "exe"]):
+            try:
+                if (p.info.get("name") or "").lower() == "v2rayn.exe":
+                    return str(p.info.get("exe") or "v2rayN.exe")
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _v2rayn_config_dir(exe_path: str) -> str:
+    """定位 v2rayN 的 guiConfigs 目录（兼容便携版与 v7 AppData 版）。"""
+    cands = []
+    if exe_path and os.path.isabs(exe_path):
+        d = os.path.dirname(exe_path)
+        cands.extend([os.path.join(d, "guiConfigs"), d])
+    for env in ("APPDATA", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            cands.append(os.path.join(base, "v2rayN", "guiConfigs"))
+    for c in cands:
+        if os.path.isfile(os.path.join(c, "guiNConfig.json")):
+            return c
+    return ""
+
+
+def read_v2rayn_info(cfg_dir: str, sysproxy_srv: str = "") -> dict:
+    """只读解析 v2rayN 配置：当前节点名、本地 HTTP/Mixed 端口、TUN 状态。"""
+    info = {"node": "", "port": 0, "tun": False}
+    index_id = ""
+    if cfg_dir:
+        cfg_file = os.path.join(cfg_dir, "guiNConfig.json")
+        try:
+            with open(cfg_file, encoding="utf-8-sig") as f:
+                data = json.load(f) or {}
+            index_id = str(data.get("indexId") or data.get("IndexId") or "")
+            tun_obj = data.get("tunModeItem") or data.get("TunModeItem") or {}
+            info["tun"] = bool(tun_obj.get("enableTun") or tun_obj.get("EnableTun"))
+            inbounds = data.get("inbound") or data.get("Inbound") or []
+            http_port = socks_port = 0
+            for item in inbounds:
+                if not isinstance(item, dict):
+                    continue
+                proto = str(item.get("protocol") or item.get("Protocol") or "").lower()
+                port = int(item.get("localPort") or item.get("LocalPort") or 0)
+                if port <= 0:
+                    continue
+                if proto in ("http", "mixed"):
+                    http_port = port
+                    break
+                if proto == "socks" and not socks_port:
+                    socks_port = port
+            if http_port:
+                info["port"] = http_port
+            elif socks_port:
+                # v2rayN 6.x HTTP 端口通常为 socks+1 (10809)，7.x mixed 为 10808
+                info["port"] = socks_port + 1 if _port_open(socks_port + 1) else socks_port
+        except Exception:  # noqa: BLE001
+            pass
+
+        db_file = os.path.join(cfg_dir, "guiNDB.db")
+        if index_id and os.path.isfile(db_file):
+            try:
+                uri = f"file:{db_file.replace(os.sep, '/')}?mode=ro"
+                with sqlite3.connect(uri, uri=True, timeout=0.4) as conn:
+                    row = conn.execute(
+                        "SELECT Remarks FROM ProfileItem WHERE IndexId = ? LIMIT 1", (index_id,)
+                    ).fetchone()
+                    if row and row[0]:
+                        info["node"] = str(row[0]).strip()
+            except Exception:  # noqa: BLE001
+                pass
+
+    if not info["port"]:
+        reg_port = _parse_proxy_port(sysproxy_srv)
+        if reg_port:
+            info["port"] = reg_port
+        else:
+            for p in V2RAYN_DEFAULT_PORTS:
+                if _port_open(p):
+                    info["port"] = p
+                    break
+            else:
+                info["port"] = V2RAYN_DEFAULT_PORTS[0]
+    return info
 
 
 class ClashError(Exception):
@@ -249,6 +364,13 @@ class ClashService(QtCore.QObject):
         # 看着像"没反应"，用户会再点一次，两次切换正好抵消。
         self._proxy_hold: bool | None = None
         self._proxy_hold_until = 0.0
+        self._backend: str = ""             # 'clash' | 'v2rayn' | ''
+        self._v2_exe: str = ""
+        self._v2_dir: str = ""
+        self._v2_port: int = V2RAYN_DEFAULT_PORTS[0]
+        self._v2_info: dict = {"node": "", "port": V2RAYN_DEFAULT_PORTS[0], "tun": False}
+        self._v2_mtime: tuple[float, float] = (0.0, 0.0)
+        self._v2_delay: int | None = None
         self.last: dict = {}
 
     # ---------- lifecycle ----------
@@ -350,18 +472,70 @@ class ClashService(QtCore.QObject):
             t0 = time.monotonic()
             try:
                 d = self._poll()
+                self._backend = "clash"
             except Exception as e:  # noqa: BLE001
-                en, _ = read_sysproxy()
                 self._last_totals = None
-                down_err = isinstance(e, (FileNotFoundError, httpx.ConnectError)) or "未运行" in str(e)
-                d = {"ok": False, "error": "Clash 未运行" if down_err else f"Clash 连接失败：{str(e)[:60]}",
-                     "running": False, "mode": "", "tun": False, "up": 0, "down": 0, "conns": 0,
-                     "group": "", "node": "", "nodes": [], "delay": None, "sysproxy": en, "transport": ""}
+                v2 = self._poll_v2rayn()
+                if v2 is not None:
+                    self._backend = "v2rayn"
+                    d = v2
+                else:
+                    self._backend = ""
+                    en, _ = read_sysproxy()
+                    down_err = isinstance(e, (FileNotFoundError, httpx.ConnectError)) or "未运行" in str(e)
+                    d = {"ok": False, "backend": "",
+                         "error": "代理未运行" if down_err else f"代理连接失败：{str(e)[:60]}",
+                         "running": False, "mode": "", "tun": False, "up": 0, "down": 0, "conns": 0,
+                         "group": "", "node": "", "nodes": [], "delay": None, "sysproxy": en,
+                         "port": 0, "transport": ""}
             self.last = d
             self.updated.emit(d)
-            wait = (1.0 if d.get("ok") else 3.0) - (time.monotonic() - t0)
+            interval = 1.0 if d.get("backend") == "clash" else (2.0 if d.get("ok") else 3.0)
+            wait = interval - (time.monotonic() - t0)
             self._wake.wait(max(0.05, wait))
             self._wake.clear()
+
+    def _poll_v2rayn(self) -> dict | None:
+        exe = _find_v2rayn_exe()
+        if not exe:
+            self._v2_exe = ""
+            self._v2_dir = ""
+            self._v2_delay = None
+            return None
+        if exe != self._v2_exe or not self._v2_dir:
+            self._v2_exe = exe
+            self._v2_dir = _v2rayn_config_dir(exe)
+            self._v2_mtime = (0.0, 0.0)
+        en, srv = read_sysproxy()
+        en, stale = self._resolve_proxy_hold(en)
+        if stale:
+            self.notice.emit("系统代理被其他程序改回了")
+        # 按文件 mtime 缓存，只在配置或节点库变更时重新读取磁盘
+        mt = (0.0, 0.0)
+        if self._v2_dir:
+            try:
+                c_p = os.path.join(self._v2_dir, "guiNConfig.json")
+                d_p = os.path.join(self._v2_dir, "guiNDB.db")
+                mt = (os.path.getmtime(c_p) if os.path.exists(c_p) else 0.0,
+                      os.path.getmtime(d_p) if os.path.exists(d_p) else 0.0)
+            except OSError:
+                mt = (0.0, 0.0)
+        if mt != self._v2_mtime or not self._v2_info.get("port"):
+            prev_node = self._v2_info.get("node")
+            self._v2_info = read_v2rayn_info(self._v2_dir, srv)
+            self._v2_mtime = mt
+            if self._v2_info.get("node") != prev_node:
+                self._v2_delay = None
+        port = int(self._v2_info.get("port") or V2RAYN_DEFAULT_PORTS[0])
+        self._v2_port = port
+        return {
+            "ok": True, "backend": "v2rayn", "error": "", "running": True,
+            "mode": "", "tun": bool(self._v2_info.get("tun")),
+            "up": 0.0, "down": 0.0, "conns": 0,
+            "group": "", "node": self._v2_info.get("node") or f"127.0.0.1:{port}",
+            "nodes": [], "delay": self._v2_delay, "sysproxy": en,
+            "port": port, "transport": "v2rayn",
+        }
 
     def _poll(self) -> dict:
         conf = self._request("GET", "/configs") or {}
@@ -389,10 +563,11 @@ class ClashService(QtCore.QObject):
         if stale:
             self.notice.emit("系统代理被其他程序改回了")
         pi = self._proxy_info
-        return {"ok": True, "error": "", "running": True, "mode": mode, "tun": tun,
+        return {"ok": True, "backend": "clash", "error": "", "running": True, "mode": mode, "tun": tun,
                 "up": up, "down": down, "conns": len(conn.get("connections") or []),
                 "group": pi.get("group", ""), "node": pi.get("node", ""), "nodes": list(pi.get("nodes", [])),
-                "delay": pi.get("delay"), "sysproxy": en, "transport": self._transport}
+                "delay": pi.get("delay"), "sysproxy": en,
+                "port": int(cfg.get("clash.proxy_port") or 7897), "transport": self._transport}
 
     def _resolve_proxy_hold(self, actual: bool) -> tuple[bool, bool]:
         """把轮询读到的注册表值跟「刚点下去的目标值」对一下，返回 (对外显示值, 是否被改回)。
@@ -452,20 +627,41 @@ class ClashService(QtCore.QObject):
 
     # ---------- controls ----------
     def set_mode(self, mode: str):
-        if mode not in ("rule", "global", "direct"):
+        if self._backend != "clash" or mode not in ("rule", "global", "direct"):
             return
         run_bg(self._request, "PATCH", "/configs", {"mode": mode}, on_done=self._after_change)
 
     def select(self, group: str, name: str):
+        if self._backend != "clash":
+            return
         run_bg(self._request, "PUT", "/proxies/" + quote(group, safe=""), {"name": name},
                on_done=self._after_change)
 
     def set_tun(self, enable: bool):
+        if self._backend != "clash":
+            return
         run_bg(self._request, "PATCH", "/configs", {"tun": {"enable": bool(enable)}}, on_done=self._after_change)
 
     def test_delay(self, name: str, cb: Callable[[int | None], None]):
-        """测速 -> cb(ms 或 None)（主线程回调）。"""
+        """测速 -> cb(ms 或 None)（主线程回调）。支持 Clash API 与 v2rayN 本地代理直测。"""
+        backend = self._backend
+        port = self._v2_port
+
         def work():
+            if backend == "v2rayn":
+                t0 = time.perf_counter()
+                try:
+                    with httpx.Client(proxy=f"http://127.0.0.1:{port}",
+                                      timeout=httpx.Timeout(3.5, connect=2.0), trust_env=False) as c:
+                        r = c.get(DELAY_URL)
+                    if r.status_code < 400:
+                        ms = max(1, round((time.perf_counter() - t0) * 1000))
+                        self._v2_delay = ms
+                        return ms
+                except Exception:  # noqa: BLE001
+                    pass
+                self._v2_delay = None
+                return None
             path = (f"/proxies/{quote(name, safe='')}/delay?timeout=3000&url={quote(DELAY_URL, safe='')}")
             try:
                 d = self._request("GET", path, timeout=5.0) or {}
@@ -473,7 +669,13 @@ class ClashService(QtCore.QObject):
                 return None
             dl = d.get("delay")
             return int(dl) if dl else None
+
         run_bg(work, on_done=lambda ms: (cb(ms), self._after_change()), on_error=lambda e: cb(None))
+
+    def _active_proxy_port(self) -> int:
+        if self._backend == "v2rayn" and self._v2_port:
+            return int(self._v2_port)
+        return int(cfg.get("clash.proxy_port") or 7897)
 
     def set_sysproxy(self, enable: bool | None = None):
         """切换系统代理。
@@ -489,12 +691,13 @@ class ClashService(QtCore.QObject):
             # 上一次切换还没落定时以目标值为基准，否则连点两下会都往同一个方向写
             enable = not (self._proxy_hold if self._proxy_hold is not None else read_sysproxy()[0])
         enable = bool(enable)
+        port = self._active_proxy_port()
         self._proxy_hold = enable
         self._proxy_hold_until = time.monotonic() + 2.0
         self._push_sysproxy(enable)        # 立刻反映到磁贴，不等轮询
 
         def work() -> bool:
-            write_sysproxy(enable, int(cfg.get("clash.proxy_port") or 7897))
+            write_sysproxy(enable, port)
             return read_sysproxy()[0]      # 回读：确认真的写进去了
 
         def done(actual: bool):
@@ -523,13 +726,16 @@ class ClashService(QtCore.QObject):
         """
         d = dict(self.last)
         if not d:
-            d = {"ok": True, "error": "", "running": True, "mode": "", "tun": False,
+            d = {"ok": True, "backend": self._backend, "error": "", "running": True, "mode": "", "tun": False,
                  "up": 0.0, "down": 0.0, "conns": 0, "group": "", "node": "", "nodes": [],
-                 "delay": None, "transport": ""}
+                 "delay": None, "port": self._active_proxy_port(), "transport": ""}
         d["sysproxy"] = bool(on)
         self.updated.emit(d)
 
     def open_app(self):
+        if self._backend == "v2rayn" and self._v2_exe and os.path.isfile(self._v2_exe):
+            launch(self._v2_exe)
+            return
         p = expand(cfg.get("clash.app") or "")
         if p:
             launch(p)
