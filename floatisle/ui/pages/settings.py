@@ -18,6 +18,7 @@ from ...live import models as live_models
 from ...services.mailcheck import host_for
 from ...services.notify import MAIL_ALIASES, MAIL_PROVIDERS, mail_provider
 from ..anim import Spring, clamp
+from ..pet import FORM_CHOICES
 from ..theme import (GRADIENT_PRESETS, G, THEME_NAMES, W, custom_palette_raw, icon_font,
                      preset_gradient, reset_custom_palette, save_custom_palette, theme, ui_font)
 from ..widgets import (Card, Combo, IconButton, Label, LineEdit, PillButton, ScrollArea, Segmented,
@@ -38,6 +39,7 @@ SHORT_THEME = {
 
 # 状态栏提示用，键 → 中文名（不在这里的键退回键名末段）
 KEY_NAMES = {
+    "island.form": "浮窗形态",
     "island.theme": "配色",
     "island.position": "位置固定",
     "island.expand_mode": "展开方式",
@@ -1248,10 +1250,22 @@ class SettingsPage(Page):
 
     def _appearance(self) -> list:
         themes = [(SHORT_THEME.get(k, k), k) for k, _ in THEME_NAMES]
+        form_seg = self._choice(
+            "island.form",
+            FORM_CHOICES,
+            lambda v: self.island and self.island.set_form(v))
+        form_vals = [v for _, v in FORM_CHOICES]
+        if self.island is not None and hasattr(self.island, "form_changed"):
+            def _sync_form(val: str, seg=form_seg, vals=form_vals):
+                if val in vals:
+                    seg.set_index(vals.index(val))
+            self.island.form_changed.connect(_sync_form)
 
         t = self._card(
             "look",
             "主题",
+            Row("浮窗形态", form_seg,
+                "顶边胶囊 = 经典吸附灵动岛；液态玻璃灵 = 任务栏 Q 弹桌宠，悬停展开、全屏自动贴边躲藏；浮游幽灵 = 棱镜装甲悬浮伴侣"),
             Row("配色", self._combo("island.theme", themes, self._set_theme),
                 "跟随 = 按身后画面亮度自动换深浅；选「自定义」可在下方调渐变"),
             self._custom_box(),

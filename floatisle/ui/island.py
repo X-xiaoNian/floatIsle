@@ -28,6 +28,7 @@ from .anim import Spring, clamp, lerp, smooth
 from .compact import CompactView
 from .glass import Backdrop, exclude_from_capture
 from .nav import NavBar
+from .pet import FORM_CAPSULE, VALID_FORMS, PetAvatar, PetState, create_avatar, is_pet_form
 from .shape import body_path, body_points, deform, drip_path, edge_corners, neck_path, poly_path
 from .theme import G, theme
 
@@ -336,6 +337,7 @@ class Island(QtWidgets.QWidget):
     menu_requested = QtCore.Signal(QtCore.QPoint)
     passthrough_changed = QtCore.Signal(bool)
     mode_changed = QtCore.Signal(str)
+    form_changed = QtCore.Signal(str)
 
     play_pause_requested = QtCore.Signal()      # 收起态音乐视图的播放 / 暂停键
 
@@ -353,6 +355,7 @@ class Island(QtWidgets.QWidget):
         self.living = living
         if living is not None:
             living.effects_changed.connect(self._kick)
+            living.context_changed.connect(self._on_living_context)
 
         # 可吞噬（阶段 B）：ui/absorb.py 负责「吞什么、怎么分发」，这里只负责把落点
         # 判定交出去（accepts_drop / _drop_absorb）。岛内拖动不走 OLE，见 ui/dragghost.py；
@@ -384,6 +387,23 @@ class Island(QtWidgets.QWidget):
             self.edge = _preset
             self.pos_frac = 0.5
         self.scr: QtGui.QScreen = self._pick_screen()
+        self._form: str = str(cfg.get("island.form", FORM_CAPSULE) or FORM_CAPSULE)
+        if self._form not in VALID_FORMS:
+            self._form = FORM_CAPSULE
+        self._pet: PetAvatar | None = create_avatar(self._form)
+        self._pet_anchor_before_expand: QtCore.QPointF | None = None
+        self._pet_collapsing = False
+        self._pet_dock_side: str | None = None
+        self._pet_pre_dock_pos: QtCore.QPointF | None = None
+        self._pet_peeking = False
+        self._pet_dock_y = 0.0
+        self._pet_dock_alpha = Spring(1.0, 220, 0.9, 0.005)
+        self._pet_returning_from_dock = False
+        self._pet_hover_suppress_until = 0.0
+        self._pet_look_prev = QtCore.QPointF()
+        self._pet_look_moved = False
+        self._pet_save_t = 0.0
+        self._pet_last_saved: tuple[float, float] = (-999.0, -999.0)
         self.mode = "anchored"
         self.expanded = False
         cw, ch = self.target_size()
@@ -393,7 +413,12 @@ class Island(QtWidgets.QWidget):
         self.fy = Spring(0, 900, 0.78, 0.2)
         self.along = Spring(0, 260, 0.72, 0.2)
         self.gap = Spring(0, 320, 0.40, 0.2)
-        self.neck_edge: str | None = self.edge
+        self.neck_edge: str | None = None if self._pet is not None else self.edge
+        if self._pet is not None:
+            pos = self._load_pet_anchor()
+            self._pet.set_position(pos.x(), pos.y())
+            self.fx.snap(pos.x())
+            self.fy.snap(pos.y())
         self.neck_s = Spring(1, 520, 1.0, 0.01)
         self.drips: list[dict] = []
         self.content_a = Spring(0, 700, 1.0, 0.01)
@@ -542,9 +567,304 @@ class Island(QtWidgets.QWidget):
         pg = self.pages[self.stack.currentIndex()]
         return EXP_W, PAD - 2 + NAV_H + 8 + pg.preferred_height() + PAD
 
+    # ================================================================ 形态切换（胶囊 / 桌宠）
+    def form(self) -> str:
+        return self._form
+
+    def is_pet_form(self) -> bool:
+        return self._pet is not None and is_pet_form(self._form)
+
+    def _load_pet_anchor(self) -> QtCore.QPointF:
+        R = self._avail()
+        avatar = self._pet
+        if avatar is None:
+            return R.center()
+        px = cfg.get("island.pet_x", -1.0)
+        py = cfg.get("island.pet_y", -1.0)
+        try:
+            fx = float(px)
+            fy = float(py)
+        except (TypeError, ValueError):
+            fx = fy = -1.0
+        if 0.0 <= fx <= 1.0 and 0.0 <= fy <= 1.0 and R.width() > 1 and R.height() > 1:
+            cw, ch = avatar.compact_size()
+            x = clamp(R.left() + fx * R.width(), R.left() + cw / 2.0, R.right() + 1.0 - cw / 2.0)
+            y = clamp(R.top() + fy * R.height(), R.top() + ch / 2.0, R.bottom() + 1.0 - ch / 2.0)
+            return QtCore.QPointF(x, y)
+        return avatar.default_anchor(R)
+
+    def _save_pet_pos(self, force: bool = False) -> None:
+        if self._pet is None:
+            return
+        now = time.monotonic()
+        pos = self._pet.position()
+        if not force:
+            if now - self._pet_save_t < 2.0:
+                return
+            if math.hypot(pos.x() - self._pet_last_saved[0], pos.y() - self._pet_last_saved[1]) < 8.0:
+                return
+        R = self._avail()
+        if R.width() <= 1 or R.height() <= 1:
+            return
+        fx = clamp((pos.x() - R.left()) / R.width(), 0.0, 1.0)
+        fy = clamp((pos.y() - R.top()) / R.height(), 0.0, 1.0)
+        cfg.set("island.pet_x", round(fx, 4), save=False)
+        cfg.set("island.pet_y", round(fy, 4))
+        self._pet_save_t = now
+        self._pet_last_saved = (pos.x(), pos.y())
+
+    def _pet_morph_t(self) -> float:
+        if self._pet is None:
+            return 0.0
+        cw, ch = self._pet.compact_size()
+        ew, eh = self.expanded_size()
+        dw = max(1.0, ew - cw)
+        dh = max(1.0, eh - ch)
+        tx = clamp((self.sw.x - cw) / dw, 0.0, 1.0)
+        ty = clamp((self.sh.x - ch) / dh, 0.0, 1.0)
+        return clamp((tx + ty) * 0.5, 0.0, 1.0)
+
+    def _pet_expand_center(self, anchor: QtCore.QPointF) -> QtCore.QPointF:
+        R = self._avail()
+        ew, eh = self.expanded_size()
+        pad = 12.0
+        # 优先让展开面板底边贴近桌宠原底边，向上生长避免被任务栏遮挡
+        pet_h = self._pet.compact_size()[1] if self._pet is not None else 72.0
+        target_y = anchor.y() + pet_h / 2.0 - eh / 2.0
+        cx = clamp(anchor.x(), R.left() + ew / 2.0 + pad, max(R.left() + ew / 2.0 + pad, R.right() + 1.0 - ew / 2.0 - pad))
+        cy = clamp(target_y, R.top() + eh / 2.0 + pad, max(R.top() + eh / 2.0 + pad, R.bottom() + 1.0 - eh / 2.0 - pad))
+        return QtCore.QPointF(cx, cy)
+
+    def _pet_stage_box(self, anchor: QtCore.QPointF) -> QtCore.QRect:
+        """桌宠驻留区 + 预备展开面板区的联合全局矩形（让静态 900×720 窗口与毛玻璃一次全覆盖）。"""
+        cw, ch = self._pet.compact_size() if self._pet is not None else (84.0, 72.0)
+        pet_box = QtCore.QRectF(
+            anchor.x() - cw / 2.0 - 56.0,
+            anchor.y() - ch / 2.0 - 64.0,
+            cw + 112.0,
+            ch + 80.0,
+        )
+        ew, eh = self.expanded_size()
+        ce = self._pet_expand_center(anchor)
+        vpad = min(16.0, max(6.0, (WIN_H - eh) / 2.0 - 2.0))
+        exp_box = QtCore.QRectF(
+            ce.x() - ew / 2.0 - 16.0,
+            ce.y() - eh / 2.0 - vpad,
+            ew + 32.0,
+            eh + vpad * 2.0,
+        )
+        return pet_box.united(exp_box).toAlignedRect()
+
+    def _pet_pick_stage_origin(self, anchor: QtCore.QPointF) -> QtCore.QPoint:
+        sg = self.scr.geometry()
+        stage = self._pet_stage_box(anchor)
+        wx = int(clamp(round(stage.center().x() - WIN_W / 2.0), sg.left(), sg.right() + 1 - WIN_W))
+        wy = int(clamp(round(stage.center().y() - WIN_H / 2.0), sg.top(), sg.bottom() + 1 - WIN_H))
+        return QtCore.QPoint(wx, wy)
+
+    def _on_living_context(self, _kind: str) -> None:
+        if self.is_pet_form():
+            self._sync_pet_dock()
+            self._kick()
+
+    def _pet_wants_dock(self) -> bool:
+        """全屏应用（游戏/视频/演示）或手动开了留细边时，桌宠自动贴侧边躲藏。"""
+        if not self.is_pet_form() or self._fs_hidden:
+            return False
+        if self.edge_strip:
+            return True
+        if self.living is not None and self.living.enabled and self.living.morph:
+            return self.living.context == "fullscreen"
+        return False
+
+    def _pet_dock_target(self, peeking: bool) -> QtCore.QPointF:
+        sg = self.scr.geometry()
+        cw, ch = self._pet.compact_size() if self._pet is not None else (84.0, 72.0)
+        y = clamp(self._pet_dock_y, sg.top() + 90.0, max(sg.top() + 90.0, sg.bottom() - 90.0))
+        if self._pet_dock_side == "left":
+            x = (sg.left() + cw / 2.0 + 10.0) if peeking else (sg.left() - cw / 2.0 + 8.0)
+        else:
+            x = (sg.right() + 1.0 - cw / 2.0 - 10.0) if peeking else (sg.right() + 1.0 + cw / 2.0 - 8.0)
+        return QtCore.QPointF(x, y)
+
+    def _inside_pet_dock_strip(self, gp: QtCore.QPoint) -> bool:
+        if self._pet_dock_side is None or self.expanded or self.passthrough():
+            return False
+        sg = self.scr.geometry()
+        _, ch = self._pet.compact_size() if self._pet is not None else (84.0, 72.0)
+        y_ok = abs(gp.y() - self._pet_dock_y) <= ch / 2.0 + 20.0
+        if not y_ok:
+            return False
+        if self._pet_dock_side == "left":
+            return gp.x() <= sg.left() + 14
+        return gp.x() >= sg.right() - 14
+
+    def _sync_pet_dock(self) -> None:
+        if not self.is_pet_form() or self._pet is None:
+            return
+        want = self._pet_wants_dock()
+        if want and self._pet_dock_side is None:
+            if self.mode == "drag":
+                return
+            pos = self._pet_anchor_before_expand or self._pet.position()
+            self._pet_pre_dock_pos = QtCore.QPointF(pos)
+            sg = self.scr.geometry()
+            self._pet_dock_side = "left" if pos.x() < sg.center().x() else "right"
+            self._pet_dock_y = clamp(pos.y(), sg.top() + 90.0, max(sg.top() + 90.0, sg.bottom() - 90.0))
+            self._pet_peeking = False
+            self._pet_returning_from_dock = False
+            if self.expanded and not self.locks and not self.pinned():
+                self.collapse()
+            if not self.expanded:
+                t = self._pet_dock_target(peeking=False)
+                self.fx.snap(pos.x())
+                self.fy.snap(pos.y())
+                self.fx.to(t.x(), 380, 0.80)
+                self.fy.to(t.y(), 380, 0.80)
+                self._pet_dock_alpha.to(0.36, 200, 0.9)
+            self._kick()
+        elif (not want) and self._pet_dock_side is not None:
+            self._pet_dock_side = None
+            self._pet_peeking = False
+            self._pet_dock_alpha.to(1.0, 260, 0.9)
+            if not self.expanded and self._pet_pre_dock_pos is not None:
+                R = self._avail()
+                cw, ch = self._pet.compact_size()
+                tx = clamp(self._pet_pre_dock_pos.x(), R.left() + cw / 2.0, R.right() + 1.0 - cw / 2.0)
+                ty = clamp(self._pet_pre_dock_pos.y(), R.top() + ch / 2.0, R.bottom() + 1.0 - ch / 2.0)
+                self._pet_returning_from_dock = True
+                self.fx.to(tx, 380, 0.78)
+                self.fy.to(ty, 380, 0.78)
+            self._pet_pre_dock_pos = None
+            self._kick()
+
+    def _pet_active_60fps(self) -> bool:
+        """桌宠形态是否处于需要 60fps 全速重绘的活跃状态。"""
+        if not self.is_pet_form() or self._pet is None or self._fs_hidden:
+            return False
+        if (self.mode != "anchored" or self._pet_collapsing
+                or self._pet_returning_from_dock or self._dropping or self._drop_band):
+            return True
+        if not (self.sw.rest and self.sh.rest and self.fx.rest and self.fy.rest and self._pet_dock_alpha.rest):
+            return True
+        if self._msg_pulse_active():
+            return True
+        # 全屏贴边静静躲藏时（未探头、未展开）不必空转 60fps，省电不抢游戏帧率
+        if self._pet_dock_side is not None and not self._pet_peeking and not self.expanded:
+            return False
+        if self._pet.is_busy():
+            return True
+        if not self.expanded:
+            lvl = self.compact.pet.activity_level(self._pet_look_moved)
+            if lvl != "ambient":
+                return True
+        return False
+
+    def _build_pet_state(self) -> PetState:
+        gp = QtCore.QPointF(QtGui.QCursor.pos())
+        center = self.body.center() + QtCore.QPointF(self._win_origin)
+        rel = gp - center
+        near = (abs(rel.x()) < self.body.width() / 2.0 + 48.0
+                and abs(rel.y()) < self.body.height() / 2.0 + 48.0)
+        bubble_text = ""
+        bubble_color = None
+        act = getattr(self.compact, "_act", None)
+        if isinstance(act, dict) and act.get("title") and not self.compact.result_active():
+            bubble_text = str(act.get("title") or "")
+            bubble_color = self.compact.activity_color()
+        pulse = self._msg_pulse_strength()
+        unread = sum(v for v in self.compact.badges.values() if isinstance(v, (int, float)))
+        return PetState(
+            mood=str(getattr(self.compact.pet, "mood", "idle") or "idle"),
+            look=rel,
+            cursor_global=gp,
+            near=near,
+            dragging=(self.mode == "drag"),
+            dropping=bool(self._dropping or self._drop_band),
+            agent_active=int(getattr(self.compact, "agent_count", 0) or 0),
+            unread=int(unread),
+            pulse=pulse,
+            pulse_color=self._msg_pulse_col if pulse > 0.01 else self._unread_col,
+            audio_peak=float(self.peak_fn() or 0.0),
+            reduce_motion=bool(cfg.get("island.living.life.reduce_motion")),
+            t=time.perf_counter() - self._t0,
+            bubble_text=bubble_text,
+            bubble_color=bubble_color,
+            face=self.compact.pet,
+        )
+
+    def set_form(self, form: str) -> None:
+        target = str(form or FORM_CAPSULE)
+        if target not in VALID_FORMS:
+            target = FORM_CAPSULE
+        if target == self._form:
+            return
+        if self.mode == "drag":
+            QtWidgets.QApplication.restoreOverrideCursor()
+        if self._pet is not None and target == FORM_CAPSULE:
+            self._save_pet_pos(force=True)
+        prev_was_pet = self.is_pet_form()
+        self._form = target
+        cfg.set("island.form", target)
+        self.drips.clear()
+        self.locks.discard("pet_open")
+        self._pet_anchor_before_expand = None
+        self._pet_collapsing = False
+        self._pet_dock_side = None
+        self._pet_pre_dock_pos = None
+        self._pet_peeking = False
+        self._pet_returning_from_dock = False
+        self._pet_dock_alpha.snap(1.0)
+        self._pet_hover_suppress_until = 0.0
+        self._press = None
+        self._click_timer.stop()
+
+        if is_pet_form(target):
+            old_pos = self._pet.position() if self._pet is not None else None
+            self._pet = create_avatar(target)
+            if self._pet is not None:
+                pos = old_pos if old_pos is not None else self._load_pet_anchor()
+                self._pet.set_position(pos.x(), pos.y())
+                R = self._avail()
+                # 切入桌宠时确保位置落在当前可用区内
+                cw, ch = self._pet.compact_size()
+                cx = clamp(pos.x(), R.left() + cw / 2.0, R.right() + 1.0 - cw / 2.0)
+                cy = clamp(pos.y(), R.top() + ch / 2.0, R.bottom() + 1.0 - ch / 2.0)
+                self._pet.set_position(cx, cy)
+                self.fx.snap(cx)
+                self.fy.snap(cy)
+                self._pet_last_saved = (cx, cy)
+            self.neck_edge = None
+            self.neck_s.snap(0)
+            self.mode = "anchored"
+            if self.expanded:
+                c_exp = self._pet_expand_center(self._pet.position()) if self._pet else self._avail().center()
+                self.fx.to(c_exp.x(), 460, 0.78)
+                self.fy.to(c_exp.y(), 460, 0.78)
+            else:
+                cw, ch = self.target_size()
+                self.sw.to(cw, 420, 0.66)
+                self.sh.to(ch, 420, 0.66)
+                self._sync_pet_dock()
+        else:
+            self._pet = None
+            self.neck_edge = self.edge
+            self.neck_s.snap(1)
+            self.mode = "anchored"
+            cw, ch = self.target_size()
+            if prev_was_pet:
+                self.sw.to(cw, 420, 0.66)
+                self.sh.to(ch, 420, 0.66)
+        self._place_nav()
+        self._update_geometry(force=True)
+        self.form_changed.emit(target)
+        self._kick()
+
     def _strip_wanted(self) -> bool:
         """是否想压成细边：用户开了「收起时留细边」，或活岛判定全屏 / 顶边浏览器避让。
         新消息到达期间临时探出展示气泡，结束后自动缩回细边。"""
+        if self.is_pet_form():
+            return False
         if self.compact.wants_peek_from_strip():
             return False
         if self.edge_strip:
@@ -554,6 +874,10 @@ class Island(QtWidgets.QWidget):
     def target_size(self) -> tuple[float, float]:
         if self.expanded:
             return self.expanded_size()
+        if self.is_pet_form():
+            if self.compact.result_active():
+                return self.compact.size_hint()
+            return self._pet.compact_size()
         if self._strip_wanted() and self.mode != "drag":
             if self.edge in ("top", "bottom"):
                 return STRIP_LENGTH, STRIP_DEPTH
@@ -606,6 +930,8 @@ class Island(QtWidgets.QWidget):
     def set_edge_strip(self, enabled: bool):
         cfg.set("island.edge_strip", enabled)
         self.poke.snap(0)
+        if self.is_pet_form():
+            self._sync_pet_dock()
         self._kick()
 
     def expand(self, page: str | None = None):
@@ -622,7 +948,27 @@ class Island(QtWidgets.QWidget):
             self.show_page(page)
         if not self.expanded:
             self.expanded = True
+            self._pet_collapsing = False
+            self._pet_returning_from_dock = False
             self._reassert_topmost()                  # 展开瞬间必须立刻在最上面，不等看门狗
+            if self.is_pet_form() and self._pet is not None:
+                if self._pet_dock_side is not None:
+                    self._pet_peeking = True
+                    anchor = self._pet_dock_target(peeking=True)
+                    self._pet_dock_alpha.to(1.0, 320, 0.9)
+                else:
+                    anchor = self._pet.position()
+                self._pet_anchor_before_expand = QtCore.QPointF(anchor)
+                # 展开第 0 帧一次性把静态 900×720 舞台对齐到联合包围盒，之后整段展开/收起零窗口移动
+                stage_orig = self._pet_pick_stage_origin(anchor)
+                if stage_orig != self._win_origin:
+                    self._win_origin = stage_orig
+                    self.move(stage_orig)
+                c_exp = self._pet_expand_center(anchor)
+                self.fx.snap(anchor.x())
+                self.fy.snap(anchor.y())
+                self.fx.to(c_exp.x(), 460, 0.78)
+                self.fy.to(c_exp.y(), 460, 0.78)
             self.compact_a.to(0, 900, 1.0)
             self.poke.snap(0.0)                       # 展开时清掉按压形变
             # 清掉上一轮「不缩回目标以下」的地板状态：收起期间那段逻辑不跑，
@@ -632,8 +978,10 @@ class Island(QtWidgets.QWidget):
             self._floor_t.clear()
             self._floor_on.clear()
             w, h = self.target_size()
-            self.sw.to(w, 420, 0.62)
-            self.sh.to(h, 420, 0.62)
+            zeta = 0.74 if self.is_pet_form() else 0.62
+            stiff = 460 if self.is_pet_form() else 420
+            self.sw.to(w, stiff, zeta)
+            self.sh.to(h, stiff, zeta)
             self.content_a.snap(0)
             tw, th = self.target_size()
             self.content.setGeometry(self._content_rect(tw, th))   # 先隐藏，形状长大后再显示
@@ -656,6 +1004,24 @@ class Island(QtWidgets.QWidget):
         if self.passthrough():
             self._apply_passthrough()
         self.locks.discard("pin")
+        if self.is_pet_form() and self._pet is not None:
+            self.locks.discard("pet_open")
+            self._pet_collapsing = True
+            if self._pet_dock_side is not None or self._pet_wants_dock():
+                if self._pet_dock_side is None:
+                    self._sync_pet_dock()
+                self._pet_peeking = False
+                anchor = self._pet_dock_target(peeking=False)
+                self._pet_dock_alpha.to(0.36, 200, 0.9)
+            else:
+                anchor = self._pet_anchor_before_expand or self._pet.position()
+            self._pet.set_position(anchor.x(), anchor.y())
+            self.fx.to(anchor.x(), 460, 0.76)
+            self.fy.to(anchor.y(), 460, 0.76)
+            cw, ch = self.target_size()
+            self.sw.to(cw, 460, 0.72)
+            self.sh.to(ch, 460, 0.72)
+            self._pet_anchor_before_expand = None
         self.pages[self.stack.currentIndex()].on_hide()
         if cfg.get("island.last_tab") != self._page_key:
             cfg.set("island.last_tab", self._page_key)          # 下次（包括重启后）打开仍是这一页
@@ -726,6 +1092,11 @@ class Island(QtWidgets.QWidget):
             w, h = self.target_size()
             self.sw.to(w, 440, 0.68)
             self.sh.to(h, 440, 0.68)
+            if self.is_pet_form() and self._pet is not None:
+                anchor = self._pet_anchor_before_expand or self._pet.position()
+                c_exp = self._pet_expand_center(anchor)
+                self.fx.to(c_exp.x(), 440, 0.76)
+                self.fy.to(c_exp.y(), 440, 0.76)
             self.update()
         self._kick()
 
@@ -797,6 +1168,11 @@ class Island(QtWidgets.QWidget):
         if self.expanded:
             w, h = self.target_size()
             self.sh.to(h, 440, 0.62)
+            if self.is_pet_form() and self._pet is not None:
+                anchor = self._pet_anchor_before_expand or self._pet.position()
+                c_exp = self._pet_expand_center(anchor)
+                self.fx.to(c_exp.x(), 440, 0.76)
+                self.fy.to(c_exp.y(), 440, 0.76)
             self._kick()
 
     def activity(self, act: dict, duration: float = 2.4, leads: bool = False):
@@ -865,7 +1241,7 @@ class Island(QtWidgets.QWidget):
     def begin_drag(self, gpos: QtCore.QPoint | None = None):
         if self.mode == "drag" or self.passthrough():
             return
-        if self.pinned_position():            # 位置固定：不许拖动
+        if not self.is_pet_form() and self.pinned_position():   # 位置固定：胶囊不许拖动
             return
         gpos = QtCore.QPointF(gpos or QtGui.QCursor.pos())
         c = self.body.center() + QtCore.QPointF(self._win_origin)
@@ -876,17 +1252,27 @@ class Island(QtWidgets.QWidget):
             self.content.hide()
             self.release_focus()
             self.locks.discard("pin")
+            self.locks.discard("pet_open")
+            self._pet_anchor_before_expand = None
+            self._pet_collapsing = False
             self.pages[self.stack.currentIndex()].on_hide()
             self.expanded_changed.emit(False)
-            # 收成胶囊，中心向鼠标靠拢
+            # 收成胶囊 / 桌宠，中心向鼠标靠拢
             c = QtCore.QPointF(gpos)
         self.compact_a.to(1, 500, 1.0)
-        cw, ch = self.compact.size_hint()
+        cw, ch = self._pet.compact_size() if self.is_pet_form() else self.compact.size_hint()
         self.sw.to(cw, 300, 0.55)
         self.sh.to(ch, 300, 0.55)
         self.mode = "drag"
         self.fx.snap(c.x())
         self.fy.snap(c.y())
+        if self.is_pet_form() and self._pet is not None:
+            self._pet_dock_side = None
+            self._pet_peeking = False
+            self._pet_returning_from_dock = False
+            self._pet_dock_alpha.to(1.0, 260, 0.9)
+            self._pet.set_position(c.x(), c.y())
+            self._pet.begin_drag(gpos)
         self.drag_off = c - gpos
         if not (self.body.contains(QtCore.QPointF(gpos) - QtCore.QPointF(self._win_origin))):
             self.drag_off = QtCore.QPointF(0, 0)
@@ -910,6 +1296,16 @@ class Island(QtWidgets.QWidget):
     def _end_drag(self):
         QtWidgets.QApplication.restoreOverrideCursor()
         c = self._drag_target()
+        if self.is_pet_form() and self._pet is not None:
+            self._pet.set_position(c.x(), c.y())
+            self._pet.end_drag(self.fx.v, self.fy.v)
+            self.neck_edge = None
+            self.neck_s.snap(0)
+            self.mode = "anchored"
+            self._save_pet_pos(force=True)
+            self._sync_pet_dock()
+            self._kick()
+            return
         R = self._avail()
         w, h = self.sw.target, self.sh.target
         body = QtCore.QRectF(c.x() - w / 2, c.y() - h / 2, w, h)
@@ -967,6 +1363,8 @@ class Island(QtWidgets.QWidget):
     def _animating(self) -> bool:
         """是否硬动画在跑（形变 / 内容显隐 / 液体颈 / 拖拽）：这些必须全速帧，
         不能等 100ms 的常态心跳。"""
+        if self._pet_active_60fps():
+            return True
         if self.mode != "anchored":
             return True
         for s in (self.sw, self.sh, self.content_a, self.compact_a, self.neck_s):
@@ -977,6 +1375,8 @@ class Island(QtWidgets.QWidget):
     def _shaping(self) -> bool:
         """形状正在变（展开 / 收起 / 吸附 / 拖拽）：此时玻璃要每帧重画整块，
         描边和形变波都退到简化路径（见 _update_geometry 与 paintEvent 的说明）。"""
+        if self.is_pet_form() and not (self.fx.rest and self.fy.rest):
+            return True
         return self.mode != "anchored" or not (self.sw.rest and self.sh.rest)
 
     def _kick(self):
@@ -996,6 +1396,8 @@ class Island(QtWidgets.QWidget):
         return self._page_ghost is not None and not self._page_ghost._dead
 
     def _needs_frames(self) -> bool:
+        if self.is_pet_form() and not self._fs_hidden:
+            return True
         if self.mode != "anchored" or self.drips or self._bd_prev is not None:
             return True
         if self._ghost_active() or self._weather_anim_active():
@@ -1018,6 +1420,8 @@ class Island(QtWidgets.QWidget):
         时钟进位（1/分钟）这类慢效果，重绘不必跟满 38Hz（§6.3-①）。音乐/形象视图、
         气泡字幕期间 busy() 为真，不在此列。玻璃交叉淡化不算硬动画（那是身后画面
         变了，不是岛自己在动），同样按常态档节流。"""
+        if self.is_pet_form():
+            return False
         return (self.mode == "anchored" and not self.expanded and not self.drips
                 and (self.living is None or not self.living.moving())
                 and not self._msg_pulse_active()
@@ -1033,6 +1437,9 @@ class Island(QtWidgets.QWidget):
         不误；真正静下来后（含玻璃交叉淡化——那是身后画面变了，不是岛自己在动）
         按 AMBIENT_MS 节流，窗口一过必画一帧（心跳兜底，任何漏标的变化最多迟
         AMBIENT_MS 现身）。跳的是 update() 请求，tick 本身照跑。"""
+        if self._pet_active_60fps():
+            self._last_paint = time.perf_counter()
+            return True
         if (self.mode != "anchored" or self.drips
                 or self._ghost_active()
                 or (self.living is not None and self.living.moving())
@@ -1046,6 +1453,12 @@ class Island(QtWidgets.QWidget):
                 self._last_paint = time.perf_counter()
                 return True
         now = time.perf_counter()
+        if self.is_pet_form() and not self.expanded:
+            # 桌宠静置呼吸与珠光流转保持至少 30fps，绝不掉进 10fps 档位造成肉眼顿挫
+            if now - self._last_paint >= 1 / 32.0:
+                self._last_paint = now
+                return True
+            return False
         if self._weather_anim_active() and now - self._last_paint >= 1 / 30.0:
             self._last_paint = now
             return True
@@ -1066,8 +1479,12 @@ class Island(QtWidgets.QWidget):
                 self._end_drag()
             else:
                 cp = self._drag_target()
-                self.fx.to(cp.x())
-                self.fy.to(cp.y())
+                if self.is_pet_form():
+                    self.fx.to(cp.x(), 2200, 0.88)
+                    self.fy.to(cp.y(), 2200, 0.88)
+                else:
+                    self.fx.to(cp.x())
+                    self.fy.to(cp.y())
         if not self.expanded:
             cw, ch = self.target_size()
             if abs(self.sw.target - cw) > 0.5 or abs(self.sh.target - ch) > 0.5:
@@ -1079,18 +1496,73 @@ class Island(QtWidgets.QWidget):
         else:
             w, h = self.target_size()
             # 形状长到完整尺寸后才显示内容（之后不会再缩到比内容小），全程不需要遮罩。
-            # 内容直接显示，不再盖一层「玻璃面纱」渐显：面纱是半透明子控件，每帧
-            # alpha 一变就要连下面整页子控件一起重画（页面一堆 1~2ms 的小控件），
-            # 实测展开末段每帧 20ms+，60fps 掉成 30fps。
-            if self.sh.x >= h - 1 and self.sw.x >= w - 1 and self.content_a.target < 1:
+            # 桌宠形态同时等待位移弹簧基本到位，避免显示后子控件再跟着移位引起重绘掉帧。
+            pos_ready = (
+                not self.is_pet_form()
+                or (abs(self.fx.x - self.fx.target) <= 2.5 and abs(self.fy.x - self.fy.target) <= 2.5)
+            )
+            if self.sh.x >= h - 1.5 and self.sw.x >= w - 1.5 and pos_ready and self.content_a.target < 1:
                 self.content_a.snap(1)
                 tw, th = self.target_size()
                 self.content.setGeometry(self._content_rect(tw, th, self.body))
                 self.content.show()
 
         for s in (self.sw, self.sh, self.fx, self.fy, self.along, self.gap, self.neck_s,
-                  self.content_a, self.compact_a, self.poke):
+                  self.content_a, self.compact_a, self.poke, self._pet_dock_alpha):
             s.step(dt)
+        if self.is_pet_form() and self._pet is not None:
+            # 贴边躲藏透明度动态调整：静置 0.36，新消息脉冲 0.85，探头或展开 1.0
+            want_alpha = 1.0
+            if self._pet_dock_side is not None and not self._pet_peeking and not self.expanded:
+                want_alpha = 0.85 if self._msg_pulse_active() else 0.36
+            if abs(self._pet_dock_alpha.target - want_alpha) > 0.01:
+                self._pet_dock_alpha.to(want_alpha, 240, 0.9)
+
+            if self.mode == "drag":
+                self._pet_collapsing = False
+                self._pet_returning_from_dock = False
+                self._pet.drag_to(QtCore.QPointF(self.fx.x, self.fy.x), dt)
+            elif not self.expanded:
+                if self._pet_collapsing:
+                    # 面板正在缩回桌宠：暂不推进重力与自主跳跃，等尺寸与位置均收敛到 2px 内立即交接并给轻柔果冻抖动
+                    settled = (
+                        abs(self.sw.x - self.sw.target) < 2.2
+                        and abs(self.sh.x - self.sh.target) < 2.2
+                        and abs(self.fx.x - self.fx.target) < 2.2
+                        and abs(self.fy.x - self.fy.target) < 2.2
+                    )
+                    if settled:
+                        self._pet_collapsing = False
+                        self._pet.set_position(self.fx.target, self.fy.target)
+                        self.fx.snap(self.fx.target)
+                        self.fy.snap(self.fy.target)
+                        self.sw.snap(self.sw.target)
+                        self.sh.snap(self.sh.target)
+                        if self._pet_dock_side is None:
+                            self._pet.on_collapse_land()
+                elif self._pet_dock_side is not None:
+                    # 全屏贴边躲猫猫状态：暂停重力小跳，平滑贴住侧边（或探头滑出）
+                    target = self._pet_dock_target(peeking=self._pet_peeking)
+                    if abs(self.fx.target - target.x()) > 0.5 or abs(self.fy.target - target.y()) > 0.5:
+                        self.fx.to(target.x(), 420, 0.78)
+                        self.fy.to(target.y(), 420, 0.78)
+                    self._pet.set_position(self.fx.x, self.fy.x)
+                elif self._pet_returning_from_dock:
+                    # 退出全屏：平滑蹦回躲藏前的桌面位置后再交还自由物理
+                    if abs(self.fx.x - self.fx.target) < 2.2 and abs(self.fy.x - self.fy.target) < 2.2:
+                        self._pet_returning_from_dock = False
+                        self._pet.set_position(self.fx.target, self.fy.target)
+                        self.fx.snap(self.fx.target)
+                        self.fy.snap(self.fy.target)
+                        self._pet.on_collapse_land()
+                    else:
+                        self._pet.set_position(self.fx.x, self.fy.x)
+                else:
+                    self._pet.step(dt, self._avail(), self._build_pet_state())
+                    pos = self._pet.position()
+                    self.fx.snap(pos.x())
+                    self.fy.snap(pos.y())
+                    self._save_pet_pos()
         if abs(self.poke.x) > 0.01 or self.poke.target:
             if self._poke_sm.isNull():
                 self._poke_sm = QtCore.QPointF(self._poke_pt)
@@ -1099,14 +1571,19 @@ class Island(QtWidgets.QWidget):
             # 小形象看向光标；靠近时开心
             c = self.body.center() + QtCore.QPointF(self._win_origin)
             rel = QtCore.QPointF(QtGui.QCursor.pos()) - c
+            self._pet_look_moved = (
+                abs(rel.x() - self._pet_look_prev.x()) + abs(rel.y() - self._pet_look_prev.y()) > 1.5
+            )
+            self._pet_look_prev = QtCore.QPointF(rel)
             self.compact.look = rel
             self.compact.near = abs(rel.x()) < self.body.width() / 2 + 40 and abs(rel.y()) < self.body.height() / 2 + 40
-            # PetFace 的唯一推进入口：只在形象视图选中且没进细边时推进——细边状态
-            # paintEvent 提前返回、表情根本不画，不该白白推弹簧（规范 §4.1）；paint 只读快照。
-            if self.compact.view == "pet" and not self._strip_wanted():
-                # E 系开关镜像：减少动效时扫视/呼吸/凝视回报全部退化（见 compact.PetFace）
+            # PetFace 的唯一推进入口：形象视图或桌宠形态下均实时推进 28 种弹簧表情与小剧场
+            if (self.is_pet_form() or self.compact.view == "pet") and not self._strip_wanted():
                 self.compact.pet.reduce_motion = bool(cfg.get("island.living.life.reduce_motion"))
-                self.compact.pet.update(self.compact.look, self.compact.near, 1.0)
+                if self.is_pet_form() and (self._dropping or self._drop_band):
+                    self.compact.pet.flash("devour", 0.35)
+                scale = 1.18 if self.is_pet_form() else 1.0
+                self.compact.pet.update(self.compact.look, self.compact.near, scale)
         if self.expanded:
             # 展开态：越过目标后不再回落到目标以下（保留过冲回弹，但不会比内容小）
             for sp, key in ((self.sw, "w"), (self.sh, "h")):
@@ -1176,7 +1653,8 @@ class Island(QtWidgets.QWidget):
             self._set_interval(AMBIENT_MS)
         elif self.mode == "anchored" and self.sw.rest and self.sh.rest and not self.expanded:
             # 只有常态动画：表情 / 音乐律动 / 提醒时 60fps，空闲（只有圆角呼吸）时 30fps
-            self._set_interval(16 if self.compact.busy() else 33)
+            busy = self._pet_active_60fps() if self.is_pet_form() else self.compact.busy()
+            self._set_interval(16 if busy else 33)
         else:
             self._set_interval(16)
 
@@ -1198,6 +1676,9 @@ class Island(QtWidgets.QWidget):
                 "left": body.left() - line, "right": line - body.right()}[edge]
 
     def _update_geometry(self, force: bool = False):
+        if self.is_pet_form() and self._pet is not None:
+            self._update_geometry_pet(force)
+            return
         strip = self.mode == "anchored" and not self.expanded and self._strip_wanted()
         w = max(STRIP_DEPTH if strip else 40.0, self.sw.x)
         h = max(STRIP_DEPTH if strip else 24.0, self.sh.x)
@@ -1429,16 +1910,108 @@ class Island(QtWidgets.QWidget):
     def _content_rect(self, tw, th, lbody: QtCore.QRectF | None = None) -> QtCore.QRect:
         """内容区：贴着吸附边、沿边居中（窗口坐标）。"""
         if lbody is None:
-            c = self._center_on_edge(self.edge, self._anchor_along(tw, th), 0, tw, th) - QtCore.QPointF(self._win_origin)
+            if self.is_pet_form():
+                c = QtCore.QPointF(self.fx.target, self.fy.target) - QtCore.QPointF(self._win_origin)
+            else:
+                c = self._center_on_edge(self.edge, self._anchor_along(tw, th), 0, tw, th) - QtCore.QPointF(self._win_origin)
             return QtCore.QRect(round(c.x() - tw / 2), round(c.y() - th / 2), round(tw), round(th))
         cr = QtCore.QRect(round(lbody.center().x() - tw / 2), round(lbody.top()), round(tw), round(th))
-        if self.edge == "bottom" and self.mode == "anchored":
+        if (not self.is_pet_form()) and self.edge == "bottom" and self.mode == "anchored":
             cr.moveBottom(round(lbody.bottom()))
         return cr
 
+    def _update_geometry_pet(self, force: bool = False):
+        """桌宠形态几何计算：采用静态舞台死区避免分层窗口每帧 SetWindowPos 撕裂抖动。"""
+        avatar = self._pet
+        if avatar is None:
+            return
+        morph_t = self._pet_morph_t()
+        w = max(40.0, self.sw.x)
+        h = max(36.0, self.sh.x)
+        sx, sy = avatar.squash_factors()
+        sx = lerp(sx, 1.0, morph_t)
+        sy = lerp(sy, 1.0, morph_t)
+        base_h = h
+        w *= sx
+        h *= sy
+
+        if (self.mode == "drag" or self.expanded or self._pet_collapsing
+                or self._pet_dock_side is not None or self._pet_returning_from_dock
+                or not (self.fx.rest and self.fy.rest)):
+            c = QtCore.QPointF(self.fx.x, self.fy.x)
+        else:
+            c = QtCore.QPointF(avatar.position())
+        if (avatar.uses_gravity and morph_t < 0.35 and not self.expanded
+                and self.mode != "drag" and self._pet_dock_side is None):
+            c = QtCore.QPointF(c.x(), c.y() + (base_h - h) / 2.0)
+
+        self.neck_edge = None
+        body = QtCore.QRectF(c.x() - w / 2.0, c.y() - h / 2.0, w, h)
+        sg = self.scr.geometry()
+
+        if self.mode == "drag":
+            # 鼠标主动拖拽跨越屏幕：让窗口中心平滑跟随，远离屏幕边缘时 lbody 恒定居中不闪烁
+            wx = int(clamp(round(c.x() - WIN_W / 2.0), sg.left(), sg.right() + 1 - WIN_W))
+            wy = int(clamp(round(c.y() - WIN_H / 2.0), sg.top(), sg.bottom() + 1 - WIN_H))
+            origin = QtCore.QPoint(wx, wy)
+        elif self._pet_dock_side is not None and not self.expanded:
+            # 全屏贴边躲猫猫：把 900×720 舞台紧贴屏幕该侧边缘，超出屏幕的 85% 自动干净裁切
+            wx = sg.left() if self._pet_dock_side == "left" else (sg.right() + 1 - WIN_W)
+            wy = int(clamp(round(self._pet_dock_y - WIN_H / 2.0), sg.top(), sg.bottom() + 1 - WIN_H))
+            origin = QtCore.QPoint(wx, wy)
+        else:
+            # 非拖拽态（待机/悬停/小跳/展开/收起）：只要当前 900×720 舞台装得下所需绘制区，
+            # 绝不调用 self.move()，彻底根除 Win32 SetWindowPos 与 UpdateLayeredWindow 不同步抖动
+            cur_stage = QtCore.QRect(self._win_origin, QtCore.QSize(WIN_W, WIN_H))
+            if self.expanded or self._pet_collapsing or not (self.sw.rest and self.sh.rest):
+                tw, th = self.target_size()
+                tbox = QtCore.QRectF(self.fx.target - tw / 2.0, self.fy.target - th / 2.0, tw, th)
+                need_box = body.united(tbox).adjusted(-24.0, -24.0, 24.0, 24.0).toAlignedRect().intersected(sg)
+            else:
+                need_box = body.adjusted(-58.0, -68.0, 58.0, 28.0).toAlignedRect().intersected(sg)
+            if force or not cur_stage.contains(need_box):
+                anchor = self._pet_anchor_before_expand or avatar.position()
+                origin = self._pet_pick_stage_origin(anchor)
+                # 极端大跨度弹跳途中若仍超出联合舞台，直接以当前 need_box 为中心兜底包住
+                test_stage = QtCore.QRect(origin, QtCore.QSize(WIN_W, WIN_H))
+                if not test_stage.contains(need_box):
+                    wx = int(clamp(round(need_box.center().x() - WIN_W / 2.0), sg.left(), sg.right() + 1 - WIN_W))
+                    wy = int(clamp(round(need_box.center().y() - WIN_H / 2.0), sg.top(), sg.bottom() + 1 - WIN_H))
+                    origin = QtCore.QPoint(wx, wy)
+            else:
+                origin = self._win_origin
+
+        if origin != self._win_origin or force:
+            self._win_origin = origin
+            self.move(origin)
+        lbody = body.translated(QtCore.QPointF(-origin.x(), -origin.y()))
+        pet_state = self._build_pet_state() if morph_t < 0.55 else None
+        custom_path = avatar.build_path(lbody, morph_t, pet_state)
+        path = custom_path if custom_path is not None else body_path(lbody, avatar.body_radii(w, h, morph_t))
+        path.setFillRule(Qt.FillRule.WindingFill)
+
+        old = self.path.boundingRect().toAlignedRect()
+        self.path = path
+        self.body = lbody
+        new = path.boundingRect().toAlignedRect()
+        dirty = old.united(new).adjusted(-56, -72, 56, 32)
+
+        if self.content.isVisible() and self.expanded:
+            tw, th = self.target_size()
+            cr = self._content_rect(tw, th, lbody)
+            if cr != self.content.geometry():
+                self.content.setGeometry(cr)
+            if self._mask_rect is not None:
+                self._mask_rect = None
+                self.content.clearMask()
+
+        self._request_backdrop()
+        if self._frame_due():
+            self.update(dirty)
+
     def _place_nav(self):
         """吸附在屏幕底边时，导航栏放到面板最下方（靠近吸附边），其余位置放在最上方。"""
-        bottom = self.edge == "bottom"
+        bottom = (not self.is_pet_form()) and self.edge == "bottom"
         if bottom == self._nav_bottom:
             return
         self._nav_bottom = bottom
@@ -1455,6 +2028,34 @@ class Island(QtWidgets.QWidget):
             lay.addWidget(self.stack, 1)
 
     def _request_backdrop(self):
+        if self.is_pet_form() and self._pet is not None:
+            dragging = self.mode == "drag"
+            if dragging:
+                g = self.path.boundingRect().toAlignedRect().translated(self._win_origin)
+                pad, q = 140, 96
+            else:
+                # 预截取整个「桌宠活动带 ∪ 展开面板」联合区并按 64px 量化：
+                # 小跳、悬停与双击展开全程命中同一块毛玻璃缓存，零 GDI 唤醒、零 SetWindowDisplayAffinity 阻塞
+                anchor = self._pet_anchor_before_expand or self._pet.position()
+                g = self._pet_stage_box(anchor).united(
+                    self.path.boundingRect().toAlignedRect().translated(self._win_origin)
+                )
+                pad, q = 32, 64
+            g = g.adjusted(-pad, -pad, pad, pad)
+            x0, y0 = (g.left() // q) * q, (g.top() // q) * q
+            x1, y1 = -((-(g.right() + 1)) // q) * q, -((-(g.bottom() + 1)) // q) * q
+            g = QtCore.QRect(x0, y0, x1 - x0, y1 - y0)
+            if dragging:
+                interval = (1 / 12) if self.capture_visible() else (1 / 36)
+            else:
+                fps = max(2.0, float(cfg.get("island.blur_fps", 12)))
+                interval = 1 / (fps if self.expanded else min(fps, 3.0))
+                if self.capture_visible():
+                    interval = 1 / (1.5 if self.expanded else 1.0)
+            need = self.path.boundingRect().toAlignedRect().translated(self._win_origin).intersected(self.scr.geometry())
+            self.backdrop.request(self.scr, g, interval, urgent=not self.backdrop.covers(need))
+            return
+
         moving = self.mode != "anchored" or not (self.sw.rest and self.sh.rest)
         if self.mode == "anchored":
             tw, th = self.target_size()
@@ -1532,6 +2133,30 @@ class Island(QtWidgets.QWidget):
         sp = path.translated(0, 1.5)
         for wdt, a in ((14, 5), (8, 9), (4, 14)):
             p.strokePath(sp, QtGui.QPen(QtGui.QColor(0, 0, 0, a), wdt))
+        if self.is_pet_form() and self._pet is not None:
+            p.setOpacity(p.opacity() * clamp(self._pet_dock_alpha.x, 0.0, 1.0))
+            morph_t = self._pet_morph_t()
+            pet_state = self._build_pet_state()
+            bb = self.body
+            self._pet.paint_underlay(p, bb, morph_t, pet_state, path)
+            self._paint_glass(p, path)
+            if self.expanded and self._ghost_active():
+                p.save()
+                p.setClipPath(path)
+                ox = round(bb.center().x() - EXP_W / 2) + PAD
+                oy = round(bb.top()) + (PAD if self._nav_bottom else (PAD - 2 + NAV_H + 8))
+                sw = max(1.0, float(self.stack.width() or (EXP_W - PAD * 2)))
+                sh = max(1.0, float(bb.height() - (PAD * 2 - 2 + NAV_H + 8)))
+                self._page_ghost.paint(p, float(ox), float(oy), sw, sh)
+                p.restore()
+            if (not self.expanded) and self.compact.result_active():
+                p.save()
+                p.setClipPath(path)
+                self.compact.paint(p, bb, 1.0, 0.0)
+                p.restore()
+            self._pet.paint_overlay(p, bb, morph_t, pet_state, path)
+            p.end()
+            return
         self._paint_glass(p, path)
         bb = self.body
         # 4) 轮廓：外侧极淡暗线 + 内侧高光边（新消息到达时叠一层来源色脉冲亮边）
@@ -1866,11 +2491,20 @@ class Island(QtWidgets.QWidget):
     def _drop_absorb(self, payload: dict, gp: QtCore.QPoint) -> bool:
         if not self.accepts_drop(gp):
             return False
-        return bool(self.absorb.absorb(payload))
+        ok = bool(self.absorb.absorb(payload))
+        if self.is_pet_form() and self._pet is not None:
+            self._pet.on_absorb_result(ok)
+            self._kick()
+        return ok
 
     # ================================================================ 鼠标
     def _inside(self, gp: QtCore.QPoint) -> bool:
         lp = QtCore.QPointF(gp - self._win_origin)
+        if self.is_pet_form() and not self.expanded and self._pet is not None:
+            if self._pet_dock_side is not None and not self._pet_peeking:
+                return self._inside_pet_dock_strip(gp)
+            m = self._pet.hit_margin()
+            return self.body.adjusted(-m, -m, m, m).contains(lp)
         if self._strip_wanted() and not self.expanded and self.mode == "anchored":
             return self.path.contains(lp + QtCore.QPointF(0.5, 0.5))
         if self.path.contains(lp):
@@ -1930,7 +2564,9 @@ class Island(QtWidgets.QWidget):
                 and self.mode == "anchored" and not dragghost.busy()):
             snap = (gp_cur.x(), gp_cur.y(), self.expanded,
                     self._win_origin.x(), self._win_origin.y(),
-                    round(self.body.width()), round(self.body.height()))
+                    round(self.body.width()), round(self.body.height()),
+                    self._pet_dock_side, self._pet_peeking,
+                    self.sw.rest and self.sh.rest and self.fx.rest and self.fy.rest)
             if snap == self._poll_last:
                 return
             self._poll_last = snap
@@ -1954,6 +2590,79 @@ class Island(QtWidgets.QWidget):
             return
         if self._fs_hidden or self.mode != "anchored":
             self._hover_since = self._out_since = None
+            return
+        if self.is_pet_form():
+            # 2A：同步全屏贴边躲猫猫状态，并处理边缘蹭边探头
+            self._sync_pet_dock()
+            now = time.monotonic()
+            lp = QtCore.QPointF(gp_cur) - QtCore.QPointF(self._win_origin)
+            if self._pet_dock_side is not None and not self.expanded:
+                if not self._pet_peeking:
+                    if self._inside_pet_dock_strip(gp_cur):
+                        self._pet_peeking = True
+                        self._kick()
+                else:
+                    # 探头时留较宽的 26px 退出缓冲，防止光标在边缘抖动引起反复探出/缩回
+                    keep_peek = (
+                        self._inside_pet_dock_strip(gp_cur)
+                        or self.body.adjusted(-26.0, -26.0, 26.0, 26.0).contains(lp)
+                    )
+                    if not keep_peek:
+                        self._pet_peeking = False
+                        self._hover_since = None
+                        self._kick()
+
+            # 鼠标靠近未躲藏的桌宠时即时唤醒 60fps 眼神追踪
+            if not self.expanded and (self._pet_dock_side is None or self._pet_peeking):
+                c = self.body.center()
+                if abs(lp.x() - c.x()) < 160.0 and abs(lp.y() - c.y()) < 160.0:
+                    if self.timer.interval() > 16:
+                        self._set_interval(16)
+                    self._kick()
+
+            # 吞噬结果条工具键悬停高亮
+            res = ""
+            inside_raw = self._inside(gp_cur)
+            if not self.expanded and inside_raw and not self.passthrough():
+                res = self._on_result_button(lp)
+            if res != self.compact.res_hover:
+                self.compact.res_hover = res
+                self._kick()
+            if res and not self.expanded:
+                self._hover_since = None
+                return
+
+            inside = inside_raw and not self.passthrough()
+            # 1A：一步到位悬停展开 + 移开自动缩回桌宠（与原版胶囊肌肉记忆一致）
+            if inside:
+                self._out_since = None
+                if not self.expanded and self.compact.result_active():
+                    self._hover_since = None
+                    return
+                if not self.expanded and self.expand_mode() != "never":
+                    if now < self._pet_hover_suppress_until:
+                        self._hover_since = None
+                        return
+                    if self._hover_since is None:
+                        self._hover_since = now
+                    else:
+                        # 桌宠形态悬停门槛至少 240ms，给伸手抓取拖拽留出自然反应窗口
+                        delay_ms = max(240, int(cfg.get("island.hover_expand_ms", 120) or 120))
+                        if (now - self._hover_since) * 1000 >= delay_ms and not lbtn:
+                            self._hover_since = None
+                            self.expand()
+            else:
+                self._hover_since = None
+                if self.expanded:
+                    shaping = not (self.sw.rest and self.sh.rest and self.fx.rest and self.fy.rest)
+                    if self.locks or self.pinned() or shaping:
+                        self._out_since = None
+                        return
+                    if self._out_since is None:
+                        self._out_since = now
+                    elif (now - self._out_since) * 1000 >= cfg.get("island.collapse_delay_ms", 320):
+                        self._out_since = None
+                        self.collapse()
             return
         inside = self._inside(gp_cur)
         now = time.monotonic()
@@ -2033,6 +2742,8 @@ class Island(QtWidgets.QWidget):
                 e.accept()
                 return
             if not self.expanded:
+                # 按下瞬间立刻清空悬停计时，避免刚准备抓起拖拽或戳一下就误触展开
+                self._hover_since = None
                 # 展开态不记录拖动起点：面板里的按下大多会从页面控件冒泡上来，
                 # 记了之后手一移就把整块面板拖走。展开态拖岛只走导航栏长按。
                 self._press = e.position()
@@ -2049,7 +2760,7 @@ class Island(QtWidgets.QWidget):
                 and e.buttons() & Qt.MouseButton.LeftButton \
                 and (e.position() - self._press).manhattanLength() > 4:
             self._press = None
-            if not self.pinned_position():
+            if self.is_pet_form() or not self.pinned_position():
                 self.begin_drag(QtGui.QCursor.pos())
 
     def _on_play_button(self, local: QtCore.QPointF) -> bool:
@@ -2116,6 +2827,14 @@ class Island(QtWidgets.QWidget):
             # G5 T2 点击回应：点了收起态的形象——先开心一下（展开等待期看得见），
             # 拖动（_press 已被 mouseMoveEvent 清掉）与右键不会走到这。
             self.compact.pet.poke()
+            if self.is_pet_form() and self._pet is not None:
+                self._pet.on_poke()
+                # 戳一戳后暂缓悬停展开 1.2s，方便连续逗宠物玩而不被突然弹出的面板打断
+                self._pet_hover_suppress_until = time.monotonic() + 1.2
+                self._hover_since = None
+                self._press = None
+                self._kick()
+                return
         if self._press is not None and self.mode == "anchored" and not self.expanded \
                 and self.expand_mode() != "never":
             self._click_timer.start(QtWidgets.QApplication.doubleClickInterval())
@@ -2150,6 +2869,11 @@ class Island(QtWidgets.QWidget):
             self.locks.discard("pin")
             self.release_focus()
             self.collapse()
+        if self.is_pet_form() and self._pet is not None:
+            tip = "已锁为纯桌宠（双击恢复悬停）" if new == "never" else "已恢复悬停展开"
+            self._pet.say(tip, 1.8)
+            self._pet_hover_suppress_until = time.monotonic() + 1.2
+            self._kick()
 
     # ---------------- 穿透模式 ----------------
     def passthrough(self) -> bool:

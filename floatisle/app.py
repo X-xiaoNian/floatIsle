@@ -623,6 +623,13 @@ def main():
             QtCore.QTimer.singleShot(600, lambda: island.locks.discard("pin"))
 
         menu.addAction("设置…").triggered.connect(open_settings)
+        from .ui.pet import FORM_CHOICES
+        fm = menu.addMenu("浮窗形态")
+        for label, key in FORM_CHOICES:
+            act = fm.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(island.form() == key)
+            act.triggered.connect(lambda _=False, k=key: island.set_form(k))
         menu.addSeparator()
         pm = menu.addMenu("显示页面")
         for page in pages:
@@ -892,6 +899,11 @@ def main():
     def shutdown():
         from .core import crash
         crash.note("收到退出请求，开始收尾")
+        try:
+            if island.is_pet_form():
+                island._save_pet_pos(force=True)
+        except Exception as e:  # noqa: BLE001
+            crash.warn(f"保存桌宠位置失败：{e}")
         try:
             ctx.plugins.stop_all()            # P3：最先清理插件（幂等，加载逆序）
         except Exception as e:  # noqa: BLE001

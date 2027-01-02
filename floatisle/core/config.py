@@ -24,6 +24,9 @@ DEFAULTS: dict = {
         "edge": "top",              # top / bottom / left / right
         "pos": 0.5,                 # 沿边位置 0..1
         "position": "free",         # 位置固定：free = 自由拖动 / top 中上 / bottom 中下 / left 中左 / right 中右
+        "form": "capsule",          # 浮窗形态：capsule 顶边胶囊 / pet_spirit 液态玻璃灵 / pet_ghost 浮游幽灵
+        "pet_x": -1.0,              # 桌宠在可用区内的归一化 X 坐标（< 0 = 默认）
+        "pet_y": -1.0,              # 桌宠在可用区内的归一化 Y 坐标（< 0 = 默认）
         "screen": 0,
         "screen_name": "",          # 拖动后记住显示器名称；兼容旧配置的序号
         "hidden_pages": [],         # 隐藏的导航页；关闭股票页也会停止行情和提醒
