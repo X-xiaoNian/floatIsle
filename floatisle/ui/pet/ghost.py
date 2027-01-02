@@ -106,6 +106,21 @@ class MechaGhost(PetAvatar):
         self._say_until = self._last_t + max(0.2, float(duration))
         self._say_color = color if color is not None else QtGui.QColor("#38bdf8")
 
+    def action_pulse_scan(self, agent_count: int = 0, unread: int = 0) -> None:
+        """右键菜单「脉冲扫描」：涡轮爆发自转 + 实时战报。"""
+        self.phys.impulse_poke()
+        self._boost_until = self._last_t + 2.2
+        if agent_count > 0:
+            msg = f"扫描完成：{agent_count} 个 Agent 活跃中"
+            col = QtGui.QColor("#34d399")
+        elif unread > 0:
+            msg = f"扫描完成：{unread} 条待阅讯息"
+            col = QtGui.QColor("#f59e0b")
+        else:
+            msg = "全频段扫描完成：状态静默"
+            col = QtGui.QColor("#38bdf8")
+        self.say(msg, 2.4, col)
+
     def on_collapse_land(self) -> None:
         self._boost_until = self._last_t + 0.55
 

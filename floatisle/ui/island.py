@@ -394,6 +394,7 @@ class Island(QtWidgets.QWidget):
         self._pet_anchor_before_expand: QtCore.QPointF | None = None
         self._pet_collapsing = False
         self._pet_dock_side: str | None = None
+        self._pet_manual_dock = False
         self._pet_pre_dock_pos: QtCore.QPointF | None = None
         self._pet_peeking = False
         self._pet_dock_y = 0.0
@@ -668,14 +669,40 @@ class Island(QtWidgets.QWidget):
             self._kick()
 
     def _pet_wants_dock(self) -> bool:
-        """全屏应用（游戏/视频/演示）或手动开了留细边时，桌宠自动贴侧边躲藏。"""
+        """全屏应用（游戏/视频/演示）、手动贴边躲藏或开了留细边时，桌宠自动贴侧边躲藏。"""
         if not self.is_pet_form() or self._fs_hidden:
             return False
-        if self.edge_strip:
+        if self._pet_manual_dock or self.edge_strip:
             return True
         if self.living is not None and self.living.enabled and self.living.morph:
             return self.living.context == "fullscreen"
         return False
+
+    def pet_is_docked(self) -> bool:
+        return self._pet_dock_side is not None or self._pet_manual_dock
+
+    def set_pet_manual_dock(self, docked: bool) -> None:
+        """右键菜单手动切换「去躲边 / 隐匿边缘」与「回桌面」。"""
+        if not self.is_pet_form():
+            return
+        self._pet_manual_dock = bool(docked)
+        self._sync_pet_dock()
+        self._kick()
+
+    def pet_recenter(self) -> None:
+        """把桌宠平滑召回默认位置（右下任务栏 / 默认巡航点）。"""
+        if not self.is_pet_form() or self._pet is None:
+            return
+        self._pet_manual_dock = False
+        self._pet_dock_side = None
+        self._pet_peeking = False
+        self._pet_dock_alpha.to(1.0, 260, 0.9)
+        target = self._pet.default_anchor(self._avail())
+        self._pet_returning_from_dock = True
+        self.fx.to(target.x(), 400, 0.78)
+        self.fy.to(target.y(), 400, 0.78)
+        self._save_pet_pos(force=True)
+        self._kick()
 
     def _pet_dock_target(self, peeking: bool) -> QtCore.QPointF:
         sg = self.scr.geometry()
@@ -811,6 +838,7 @@ class Island(QtWidgets.QWidget):
         self._pet_anchor_before_expand = None
         self._pet_collapsing = False
         self._pet_dock_side = None
+        self._pet_manual_dock = False
         self._pet_pre_dock_pos = None
         self._pet_peeking = False
         self._pet_returning_from_dock = False
@@ -1268,6 +1296,7 @@ class Island(QtWidgets.QWidget):
         self.fy.snap(c.y())
         if self.is_pet_form() and self._pet is not None:
             self._pet_dock_side = None
+            self._pet_manual_dock = False
             self._pet_peeking = False
             self._pet_returning_from_dock = False
             self._pet_dock_alpha.to(1.0, 260, 0.9)
@@ -2900,8 +2929,9 @@ class Island(QtWidgets.QWidget):
             self._rhook.remove()
 
     def _reassert_topmost(self):
-        """把岛顶回 topmost 带首（被别的窗口挤下去时的自救，周期见 TOPMOST_REASSERT_S）。"""
-        if self.isVisible():
+        """把岛顶回 topmost 带首（被别的窗口挤下去时的自救，周期见 TOPMOST_REASSERT_S）。
+        右键菜单打开期间（"menu" in locks）不抢 Z 序，避免把菜单压到面板后面。"""
+        if self.isVisible() and "menu" not in self.locks:
             user32.SetWindowPos(int(self.winId()), HWND_TOPMOST, 0, 0, 0, 0,
                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 

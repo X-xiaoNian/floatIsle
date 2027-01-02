@@ -689,7 +689,39 @@ def main():
         menu.addSeparator()
         menu.addAction("退出浮屿").triggered.connect(app.quit)
 
+    _pet_menu_ref = {"cur": None}
+
+    def open_settings_pinned():
+        island.expand("cfg")
+        island.locks.add("pin")
+        QtCore.QTimer.singleShot(600, lambda: island.locks.discard("pin"))
+
     def show_menu(pos):
+        from .ui.pet import create_pet_menu
+        prev = _pet_menu_ref["cur"]
+        if prev is not None:
+            try:
+                prev.close()
+            except RuntimeError:
+                pass
+        pm = create_pet_menu(island, {
+            "settings": open_settings_pinned,
+            "snip": ctx.actions.snip,
+            "reload": reload_cfg,
+            "quit": app.quit,
+        }, island)
+        if pm is not None:
+            _pet_menu_ref["cur"] = pm
+            island.locks.add("menu")
+
+            def _on_closed(cur=pm):
+                island.locks.discard("menu")
+                if _pet_menu_ref["cur"] is cur:
+                    _pet_menu_ref["cur"] = None
+
+            pm.closed.connect(_on_closed)
+            pm.popup_at(pos)
+            return
         m = styled_menu(island)
         build_menu(m)
         island.locks.add("menu")

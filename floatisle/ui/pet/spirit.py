@@ -184,6 +184,30 @@ class LiquidSpirit(PetAvatar):
         self._say_until = self._last_t + max(0.2, float(duration))
         self._say_color = color if color is not None else QtGui.QColor("#7dd3fc")
 
+    def action_pet_head(self) -> None:
+        """右键菜单「摸摸头」：软萌开心 + 轻度压扁 + 粉红液滴。"""
+        self.phys.squash.v += 7.2
+        self.phys.wobble = min(1.0, self.phys.wobble + 0.7)
+        now = self._last_t
+        self._happy_until = now + 2.4
+        self._confused_until = 0.0
+        self._foil_t0 = now
+        self.say("呼噜~ 好舒服 ♪", 2.2, QtGui.QColor("#f472b6"))
+        self._spawn_droplets(6, QtGui.QColor("#f472b6"), upward=58.0)
+
+    def action_hop(self) -> None:
+        """右键菜单「跳一跳」：原地欢快高跳 + 冰蓝液滴。"""
+        self.phys.vy = -340.0
+        self.phys.vx = self.phys.facing * 95.0
+        self.phys.grounded = False
+        self.phys.squash.v -= 6.5
+        self.phys.wobble = min(1.0, self.phys.wobble + 0.75)
+        now = self._last_t
+        self._happy_until = now + 1.8
+        self._foil_t0 = now
+        self.say("咻——起飞！", 1.8, QtGui.QColor("#7dd3fc"))
+        self._spawn_droplets(4, QtGui.QColor("#7dd3fc"), upward=64.0)
+
     def on_collapse_land(self) -> None:
         self.phys.impulse_land_soft()
         self._foil_t0 = self._last_t

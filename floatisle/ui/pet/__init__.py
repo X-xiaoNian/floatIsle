@@ -5,6 +5,7 @@ from __future__ import annotations
 from .base import PetAvatar, PetState, draw_pet_bubble
 from .ghost import MechaGhost
 from .live2d import LIVE2D_MODELS_DIR, MOOD_TO_LIVE2D, Live2DAvatar, scan_models
+from .menu import CapsuleMenu, GhostMenu, SpiritMenu, create_pet_menu
 from .physics import PetPhysics
 from .spirit import LiquidSpirit
 
@@ -53,6 +54,10 @@ __all__ = [
     "LiquidSpirit",
     "MechaGhost",
     "Live2DAvatar",
+    "CapsuleMenu",
+    "SpiritMenu",
+    "GhostMenu",
+    "create_pet_menu",
     "LIVE2D_MODELS_DIR",
     "MOOD_TO_LIVE2D",
     "scan_models",

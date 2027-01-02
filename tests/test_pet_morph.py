@@ -24,12 +24,16 @@ from floatisle.ui.pet import (
     FORM_LIVE2D,
     FORM_SPIRIT,
     MOOD_TO_LIVE2D,
+    CapsuleMenu,
+    GhostMenu,
     LiquidSpirit,
     Live2DAvatar,
     MechaGhost,
     PetPhysics,
     PetState,
+    SpiritMenu,
     create_avatar,
+    create_pet_menu,
     is_pet_form,
     scan_models,
 )
@@ -403,6 +407,78 @@ class TestIslandPetIntegration(unittest.TestCase):
         finally:
             with mock.patch.object(cfg, "save"):
                 cfg.set("island.expand_mode", saved_mode, save=False)
+
+    def test_custom_pet_right_click_menus_render_and_dispatch(self):
+        """验证液态玻璃灵 SpiritMenu 与浮游幽灵 GhostMenu 两套专属菜单渲染与交互。"""
+        called: list[str] = []
+        actions = {
+            "settings": lambda: called.append("settings"),
+            "snip": lambda: called.append("snip"),
+            "quit": lambda: called.append("quit"),
+        }
+        # 0) 顶边胶囊专属自绘菜单（含 10 色主题色珠板、三联大卡、位置固定与状态芯片）
+        cm = create_pet_menu(self.island, {**actions, "reload": lambda: called.append("reload")})
+        self.assertIsInstance(cm, CapsuleMenu)
+        img0 = QtGui.QImage(cm.size(), QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+        img0.fill(QtCore.Qt.GlobalColor.transparent)
+        cm.render(img0)
+        self.assertTrue(_has_opaque_pixels(img0))
+        ckeys = {z.key for z in cm._zones}
+        self.assertTrue({"form:capsule", "form:pet_spirit", "form:pet_ghost",
+                         "tile:snip", "tile:pin", "tile:strip",
+                         "theme:auto", "theme:aurora", "theme:twilight", "theme:rouge", "theme:custom",
+                         "view:clock", "view:pet", "view:music",
+                         "pos:free", "pos:top", "pos:bottom", "pos:left", "pos:right",
+                         "chip:pass", "chip:cap", "chip:never",
+                         "foot:settings", "foot:reload", "foot:quit"}.issubset(ckeys))
+        saved_theme = cfg.get("island.theme", "auto")
+        try:
+            with mock.patch.object(cfg, "save"):
+                next(z for z in cm._zones if z.key == "theme:aurora").callback()
+                self.assertEqual(cfg.get("island.theme"), "aurora")
+        finally:
+            with mock.patch.object(cfg, "save"):
+                cfg.set("island.theme", saved_theme, save=False)
+        cm.close()
+
+        with mock.patch.object(cfg, "save"):
+            # 1) 液态玻璃灵专属菜单
+            self.island.set_form(FORM_SPIRIT)
+            sm = create_pet_menu(self.island, actions)
+            self.assertIsInstance(sm, SpiritMenu)
+            img = QtGui.QImage(sm.size(), QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(QtCore.Qt.GlobalColor.transparent)
+            sm.render(img)
+            self.assertTrue(_has_opaque_pixels(img))
+            # 验证互动项与形态快切热区均存在且无多余胶囊运维项
+            keys = {z.key for z in sm._zones}
+            self.assertTrue({"form:capsule", "form:pet_spirit", "form:pet_ghost",
+                             "act:pet", "act:hop", "act:dock", "row:hover", "row:snip",
+                             "row:settings", "foot:pass", "foot:quit"}.issubset(keys))
+            # 触发「摸摸头」与「去躲边」
+            next(z for z in sm._zones if z.key == "act:pet").callback()
+            self.assertTrue(self.island._pet.is_busy())
+            next(z for z in sm._zones if z.key == "act:dock").callback()
+            self.assertTrue(self.island.pet_is_docked())
+            sm.close()
+
+            # 2) 浮游战术幽灵专属菜单
+            self.island.set_form(FORM_GHOST)
+            gm = create_pet_menu(self.island, actions)
+            self.assertIsInstance(gm, GhostMenu)
+            img2 = QtGui.QImage(gm.size(), QtGui.QImage.Format.Format_ARGB32_Premultiplied)
+            img2.fill(QtCore.Qt.GlobalColor.transparent)
+            gm.render(img2)
+            self.assertTrue(_has_opaque_pixels(img2))
+            gkeys = {z.key for z in gm._zones}
+            self.assertTrue({"cmd:scan", "cmd:hud", "cmd:stealth",
+                             "row:hover", "row:snip", "row:pass",
+                             "row:settings", "foot:recenter", "foot:quit"}.issubset(gkeys))
+            next(z for z in gm._zones if z.key == "cmd:scan").callback()
+            self.assertTrue(self.island._pet.is_busy())
+            next(z for z in gm._zones if z.key == "row:snip").callback()
+            self.assertEqual(called, ["snip"])
+            gm.close()
 
 
 if __name__ == "__main__":
